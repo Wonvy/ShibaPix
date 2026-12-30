@@ -1,39 +1,78 @@
-# ShibaPix（小柴相册）
+# ShibaPix
 
-**ShibaPix — Your Photos, Your Memories.**  
-小柴相册，让每一份回忆井井有条。
+**Your Photos, Your Memories.**  
+A cross-platform personal photo & video management center for local folders, NAS, and Cloudflare R2 — built with Tauri 2, Rust, and React.
 
-一款基于 **Tauri 2 + Rust + React/TypeScript/Tailwind CSS v4** 构建的跨平台个人照片与视频管理中心（支持 Windows / macOS / Linux），继承 ShibaPost 的克制设计语言与主题体系，并专为照片与视频管理打造了全新的照片优先画廊布局。
+English | [简体中文](README.zh-CN.md)
 
-## 核心能力
+---
 
-- **文件夹引用模式（Reference Mode）**：以只读引用方式添加本地文件夹与 NAS（SMB 网络共享），独立维护 SQLite 索引与缩略图缓存，绝不复制或擅自修改原始文件。
-- **照片优先沉浸浏览**：按拍摄时间自动分组的虚拟化自适应比例 / 网格时间轴、右侧年份滑轨、相册管理、收藏、高清灯箱（缩放/平移/幻灯片播放/胶片底栏）、Range 流式视频播放与按需展开的 EXIF 信息面板。
-- **智能压缩工作台**：
-  - JPEG：内置 **MozJPEG**（默认质量 92、渐进式与 Trellis 优化）
-  - PNG：内置 **oxipng** 无损优化
-  - HEIC：自动预览与 MozJPEG 转换
-  - 视频：FFmpeg **H.265 / HEVC**（最高 1080P、CRF 21、AAC 192kbps）
-  - 默认保留原始文件，支持**压缩前后滑杆对比**、持久化任务队列、失败重试与确认后安全清理原文件（移至系统回收站）。
-- **离线人脸识别与人物聚类**：基于纯 Rust `tract-onnx` 本地推理（按需下载或手动导入 UltraFace + MobileFaceNet ONNX 模型），自动提取人脸框与特征向量、聚类人物、支持重命名、合并人物、照片内人脸框标注与按人物筛选。
-- **重复检测与批量文件管理**：SHA-256 精确查重 + 64 位 dHash 视觉相似查重、一键择优保留、批量重命名（模板预览）、移动、复制与安全删除确认。
-- **多存储与空间统计**：支持本地文件夹、NAS（SMB）与 **Cloudflare R2（S3 Compatible API，原生 AWS SigV4 签名）**，支持跨存储复制、归档与迁移，以及格式分布与压缩节省空间统计。
-- **主题、语言包与在线更新**：深色 / 浅色 / 纸张质感（含可关闭纸张纤维纹理）、9 款主题强调色与对比度安全自定义色、中英文及自定义 JSON 语言包导出导入、Tauri 2 跨平台在线更新。
+## Highlights
 
-## 开发与构建
+- **Photo-First Modern Gallery** — Clean, distraction-free interface with edge-to-edge virtualized timeline (adaptive aspect-ratio rows & uniform square grid), year/month timeline scrubber, albums, favorites, full-screen lightbox (pan/zoom, slideshow, filmstrip, HTTP Range-streamed video player), and an on-demand EXIF inspector.
+- **Reference Mode (Non-Destructive)** — Add local folders and NAS (SMB / UNC / mounted) directories by reference. ShibaPix maintains an independent SQLite index and SSD thumbnail cache without copying, moving, or mutating your original files.
+- **Interactive Places & Map View** — Automatically plots EXIF GPS geotagged photos with zoom-aware thumbnail pin clustering, theme-matched map styles (Dark / Light / Street / Satellite), and quick jumps between the Inspector and Map.
+- **Smart Compression Studio** — Built-in native Rust **MozJPEG** (default quality 92), lossless PNG optimization via **oxipng**, HEIC preview & conversion, and FFmpeg **H.265 / HEVC** video transcoding (max 1080P, CRF 21, AAC 192kbps). Originals are always preserved by default with an interactive **Before / After comparison slider**, resumable persistent task queue, failure retry, and confirmed safe cleanup (moves to OS Trash).
+- **Offline ONNX Face Recognition & People Clustering** — Pure-Rust local inference via `tract-onnx` (on-demand download or offline import of lightweight UltraFace + MobileFaceNet ONNX models). Detects faces, generates cropped avatars, clusters people via cosine similarity, supports renaming, merging, lightbox face bounding-box overlays, and filtering by person — 100% private and offline.
+- **Duplicate Detection & Batch File Tools** — Two-tier duplicate finder (exact SHA-256 + 64-bit perceptual dHash) with one-click *Keep Best*, plus template-based batch rename (live preview), move, copy, and confirmed safe deletion.
+- **Multi-Storage & Space Statistics** — Unified management for Local Referenced Folders, NAS (SMB), and **Cloudflare R2 (S3 Compatible API with native AWS SigV4 signing)**, supporting cross-storage Copy, Archive, and Migrate jobs alongside format & compression savings analytics.
+- **3-Tier Zero-Jank Thumbnail Cache** — Immutable browser caching (`L0`) + bounded 64 MB in-memory LRU byte cache (`L1`, zero SQLite lock / zero disk I/O) + local SSD cache (`L2`) + single-pass scan thumbnailing, incremental `size+mtime` fast-skip, singleflight request deduplication, and bounded decode concurrency for effortless 60fps browsing even on large HDD / NAS libraries.
+- **Themes, Custom Language Packs & Online Updates** — Dark, Light, and Warm Archival Paper themes (with optional paper fiber grain), 9 accent presets + automatic 4.5:1 contrast-safe custom hex colors, built-in English & Simplified Chinese with JSON custom language pack import/export, and built-in cross-platform Tauri online updater.
+
+---
+
+## Recommended Compression Defaults
+
+| Media Type | Engine / Codec | Default Settings |
+| --- | --- | --- |
+| JPEG | MozJPEG (built-in) | Quality 92, progressive + trellis |
+| HEIC / HEIF | Preview & Convert | Auto-preview, convert to MozJPEG Q92 |
+| PNG | oxipng (built-in) | Lossless optimization |
+| Video | FFmpeg H.265 / HEVC | Max 1080P, CRF 21, AAC 192kbps |
+| Originals | Safe Retention | Preserved by default; move to OS Trash only after confirmation |
+
+---
+
+## Tech Stack
+
+- **Desktop Shell**: Tauri 2 (Windows / macOS / Linux) with custom `shibapix://` media protocol & online updater
+- **Core Backend**: Rust workspace (`store`, `media`, `faces`, `storage`, `core`)
+- **Frontend**: React 19, TypeScript, Tailwind CSS v4, Radix UI, TanStack Virtual, Zustand, Leaflet
+- **Image & Video**: `mozjpeg`, `oxipng`, `fast_image_resize`, `kamadak-exif`, FFmpeg
+- **Face Recognition**: Pure-Rust `tract-onnx` (UltraFace-RFB-320 + MobileFaceNet)
+- **Database & Cloud**: SQLite (`rusqlite` bundled), S3 Compatible API (AWS SigV4 for Cloudflare R2)
+
+---
+
+## Development
+
+### Prerequisites
+
+- Rust 1.90+ & Cargo
+- Node.js 22+ & npm
+- Optional: `ffmpeg` / `ffprobe` (for H.265 video transcoding & video thumbnails) and `magick` (for HEIC/RAW decoding on Windows/Linux)
+
+### Commands
 
 ```bash
-# 安装前端依赖
+# Install frontend dependencies
 npm install
 
-# 前端类型检查与单元测试
+# Run desktop app in development mode
+npm run app
+
+# Frontend typecheck, unit tests, and production build
 npm run typecheck
 npm run test:ui
 npm run build
 
-# Rust 工作区单元测试
+# Rust workspace tests and check
 cargo test --workspace --exclude shibapix-desktop
-
-# 启动跨平台桌面开发版
-npm run app
+cargo check --workspace
 ```
+
+---
+
+## License
+
+GPL-3.0-or-later — see [LICENSE](LICENSE).
