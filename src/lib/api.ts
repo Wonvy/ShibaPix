@@ -55,6 +55,67 @@ export interface MediaItem {
   original_cleaned: boolean;
 }
 
+/** What the grid and viewer need of an item. The full record comes from `api.getMediaDetail`. */
+export interface GridItem {
+  id: string;
+  file_name: string;
+  media_type: "image" | "video";
+  format: string;
+  width: number;
+  height: number;
+  duration_ms: number | null;
+  taken_at: number;
+  size_bytes: number;
+  is_favorite: boolean;
+  has_compressed: boolean;
+  compressed_size: number | null;
+  original_cleaned: boolean;
+  category: string;
+  /** 0 = not rated, 1-5 stars. */
+  rating: number;
+}
+
+/** Column order of `list_media_compact` in crates/store/src/index.rs. */
+type CompactRow = [
+  string, string, 0 | 1, string, number, number, number | null, number, number, 0 | 1, 0 | 1, number | null, 0 | 1, string, number,
+];
+
+const fromCompact = (r: CompactRow): GridItem => ({
+  id: r[0],
+  file_name: r[1],
+  media_type: r[2] ? "video" : "image",
+  format: r[3],
+  width: r[4],
+  height: r[5],
+  duration_ms: r[6],
+  taken_at: r[7],
+  size_bytes: r[8],
+  is_favorite: r[9] === 1,
+  has_compressed: r[10] === 1,
+  compressed_size: r[11],
+  original_cleaned: r[12] === 1,
+  category: r[13],
+  rating: r[14],
+});
+
+export interface PhotoInfo {
+  iso: number | null;
+  f_number: number | null;
+  exposure_time: number | null;
+  exposure_bias: number | null;
+  focal_length: number | null;
+  focal_length_35mm: number | null;
+  light_value: number | null;
+  exposure_program: number | null;
+  metering_mode: number | null;
+  white_balance: number | null;
+  flash_fired: boolean | null;
+  color_space: number | null;
+  tags: { group: string; name: string; value: string }[];
+}
+
+export type CategoryCounts = Partial<Record<"screenshot" | "chat_screenshot" | "chat_media", number>>;
+
 export interface MediaFilter {
   storage_id?: string | null;
   album_id?: string | null;
@@ -62,6 +123,9 @@ export interface MediaFilter {
   media_type?: string | null;
   format?: string | null;
   favorites_only?: boolean;
+  category?: string | null;
+  min_rating?: number;
+  min_size?: number;
   query?: string;
   year?: number;
   month?: number;
@@ -230,7 +294,8 @@ export interface VideoTranscodeOptions {
 export type CoreEvent =
   | { type: "library_changed" }
   | { type: "job_updated"; job_id: string }
-  | { type: "scan_progress"; storage_id: string; scanned: number; total: number; done: boolean }
+  | { type: "scan_progress"; storage_id: string; scanned: number; total: number; phase: "list" | "metadata"; done: boolean }
+  | { type: "scan_failed"; storage_id: string; error: string }
   | { type: "face_scan_progress"; processed: number; total: number; faces_found: number; done: boolean; error: string | null }
   | { type: "model_download_progress"; model: string; downloaded: number; total: number | null }
   | { type: "thumb_warm_progress"; processed: number; total: number; done: boolean };
@@ -287,7 +352,14 @@ export const api = {
   scanStorage: (id: string) => rpc<{ started: boolean }>("storages.scan", { id }),
   scanAllStorages: () => rpc<{ started: boolean }>("storages.scan_all"),
 
-  listMedia: (filter: MediaFilter) => rpc<MediaItem[]>("media.list", filter as Record<string, unknown>),
+  /** The whole filtered library. Skips parsing and returns null if nothing changed since `previous`. */
+  listGrid: async (filter: MediaFilter, previous?: string): Promise<{ raw: string; items: GridItem[] } | null> => {
+    const raw = await rpc<string>("media.list_compact", filter as Record<string, unknown>);
+    return raw === previous ? null : { raw, items: (JSON.parse(raw) as CompactRow[]).map(fromCompact) };
+  },
+  photoInfo: (id: string) => rpc<PhotoInfo>("media.exif", { id }),
+  categoryCounts: (storage_id?: string | null) =>
+    rpc<CategoryCounts>("media.category_counts", storage_id ? { storage_id } : undefined),
   getMediaDetail: (id: string) =>
     rpc<{ item: MediaItem; albums: Album[]; faces: FaceDetection[] }>("media.get", { id }),
   timelineBuckets: () => rpc<TimelineBucket[]>("media.timeline_buckets"),
@@ -295,6 +367,7 @@ export const api = {
     rpc<GeoMediaPoint[]>("media.geo_points", storage_id ? { storage_id } : undefined),
   setMediaGps: (ids: string[], lat: number | null, lon: number | null) =>
     rpc<{ changed: number }>("media.set_gps", { ids, lat, lon }),
+  setRating: (ids: string[], rating: number) => rpc<{ changed: number }>("media.set_rating", { ids, rating }),
   setFavorite: (ids: string[], favorite: boolean) =>
     rpc<{ changed: number }>("media.set_favorite", { ids, favorite }),
   batchCopy: (ids: string[], target_dir: string) =>
@@ -304,7 +377,7 @@ export const api = {
   batchRename: (ids: string[], pattern: string) =>
     rpc<{ succeeded: number; failed: string[] }>("media.batch_rename", { ids, pattern }),
   batchDelete: (ids: string[], mode: "trash" | "index_only" | "permanent") =>
-    rpc<{ succeeded: number; failed: string[] }>("media.batch_delete", { ids, mode }),
+    rpc<{ succeeded: number; failed: string[]; nas_trashed: number }>("media.batch_delete", { ids, mode }),
 
   listAlbums: () => rpc<Album[]>("albums.list"),
   createAlbum: (name: string, description = "") => rpc<Album>("albums.create", { name, description }),
@@ -415,7 +488,8 @@ function browserMockRpc(method: string, _params?: Record<string, unknown>): unkn
       unthumbed_count: 0,
     };
   }
-  if (method === "settings.get") return {};
+  if (method === "media.list_compact") return "[]";
+  if (method === "settings.get" || method === "media.category_counts") return {};
   if (
     method.endsWith(".list") ||
     method === "faces.persons" ||

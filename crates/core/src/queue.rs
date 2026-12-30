@@ -182,7 +182,7 @@ async fn run_storage_transfer(core: &Arc<Core>, job: &Job) -> Result<(i64, Optio
         if matches!(src_storage.kind, shibapix_store::StorageKind::Local | shibapix_store::StorageKind::Nas) {
             let src_path = std::path::Path::new(&item.abs_path);
             if src_path.exists() {
-                let _ = trash::delete(src_path);
+                let _ = crate::file_ops::move_to_trash(src_path, Some(std::path::Path::new(&src_storage.root_path)));
             }
         }
         let store = core.store.lock().unwrap();

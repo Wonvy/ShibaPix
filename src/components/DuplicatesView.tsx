@@ -4,7 +4,7 @@ import { api, type DuplicateGroup, thumbUrl } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { formatSize } from "../lib/platform";
 import { toast } from "./Toast";
-import { Badge, Button, cx, Select } from "./ui";
+import { Badge, Button, cx, EmptyState, PageHeader, Select } from "./ui";
 
 interface DuplicatesViewProps {
   onRefreshLibrary: () => void;
@@ -59,33 +59,27 @@ export function DuplicatesView({ onRefreshLibrary }: DuplicatesViewProps) {
   const totalReclaimable = groups.reduce((acc, g) => acc + g.reclaimable_bytes, 0);
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto p-6">
-      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-[18px] font-semibold tracking-tight text-fg">{t("dup.title")}</h2>
-          <p className="mt-0.5 text-[12.5px] text-fg-3">{t("dup.subtitle")}</p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Select
-            className="w-40"
-            value={String(maxHamming)}
-            onChange={(e) => setMaxHamming(Number(e.target.value))}
-          >
-            <option value="0">Exact Only (SHA-256)</option>
-            <option value="4">Strict (94%+)</option>
-            <option value="6">Balanced (90%+)</option>
-            <option value="10">Loose (84%+)</option>
-          </Select>
-          <Button variant="primary" busy={scanning} onClick={() => void runScan()}>
-            <ScanSearch size={14} /> {t("dup.scan")}
-          </Button>
-        </div>
-      </div>
+    <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-10 pt-2">
+      <PageHeader hint={t("dup.subtitle")}>
+        <Select
+          className="w-40"
+          value={String(maxHamming)}
+          onChange={(e) => setMaxHamming(Number(e.target.value))}
+        >
+          <option value="0">Exact Only (SHA-256)</option>
+          <option value="4">Strict (94%+)</option>
+          <option value="6">Balanced (90%+)</option>
+          <option value="10">Loose (84%+)</option>
+        </Select>
+        <Button variant="primary" busy={scanning} onClick={() => void runScan()}>
+          <ScanSearch size={14} /> {t("dup.scan")}
+        </Button>
+      </PageHeader>
 
       {groups.length > 0 && (
-        <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-surface px-4 py-3">
+        <div className="mb-6 flex min-h-8 flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <Badge tone="accent">{groups.length} groups</Badge>
+            <Badge>{groups.length} groups</Badge>
             <span className="tabular text-[13px] font-medium text-fg">
               {t("dup.reclaimable", { size: formatSize(totalReclaimable) })}
             </span>
@@ -104,24 +98,17 @@ export function DuplicatesView({ onRefreshLibrary }: DuplicatesViewProps) {
       )}
 
       {groups.length === 0 ? (
-        <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-line-strong py-20 text-center">
-          <CopyCheck size={34} strokeWidth={1.5} className="mb-3 text-fg-3" />
-          <p className="text-[13.5px] text-fg-2">
-            {scannedOnce ? t("dup.empty") : t("dup.subtitle")}
-          </p>
-          {!scannedOnce && (
-            <Button variant="primary" className="mt-4" busy={scanning} onClick={() => void runScan()}>
-              <ScanSearch size={14} /> {t("dup.scan")}
-            </Button>
-          )}
-        </div>
+        <EmptyState
+          icon={<CopyCheck size={36} strokeWidth={1.25} />}
+          hint={scannedOnce ? t("dup.empty") : undefined}
+        />
       ) : (
-        <div className="space-y-4">
+        <div className="space-y-8">
           {groups.map((g) => (
-            <div key={g.group_key} className="rounded-xl border border-line bg-surface p-4">
+            <div key={g.group_key}>
               <div className="mb-3 flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <Badge tone={g.match_type === "exact" ? "danger" : "warning"}>
+                  <Badge tone={g.match_type === "exact" ? "accent" : "neutral"}>
                     {g.match_type === "exact"
                       ? t("dup.exact")
                       : t("dup.similar", { percent: Math.round(g.similarity * 100) })}
@@ -145,8 +132,8 @@ export function DuplicatesView({ onRefreshLibrary }: DuplicatesViewProps) {
                         )
                       }
                       className={cx(
-                        "cursor-pointer overflow-hidden rounded-lg border bg-bg transition",
-                        checked ? "border-danger ring-1 ring-danger" : "border-line hover:border-line-strong",
+                        "cursor-pointer overflow-hidden rounded-xl transition",
+                        checked ? "bg-panel ring-2 ring-accent" : "bg-panel hover:bg-active",
                       )}
                     >
                       <div className="relative aspect-[4/3] bg-hover">
@@ -156,7 +143,7 @@ export function DuplicatesView({ onRefreshLibrary }: DuplicatesViewProps) {
                           className="size-full object-cover"
                         />
                         {idx === 0 && (
-                          <span className="absolute left-2 top-2 rounded bg-emerald-600/90 px-1.5 py-0.5 text-[10.5px] font-medium text-white">
+                          <span className="absolute left-2 top-2 rounded bg-black/55 px-1.5 py-0.5 text-[10.5px] font-medium text-white">
                             {t("dup.bestBadge")}
                           </span>
                         )}
@@ -164,7 +151,7 @@ export function DuplicatesView({ onRefreshLibrary }: DuplicatesViewProps) {
                           className={cx(
                             "absolute right-2 top-2 flex size-5 items-center justify-center rounded-full border",
                             checked
-                              ? "border-danger bg-danger text-white"
+                              ? "border-accent bg-accent text-white"
                               : "border-white/80 bg-black/35 text-transparent",
                           )}
                         >

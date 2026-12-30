@@ -1,21 +1,4 @@
-import {
-  Activity,
-  Cloud,
-  CopyCheck,
-  Film,
-  FolderHeart,
-  FolderPlus,
-  HardDrive,
-  Heart,
-  Images,
-  MapPin,
-  Minimize2,
-  PanelLeftClose,
-  PanelLeftOpen,
-  Server,
-  Settings,
-  Users,
-} from "lucide-react";
+import { Activity, Cloud, CopyCheck, Film, FolderHeart, FolderPlus, HardDrive, Heart, Images, Keyboard, MapPin, Minimize2, PanelLeftClose, PanelLeftOpen, Server, Settings, Users } from "lucide-react";
 import type { Job, SpaceStats, StorageLocation } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { hasInsetTitlebar } from "../lib/platform";
@@ -73,7 +56,7 @@ export function NavRail({
   return (
     <aside
       className={cx(
-        "flex h-full shrink-0 flex-col border-r border-line bg-sidebar transition-[width] duration-150",
+        "flex h-full shrink-0 flex-col bg-sidebar transition-[width] duration-150",
         collapsed ? "w-[56px]" : "w-[216px]",
       )}
     >
@@ -87,7 +70,7 @@ export function NavRail({
       >
         {!collapsed && (
           <div className="flex items-center gap-2 overflow-hidden" data-tauri-drag-region>
-            <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-accent text-white shadow-xs">
+            <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-accent text-white">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
                 <rect x="3" y="6" width="18" height="13" rx="3" />
                 <circle cx="12" cy="12.5" r="3.2" />
@@ -113,12 +96,7 @@ export function NavRail({
 
       {/* Navigation groups */}
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
-        {!collapsed && (
-          <div className="px-2 pb-1 pt-2 text-[11px] font-medium uppercase tracking-wider text-fg-3">
-            {t("nav.library")}
-          </div>
-        )}
-        <nav className="flex flex-col gap-0.5">
+        <nav aria-label={t("nav.library")} className="flex flex-col gap-0.5 pt-1">
           {libraryItems.map(({ view, label, icon: Icon, count }) => {
             const active = activeView === view && !activeStorageId;
             const btn = (
@@ -127,14 +105,12 @@ export function NavRail({
                 type="button"
                 onClick={() => navigate(view)}
                 className={cx(
-                  "flex h-8 items-center gap-2.5 rounded-md px-2 text-[13px] font-medium transition-colors",
+                  "flex h-8 items-center gap-2.5 rounded-lg px-2 text-[13px] font-medium transition-colors",
                   collapsed && "justify-center px-0",
-                  active
-                    ? "bg-accent-soft text-accent"
-                    : "text-fg-2 hover:bg-hover hover:text-fg",
+                  active ? "bg-active text-fg" : "text-fg-2 hover:bg-hover hover:text-fg",
                 )}
               >
-                <Icon size={16} strokeWidth={1.75} className="shrink-0" />
+                <Icon size={16} strokeWidth={1.75} className={cx("shrink-0", active && "text-accent")} />
                 {!collapsed && (
                   <>
                     <span className="min-w-0 flex-1 truncate text-left">{label}</span>
@@ -155,14 +131,12 @@ export function NavRail({
           })}
         </nav>
 
-        <div className="my-2.5 h-px bg-line" />
-
-        {!collapsed && (
-          <div className="px-2 pb-1 text-[11px] font-medium uppercase tracking-wider text-fg-3">
-            {t("nav.tools")}
-          </div>
+        {collapsed ? (
+          <div className="h-5" />
+        ) : (
+          <div className="px-2 pb-1.5 pt-6 text-[11.5px] text-fg-3">{t("nav.tools")}</div>
         )}
-        <nav className="flex flex-col gap-0.5">
+        <nav aria-label={t("nav.tools")} className="flex flex-col gap-0.5">
           {studioItems.map(({ view, label, icon: Icon }) => {
             const active = activeView === view;
             const btn = (
@@ -171,14 +145,12 @@ export function NavRail({
                 type="button"
                 onClick={() => navigate(view)}
                 className={cx(
-                  "flex h-8 items-center gap-2.5 rounded-md px-2 text-[13px] font-medium transition-colors",
+                  "flex h-8 items-center gap-2.5 rounded-lg px-2 text-[13px] font-medium transition-colors",
                   collapsed && "justify-center px-0",
-                  active
-                    ? "bg-accent-soft text-accent"
-                    : "text-fg-2 hover:bg-hover hover:text-fg",
+                  active ? "bg-active text-fg" : "text-fg-2 hover:bg-hover hover:text-fg",
                 )}
               >
-                <Icon size={16} strokeWidth={1.75} className="shrink-0" />
+                <Icon size={16} strokeWidth={1.75} className={cx("shrink-0", active && "text-accent")} />
                 {!collapsed && <span className="min-w-0 flex-1 truncate text-left">{label}</span>}
               </button>
             );
@@ -195,11 +167,8 @@ export function NavRail({
         {/* Referenced Folders / Storages */}
         {!collapsed && (
           <>
-            <div className="my-2.5 h-px bg-line" />
-            <div className="flex items-center justify-between px-2 pb-1">
-              <span className="text-[11px] font-medium uppercase tracking-wider text-fg-3">
-                {t("nav.folders")}
-              </span>
+            <div className="flex items-center justify-between px-2 pb-1 pt-6">
+              <span className="text-[11.5px] text-fg-3">{t("nav.folders")}</span>
               <div className="flex items-center gap-0.5">
                 <IconButton
                   label={t("nav.addFolder")}
@@ -216,7 +185,7 @@ export function NavRail({
                 <button
                   type="button"
                   onClick={() => setAddStorageOpen(true)}
-                  className="flex items-center gap-2 rounded-md border border-dashed border-line-strong px-2.5 py-2 text-[12px] text-fg-3 transition-colors hover:border-accent hover:text-accent"
+                  className="flex items-center h-8 gap-2.5 rounded-lg px-2 text-[12.5px] text-fg-3 transition-colors hover:bg-hover hover:text-fg"
                 >
                   <FolderPlus size={14} />
                   <span className="truncate">{t("nav.addFolder")}</span>
@@ -232,13 +201,13 @@ export function NavRail({
                       type="button"
                       onClick={() => navigate("timeline", { storageId: st.id })}
                       className={cx(
-                        "flex h-7 items-center gap-2 rounded-md px-2 text-[12.5px] transition-colors",
+                        "flex h-8 items-center gap-2.5 rounded-lg px-2 text-[12.5px] transition-colors",
                         active
-                          ? "bg-accent-soft font-medium text-accent"
+                          ? "bg-active font-medium text-fg"
                           : "text-fg-2 hover:bg-hover hover:text-fg",
                       )}
                     >
-                      <Icon size={14} className={cx("shrink-0", scanning && "animate-pulse text-accent")} />
+                      <Icon size={14} className={cx("shrink-0", (active || scanning) && "text-accent", scanning && "animate-pulse")} />
                       <span className="min-w-0 flex-1 truncate text-left">{st.name}</span>
                       <span className="tabular text-[11px] text-fg-3">{st.item_count}</span>
                     </button>
@@ -251,12 +220,12 @@ export function NavRail({
       </div>
 
       {/* Bottom footer: Task Queue + Settings */}
-      <div className="flex shrink-0 flex-col gap-1 border-t border-line p-2">
+      <div className="flex shrink-0 flex-col gap-0.5 p-2">
         <button
           type="button"
           onClick={() => setTaskDrawerOpen(true)}
           className={cx(
-            "flex h-8 items-center gap-2.5 rounded-md px-2 text-[12.5px] text-fg-2 transition-colors hover:bg-hover hover:text-fg",
+            "flex h-8 items-center gap-2.5 rounded-lg px-2 text-[12.5px] text-fg-2 transition-colors hover:bg-hover hover:text-fg",
             collapsed && "justify-center px-0",
           )}
         >
@@ -265,7 +234,7 @@ export function NavRail({
             <>
               <span className="min-w-0 flex-1 truncate text-left">{t("nav.tasks")}</span>
               {activeJobs > 0 && (
-                <span className="tabular rounded-full bg-accent-soft px-1.5 py-0.5 text-[11px] font-medium text-accent">
+                <span className="tabular text-[11px] font-medium text-accent">
                   {activeJobs}
                 </span>
               )}
@@ -274,9 +243,21 @@ export function NavRail({
         </button>
         <button
           type="button"
+          onClick={() => useUi.getState().setShortcutsOpen(true)}
+          title={collapsed ? t("keys.title") : undefined}
+          className={cx(
+            "flex h-8 items-center gap-2.5 rounded-lg px-2 text-[12.5px] text-fg-2 transition-colors hover:bg-hover hover:text-fg",
+            collapsed && "justify-center px-0",
+          )}
+        >
+          <Keyboard size={15} className="shrink-0" />
+          {!collapsed && <span className="min-w-0 flex-1 truncate text-left">{t("keys.title")}</span>}
+        </button>
+        <button
+          type="button"
           onClick={() => openSettings(true)}
           className={cx(
-            "flex h-8 items-center gap-2.5 rounded-md px-2 text-[12.5px] text-fg-2 transition-colors hover:bg-hover hover:text-fg",
+            "flex h-8 items-center gap-2.5 rounded-lg px-2 text-[12.5px] text-fg-2 transition-colors hover:bg-hover hover:text-fg",
             collapsed && "justify-center px-0",
           )}
         >

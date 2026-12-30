@@ -99,18 +99,18 @@ export function UpdateDialog({ currentVersion }: { currentVersion?: string }) {
           )}
         </div>
 
-        <div className="max-h-[260px] overflow-y-auto whitespace-pre-wrap rounded-lg border border-line bg-hover/40 p-3 text-[12.5px] leading-relaxed text-fg-2">
+        <div className="max-h-[260px] overflow-y-auto whitespace-pre-wrap rounded-xl bg-hover p-4 text-[12.5px] leading-relaxed text-fg-2">
           {notes || t("update.noNotes")}
         </div>
 
         {phase === "downloading" && (
-          <div className="h-1.5 overflow-hidden rounded-full bg-active">
+          <div className="h-1 overflow-hidden rounded-full bg-active">
             <div className="h-full bg-accent transition-all" style={{ width: `${percent}%` }} />
           </div>
         )}
 
         {error && (
-          <div className="flex items-center gap-2 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-[12px] text-danger">
+          <div className="flex items-center gap-2 rounded-lg bg-danger/10 px-3 py-2 text-[12px] text-danger">
             <TriangleAlert size={14} className="shrink-0" />
             <span>{error}</span>
           </div>

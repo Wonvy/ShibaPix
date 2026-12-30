@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import { DEFAULT_ACCENT, PAPER_DEFAULT_ACCENT } from "./accent";
+import { DEFAULT_ACCENT } from "./accent";
 
 export type ThemePref = "system" | "dark" | "light" | "paper";
 export type LangPref = "system" | "zh" | "en" | `pack:${string}`;
@@ -17,6 +17,8 @@ export type ActiveView =
 
 export type GridMode = "justified" | "square";
 export type MediaSort = "taken_desc" | "taken_asc" | "size_desc" | "name_asc";
+/** Where a picture came from, as guessed by the indexer. */
+export type CategoryFilter = "all" | "screenshot" | "chat_screenshot" | "chat_media";
 export type SettingsTab = "appearance" | "language" | "media" | "faces" | "cache" | "about";
 
 interface UiState {
@@ -33,6 +35,9 @@ interface UiState {
   activePersonId: string | null;
   mediaTypeFilter: "all" | "image" | "video";
   formatFilter: "all" | "heic" | "raw" | "jpeg" | "png";
+  categoryFilter: CategoryFilter;
+  /** Show items with at least this many stars; 0 shows all. */
+  ratingFilter: number;
   sort: MediaSort;
   searchQuery: string;
   selectedIds: string[];
@@ -44,6 +49,16 @@ interface UiState {
   settingsTab: SettingsTab;
   addStorageOpen: boolean;
   taskDrawerOpen: boolean;
+  /** Shooting data panel in the viewer, and whether it shows everything. */
+  infoOpen: boolean;
+  infoAdvanced: boolean;
+  /** `ids: null` plays the whole current list. */
+  slideshow: { ids: string[] | null; startId: string | null } | null;
+  slideshowSeconds: number;
+  slideshowShuffle: boolean;
+  fullscreen: boolean;
+  studio: { ids: string[] } | null;
+  shortcutsOpen: boolean;
 
   setTheme: (theme: ThemePref) => void;
   setPaperGrain: (on: boolean) => void;
@@ -55,6 +70,9 @@ interface UiState {
   navigate: (view: ActiveView, opts?: { storageId?: string | null; albumId?: string | null; personId?: string | null }) => void;
   setMediaTypeFilter: (f: "all" | "image" | "video") => void;
   setFormatFilter: (f: "all" | "heic" | "raw" | "jpeg" | "png") => void;
+  setCategoryFilter: (f: CategoryFilter) => void;
+  setRatingFilter: (min: number) => void;
+  clearFilters: () => void;
   setSort: (sort: MediaSort) => void;
   setSearchQuery: (q: string) => void;
   setSelectedIds: (ids: string[]) => void;
@@ -65,6 +83,16 @@ interface UiState {
   openSettings: (open: boolean, tab?: SettingsTab) => void;
   setAddStorageOpen: (open: boolean) => void;
   setTaskDrawerOpen: (open: boolean) => void;
+  setInfoOpen: (open: boolean) => void;
+  setInfoAdvanced: (on: boolean) => void;
+  startSlideshow: (ids: string[] | null, startId?: string | null) => void;
+  /** Returns to the viewer at `lastId` if playback was started from there. */
+  stopSlideshow: (lastId?: string) => void;
+  setSlideshowSeconds: (seconds: number) => void;
+  setSlideshowShuffle: (on: boolean) => void;
+  openStudio: (ids: string[]) => void;
+  closeStudio: () => void;
+  setShortcutsOpen: (open: boolean) => void;
 }
 
 export const useUi = create<UiState>()(
@@ -83,6 +111,8 @@ export const useUi = create<UiState>()(
       activePersonId: null,
       mediaTypeFilter: "all",
       formatFilter: "all",
+      categoryFilter: "all",
+      ratingFilter: 0,
       sort: "taken_desc",
       searchQuery: "",
       selectedIds: [],
@@ -94,17 +124,16 @@ export const useUi = create<UiState>()(
       settingsTab: "appearance",
       addStorageOpen: false,
       taskDrawerOpen: false,
+      infoOpen: false,
+      infoAdvanced: false,
+      slideshow: null,
+      slideshowSeconds: 3,
+      slideshowShuffle: false,
+      fullscreen: false,
+      studio: null,
+      shortcutsOpen: false,
 
-      setTheme: (theme) =>
-        set((s) => ({
-          theme,
-          accent:
-            theme === "paper" && s.accent === DEFAULT_ACCENT
-              ? PAPER_DEFAULT_ACCENT
-              : theme !== "paper" && s.accent === PAPER_DEFAULT_ACCENT
-                ? DEFAULT_ACCENT
-                : s.accent,
-        })),
+      setTheme: (theme) => set({ theme }),
       setPaperGrain: (paperGrain) => set({ paperGrain }),
       setAccent: (accent) => set({ accent }),
       setLang: (lang) => set({ lang }),
@@ -121,6 +150,10 @@ export const useUi = create<UiState>()(
         }),
       setMediaTypeFilter: (mediaTypeFilter) => set({ mediaTypeFilter }),
       setFormatFilter: (formatFilter) => set({ formatFilter }),
+      setCategoryFilter: (categoryFilter) => set({ categoryFilter, selectedIds: [] }),
+      setRatingFilter: (ratingFilter) => set({ ratingFilter, selectedIds: [] }),
+      clearFilters: () =>
+        set({ searchQuery: "", mediaTypeFilter: "all", formatFilter: "all", categoryFilter: "all", ratingFilter: 0 }),
       setSort: (sort) => set({ sort }),
       setSearchQuery: (searchQuery) => set({ searchQuery }),
       setSelectedIds: (selectedIds) => set({ selectedIds }),
@@ -142,9 +175,26 @@ export const useUi = create<UiState>()(
         set((s) => ({ settingsOpen, settingsTab: tab ?? s.settingsTab })),
       setAddStorageOpen: (addStorageOpen) => set({ addStorageOpen }),
       setTaskDrawerOpen: (taskDrawerOpen) => set({ taskDrawerOpen }),
+      setInfoOpen: (infoOpen) => set({ infoOpen }),
+      setInfoAdvanced: (infoAdvanced) => set({ infoAdvanced }),
+      startSlideshow: (ids, startId = null) => set({ slideshow: { ids, startId } }),
+      stopSlideshow: (lastId) =>
+        set((s) => ({ slideshow: null, lightboxMediaId: s.lightboxMediaId && lastId ? lastId : s.lightboxMediaId })),
+      setSlideshowSeconds: (slideshowSeconds) => set({ slideshowSeconds }),
+      setSlideshowShuffle: (slideshowShuffle) => set({ slideshowShuffle }),
+      openStudio: (ids) => set({ studio: { ids } }),
+      closeStudio: () => set({ studio: null }),
+      setShortcutsOpen: (shortcutsOpen) => set({ shortcutsOpen }),
     }),
     {
       name: "shibapix.ui",
+      version: 1,
+      // v0 persisted the old defaults (indigo, or sky on paper); move those to the new brand accent.
+      migrate: (persisted, version) => {
+        const s = persisted as Partial<UiState>;
+        const oldDefault = s.accent === "linear" || s.accent === "rose" || (s.theme === "paper" && s.accent === "sky");
+        return (version < 1 && oldDefault ? { ...s, accent: DEFAULT_ACCENT } : s) as UiState;
+      },
       partialize: (s) => ({
         theme: s.theme,
         paperGrain: s.paperGrain,
@@ -154,6 +204,10 @@ export const useUi = create<UiState>()(
         gridMode: s.gridMode,
         gridSize: s.gridSize,
         sort: s.sort,
+        infoOpen: s.infoOpen,
+        infoAdvanced: s.infoAdvanced,
+        slideshowSeconds: s.slideshowSeconds,
+        slideshowShuffle: s.slideshowShuffle,
       }),
     },
   ),

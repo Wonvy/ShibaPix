@@ -1,5 +1,4 @@
 use std::fs::File;
-use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
 use exif::{In, Tag};
@@ -49,17 +48,45 @@ pub fn thumb_path(cache_dir: &Path, media_id: &str, size: ThumbSize) -> PathBuf 
         .join(format!("{media_id}.jpg"))
 }
 
-pub fn read_orientation(path: &Path) -> u32 {
-    let Ok(file) = File::open(path) else {
-        return 1;
-    };
-    let mut reader = BufReader::new(file);
-    let Ok(exif) = exif::Reader::new().read_from_container(&mut reader) else {
-        return 1;
-    };
-    exif.get_field(Tag::Orientation, In::PRIMARY)
-        .and_then(|f| f.value.get_uint(0))
+fn orientation_of(bytes: &[u8]) -> u32 {
+    exif::Reader::new()
+        .read_from_container(&mut std::io::Cursor::new(bytes))
+        .ok()
+        .and_then(|exif| exif.get_field(Tag::Orientation, In::PRIMARY)?.value.get_uint(0))
         .unwrap_or(1)
+}
+
+/// Decode a JPEG at 1/8 to 8/8 of its size, whichever is the smallest that still covers `min_dim`.
+/// Skipping the unneeded detail makes thumbnails of camera photos several times cheaper.
+fn decode_jpeg_scaled(bytes: &[u8], min_dim: u32) -> Option<DynamicImage> {
+    // libjpeg reports errors by unwinding.
+    std::panic::catch_unwind(|| {
+        let mut dec = mozjpeg::Decompress::new_mem(bytes).ok()?;
+        let long = dec.width().max(dec.height()) as u64;
+        let eighths = (u64::from(min_dim) * 8).div_ceil(long.max(1)).clamp(1, 8) as u8;
+        dec.scale(eighths);
+        let mut rgb = dec.rgb().ok()?;
+        let (w, h) = (rgb.width() as u32, rgb.height() as u32);
+        let pixels = rgb.read_scanlines::<u8>().ok()?;
+        rgb.finish().ok()?;
+        image::RgbImage::from_raw(w, h, pixels).map(DynamicImage::ImageRgb8)
+    })
+    .ok()
+    .flatten()
+}
+
+/// Decode an in-memory image upright. `min_dim` is the long edge the caller needs at least.
+fn decode_bytes(bytes: &[u8], min_dim: u32) -> Result<DynamicImage> {
+    let scaled = if min_dim < 8192 && bytes.starts_with(&[0xFF, 0xD8]) {
+        decode_jpeg_scaled(bytes, min_dim)
+    } else {
+        None
+    };
+    let img = match scaled {
+        Some(img) => img,
+        None => image::load_from_memory(bytes)?,
+    };
+    Ok(apply_orientation(img, orientation_of(bytes)))
 }
 
 pub fn apply_orientation(img: DynamicImage, orientation: u32) -> DynamicImage {
@@ -83,9 +110,7 @@ pub fn decode_image_any(
     custom_ffmpeg: Option<&str>,
 ) -> Result<DynamicImage> {
     if !matches!(format, "heic" | "raw") {
-        let img = image::open(path)?;
-        let orient = read_orientation(path);
-        return Ok(apply_orientation(img, orient));
+        return decode_bytes(&std::fs::read(path)?, u32::MAX);
     }
 
     let tmp_dir = cache_dir.join("tmp");
@@ -94,7 +119,7 @@ pub fn decode_image_any(
 
     // Try ImageMagick -> macOS sips -> FFmpeg
     let decoded = if let Some(magick) = resolve_binary(None, "magick") {
-        std::process::Command::new(magick)
+        crate::tool_command(magick)
             .arg(path)
             .args(["-auto-orient", "-quality", "95"])
             .arg(&tmp_out)
@@ -108,7 +133,7 @@ pub fn decode_image_any(
     let decoded = if decoded {
         true
     } else if cfg!(target_os = "macos") {
-        std::process::Command::new("sips")
+        crate::tool_command("sips")
             .args(["-s", "format", "jpeg"])
             .arg(path)
             .args(["--out"])
@@ -123,7 +148,7 @@ pub fn decode_image_any(
     let decoded = if decoded {
         true
     } else if let Some(ffmpeg) = resolve_binary(custom_ffmpeg, "ffmpeg") {
-        std::process::Command::new(ffmpeg)
+        crate::tool_command(ffmpeg)
             .args(["-y", "-i"])
             .arg(path)
             .args(["-frames:v", "1", "-q:v", "2"])
@@ -234,14 +259,14 @@ pub fn ensure_thumbnail(
             size.max_dim()
         );
         let tmp_path = out_path.with_extension(format!("jpg.tmp.{}", uuid::Uuid::new_v4()));
-        let status = std::process::Command::new(&ffmpeg)
+        let status = crate::tool_command(&ffmpeg)
             .args(["-y", "-ss", "00:00:00.500", "-i"])
             .arg(src_path)
             .args(["-frames:v", "1", "-vf", &scale_filter, "-q:v", "4", "-f", "image2"])
             .arg(&tmp_path)
             .status()?;
         if !status.success() || !tmp_path.is_file() {
-            let status2 = std::process::Command::new(&ffmpeg)
+            let status2 = crate::tool_command(&ffmpeg)
                 .args(["-y", "-i"])
                 .arg(src_path)
                 .args(["-frames:v", "1", "-vf", &scale_filter, "-q:v", "4", "-f", "image2"])
@@ -261,8 +286,49 @@ pub fn ensure_thumbnail(
         return Ok(out_path);
     }
 
-    let img = decode_image_any(src_path, format, cache_dir, custom_ffmpeg)?;
+    let img = if matches!(format, "heic" | "raw") {
+        decode_image_any(src_path, format, cache_dir, custom_ffmpeg)?
+    } else {
+        decode_bytes(&std::fs::read(src_path)?, size.max_dim())?
+    };
     save_thumbnail_from_image(cache_dir, media_id, &img, size)
+}
+
+/// What a finished small thumbnail says about its picture. Reads only the local cache.
+#[derive(Debug, Clone, Default)]
+pub struct ThumbFacts {
+    pub dhash: Option<String>,
+    pub looks_like_chat: bool,
+}
+
+pub fn read_thumb_facts(thumb: &Path) -> ThumbFacts {
+    let Ok(img) = image::open(thumb) else { return ThumbFacts::default() };
+    ThumbFacts {
+        dhash: Some(crate::scanner::compute_dhash_from_image(&img)),
+        looks_like_chat: looks_like_wechat(&img.to_rgb8()),
+    }
+}
+
+/// WeChat's conversation screen: its grey (or near-black) backdrop plus green message bubbles.
+/// Only meaningful for pictures already known to be screenshots.
+fn looks_like_wechat(img: &image::RgbImage) -> bool {
+    let near = |p: &image::Rgb<u8>, c: [i32; 3], tol: i32| (0..3).all(|i| (i32::from(p[i]) - c[i]).abs() <= tol);
+    let (mut light, mut dark, mut bubble, mut bubble_dark) = (0u32, 0u32, 0u32, 0u32);
+    for p in img.pixels() {
+        light += u32::from(near(p, [0xED, 0xED, 0xED], 5));
+        dark += u32::from(near(p, [0x11, 0x11, 0x11], 5));
+        bubble += u32::from(near(p, [0x95, 0xEC, 0x69], 22));
+        bubble_dark += u32::from(near(p, [0x3E, 0xB5, 0x75], 22));
+    }
+    let share = |n: u32| f64::from(n) / f64::from(img.width() * img.height()).max(1.0);
+    (share(light) > 0.2 && share(bubble) > 0.008) || (share(dark) > 0.2 && share(bubble_dark) > 0.008)
+}
+
+/// Remove cached thumbnails of a file whose content changed.
+pub fn forget_thumbs(cache_dir: &Path, media_id: &str) {
+    for size in [ThumbSize::Sm, ThumbSize::Md, ThumbSize::Lg] {
+        let _ = std::fs::remove_file(thumb_path(cache_dir, media_id, size));
+    }
 }
 
 /// Generate a high-res JPEG preview for HEIC/RAW images so WebView can display them seamlessly.
@@ -335,4 +401,50 @@ pub fn clear_thumb_cache(cache_dir: &Path) -> Result<i64> {
     }
     std::fs::create_dir_all(&thumbs)?;
     Ok(freed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn jpeg(w: u32, h: u32) -> Vec<u8> {
+        let img = image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x / 8) as u8, (y / 8) as u8, ((x + y) / 16) as u8]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, ImageFormat::Jpeg).unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn scaled_jpeg_covers_the_thumbnail_and_matches_a_full_decode() {
+        let bytes = jpeg(4000, 3000);
+        let t = std::time::Instant::now();
+        let small = decode_bytes(&bytes, 360).unwrap();
+        let fast = t.elapsed();
+        let t = std::time::Instant::now();
+        let full = decode_bytes(&bytes, u32::MAX).unwrap();
+        println!("12 MP JPEG: scaled {fast:?}, full {:?}", t.elapsed());
+        assert!(small.width() >= 360 && small.width() < 1000, "{}", small.width());
+        let (a, b) = (fast_resize_fit(&small, 360).to_rgb8(), fast_resize_fit(&full, 360).to_rgb8());
+        assert_eq!(a.dimensions(), b.dimensions());
+        let diff: u64 = a.as_raw().iter().zip(b.as_raw()).map(|(x, y)| u64::from(x.abs_diff(*y))).sum();
+        assert!(diff / (a.as_raw().len() as u64) < 4);
+    }
+
+    #[test]
+    fn broken_jpeg_is_an_error_not_a_crash() {
+        let mut bytes = jpeg(200, 200);
+        bytes.truncate(30);
+        assert!(decode_bytes(&bytes, 360).is_err());
+    }
+
+    #[test]
+    fn recognises_wechat_colours() {
+        let page = |bg: [u8; 3], bubble: [u8; 3]| {
+            image::RgbImage::from_fn(100, 200, |x, y| image::Rgb(if x > 60 && y % 40 < 10 { bubble } else { bg }))
+        };
+        assert!(looks_like_wechat(&page([237, 237, 237], [149, 236, 105])));
+        assert!(looks_like_wechat(&page([17, 17, 17], [62, 181, 117])));
+        assert!(!looks_like_wechat(&page([255, 255, 255], [0, 122, 255])));
+        assert!(!looks_like_wechat(&page([237, 237, 237], [237, 237, 237])));
+    }
 }

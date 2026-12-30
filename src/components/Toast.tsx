@@ -43,8 +43,8 @@ export function ToastHost() {
           onClick={() => dismiss(item.id)}
           className={
             item.tone === "error"
-              ? "anim-pop pointer-events-auto cursor-pointer rounded-lg border border-danger/30 bg-surface px-3.5 py-2 text-[13px] text-danger shadow-pop"
-              : "anim-pop pointer-events-auto cursor-pointer rounded-lg border border-line-strong bg-surface px-3.5 py-2 text-[13px] text-fg shadow-pop"
+              ? "anim-pop pointer-events-auto cursor-pointer rounded-lg bg-surface px-3.5 py-2 text-[13px] text-danger shadow-pop"
+              : "anim-pop pointer-events-auto cursor-pointer rounded-lg bg-surface px-3.5 py-2 text-[13px] text-fg shadow-pop"
           }
         >
           {item.text}

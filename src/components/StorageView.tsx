@@ -2,12 +2,9 @@ import {
   Cloud,
   FolderOpen,
   HardDrive,
-  Images,
   Plus,
   RefreshCw,
   Server,
-  ShieldCheck,
-  Sparkles,
   Trash2,
   Wifi,
 } from "lucide-react";
@@ -16,7 +13,7 @@ import { api, type SpaceStats, type StorageLocation } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { formatSize, revealInDir } from "../lib/platform";
 import { toast } from "./Toast";
-import { Badge, Button, Modal } from "./ui";
+import { Badge, Button, Modal, PageHeader } from "./ui";
 
 interface StorageViewProps {
   stats: SpaceStats | null;
@@ -58,59 +55,49 @@ export function StorageView({ stats, onAddStorage, onRefresh }: StorageViewProps
   const maxFormatBytes = Math.max(1, ...(stats?.by_format.map((f) => f.bytes) ?? [1]));
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto p-6">
-      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-[18px] font-semibold tracking-tight text-fg">{t("storage.title")}</h2>
-          <p className="mt-0.5 text-[12.5px] text-fg-3">{t("storage.subtitle")}</p>
-        </div>
+    <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-10 pt-2">
+      <PageHeader hint={t("storage.subtitle")}>
         <Button variant="primary" onClick={onAddStorage}>
           <Plus size={14} /> {t("storage.add")}
         </Button>
-      </div>
+      </PageHeader>
 
-      {/* KPI Cards */}
-      <div className="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <KpiCard
-          icon={<HardDrive size={16} className="text-accent" />}
+      {/* Key figures */}
+      <div className="mb-10 grid grid-cols-2 gap-x-6 gap-y-7 lg:grid-cols-4">
+        <Stat
           label={t("storage.totalSpace")}
           value={formatSize(stats?.total_bytes ?? 0)}
           sub={`${stats?.storages.length ?? 0} storages`}
         />
-        <KpiCard
-          icon={<Images size={16} className="text-accent" />}
+        <Stat
           label={t("storage.totalFiles")}
           value={String(stats?.total_items ?? 0)}
           sub={`${stats?.image_count ?? 0} photos · ${stats?.video_count ?? 0} videos`}
         />
-        <KpiCard
-          icon={<Sparkles size={16} className="text-success" />}
+        <Stat
           label={t("storage.savedSpace")}
           value={formatSize(stats?.saved_bytes ?? 0)}
           sub={`${stats?.compressed_items ?? 0} compressed`}
         />
-        <div className="flex flex-col justify-between rounded-xl border border-line bg-surface p-4">
-          <div className="flex items-center justify-between">
-            <span className="text-[12px] text-fg-3">{t("storage.cacheSpace")}</span>
-            <Button size="sm" variant="ghost" busy={clearingCache} onClick={() => void clearCache()}>
+        <Stat
+          label={t("storage.cacheSpace")}
+          value={formatSize(stats?.cache_bytes ?? 0)}
+          sub={
+            <button
+              type="button"
+              disabled={clearingCache}
+              onClick={() => void clearCache()}
+              className="underline decoration-line-strong underline-offset-3 transition-colors hover:text-fg disabled:opacity-50"
+            >
               {t("storage.clearCache")}
-            </Button>
-          </div>
-          <div className="tabular mt-2 text-[22px] font-semibold tracking-tight text-fg">
-            {formatSize(stats?.cache_bytes ?? 0)}
-          </div>
-          <div className="mt-1 text-[11.5px] text-fg-3">Independent thumbnail & preview cache</div>
-        </div>
+            </button>
+          }
+        />
       </div>
 
       {/* Storage Locations */}
-      <div className="mb-6 rounded-xl border border-line bg-surface">
-        <div className="flex items-center justify-between border-b border-line px-4 py-3">
-          <span className="text-[13.5px] font-semibold text-fg">{t("storage.locations")}</span>
-          <Badge tone="accent">
-            <ShieldCheck size={12} /> Reference Mode
-          </Badge>
-        </div>
+      <div className="mb-10">
+        <div className="mb-1 text-[14px] font-medium text-fg">{t("storage.locations")}</div>
 
         {(stats?.storages ?? []).length === 0 ? (
           <div className="p-8 text-center text-[13px] text-fg-3">
@@ -127,14 +114,12 @@ export function StorageView({ stats, onAddStorage, onRefresh }: StorageViewProps
                     ? t("storage.nas")
                     : t("storage.local");
               return (
-                <div key={st.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+                <div key={st.id} className="flex flex-wrap items-center justify-between gap-3 py-3.5">
                   <div className="flex min-w-0 flex-1 items-start gap-3">
-                    <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
-                      <Icon size={18} />
-                    </div>
+                    <Icon size={18} strokeWidth={1.5} className="mt-px shrink-0 text-fg-3" />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
-                        <span className="truncate text-[13.5px] font-semibold text-fg">{st.name}</span>
+                        <span className="truncate text-[13px] font-medium text-fg">{st.name}</span>
                         <Badge tone="neutral">{kindLabel}</Badge>
                       </div>
                       <div className="mt-0.5 truncate font-mono text-[11.5px] text-fg-3">
@@ -149,6 +134,7 @@ export function StorageView({ stats, onAddStorage, onRefresh }: StorageViewProps
                   <div className="flex items-center gap-1.5">
                     <Button
                       size="sm"
+                      variant="ghost"
                       busy={testingId === st.id}
                       onClick={() => void testLocation(st)}
                     >
@@ -156,6 +142,7 @@ export function StorageView({ stats, onAddStorage, onRefresh }: StorageViewProps
                     </Button>
                     <Button
                       size="sm"
+                      variant="ghost"
                       onClick={async () => {
                         await api.scanStorage(st.id);
                         toast("Scanning started");
@@ -171,7 +158,7 @@ export function StorageView({ stats, onAddStorage, onRefresh }: StorageViewProps
                     <Button
                       size="sm"
                       variant="ghost"
-                      className="text-danger hover:bg-danger/10 hover:text-danger"
+                      className="hover:text-danger"
                       onClick={() => setRemoving(st)}
                     >
                       <Trash2 size={12} />
@@ -186,13 +173,13 @@ export function StorageView({ stats, onAddStorage, onRefresh }: StorageViewProps
 
       {/* Format Breakdown */}
       {(stats?.by_format ?? []).length > 0 && (
-        <div className="rounded-xl border border-line bg-surface p-4">
-          <div className="mb-3 text-[13.5px] font-semibold text-fg">{t("storage.formatBreakdown")}</div>
+        <div>
+          <div className="mb-4 text-[14px] font-medium text-fg">{t("storage.formatBreakdown")}</div>
           <div className="space-y-2.5">
             {stats!.by_format.map((row) => (
               <div key={`${row.media_type}-${row.format}`} className="flex items-center gap-3">
                 <span className="w-16 text-[12px] font-medium uppercase text-fg-2">{row.format}</span>
-                <div className="h-2 flex-1 overflow-hidden rounded-full bg-hover">
+                <div className="h-1 flex-1 overflow-hidden rounded-full bg-hover">
                   <div
                     className="h-full rounded-full bg-accent"
                     style={{ width: `${Math.max(2, Math.round((row.bytes / maxFormatBytes) * 100))}%` }}
@@ -241,24 +228,19 @@ export function StorageView({ stats, onAddStorage, onRefresh }: StorageViewProps
   );
 }
 
-function KpiCard({
-  icon,
+function Stat({
   label,
   value,
   sub,
 }: {
-  icon: React.ReactNode;
   label: string;
   value: string;
-  sub: string;
+  sub: React.ReactNode;
 }) {
   return (
-    <div className="rounded-xl border border-line bg-surface p-4">
-      <div className="flex items-center justify-between">
-        <span className="text-[12px] text-fg-3">{label}</span>
-        {icon}
-      </div>
-      <div className="tabular mt-2 text-[22px] font-semibold tracking-tight text-fg">{value}</div>
+    <div>
+      <div className="text-[12px] text-fg-3">{label}</div>
+      <div className="tabular mt-1.5 text-[24px] font-semibold tracking-tight text-fg">{value}</div>
       <div className="mt-1 text-[11.5px] text-fg-3">{sub}</div>
     </div>
   );

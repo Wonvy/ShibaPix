@@ -4,7 +4,7 @@ import * as Context from "@radix-ui/react-context-menu";
 import * as Dialog from "@radix-ui/react-dialog";
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
 import * as Tooltip from "@radix-ui/react-tooltip";
-import { LoaderCircle, X } from "lucide-react";
+import { LoaderCircle, Star, X } from "lucide-react";
 import type {
   ButtonHTMLAttributes,
   CSSProperties,
@@ -21,7 +21,7 @@ export const ICON = { size: 16, strokeWidth: 1.75 } as const;
 
 export function Kbd({ children }: { children: ReactNode }) {
   return (
-    <kbd className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-[4px] border border-line-strong bg-hover px-1 font-sans text-[11px] font-medium text-fg-2">
+    <kbd className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-[4px] bg-active px-1 font-sans text-[11px] font-medium text-fg-2">
       {children}
     </kbd>
   );
@@ -88,7 +88,7 @@ export function IconButton({
           "inline-flex size-7 shrink-0 items-center justify-center rounded-md transition-colors",
           "disabled:pointer-events-none disabled:opacity-40",
           active
-            ? "bg-accent-soft text-accent"
+            ? "bg-active text-accent"
             : cx(muted ? "text-fg-3" : "text-fg-2", "hover:bg-hover hover:text-fg"),
           className,
         )}
@@ -120,13 +120,13 @@ export function Button({
       type="button"
       disabled={disabled || busy}
       className={cx(
-        "inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md font-medium transition-colors",
-        size === "sm" ? "h-6 px-2 text-[12px]" : "h-7 px-2.5 text-[13px]",
+        "inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg font-medium transition",
+        size === "sm" ? "h-7 px-2.5 text-[12px]" : "h-8 px-3 text-[13px]",
         "disabled:pointer-events-none disabled:opacity-50",
-        variant === "primary" && "bg-accent-strong text-white hover:bg-accent",
-        variant === "secondary" && "border border-line-strong bg-hover text-fg hover:bg-active",
+        variant === "primary" && "bg-accent-strong text-white hover:opacity-90",
+        variant === "secondary" && "bg-hover text-fg hover:bg-active",
         variant === "ghost" && "text-fg-2 hover:bg-hover hover:text-fg",
-        variant === "danger" && "bg-danger text-white hover:opacity-90",
+        variant === "danger" && "bg-danger/12 text-danger hover:bg-danger/20",
         className,
       )}
       {...rest}
@@ -158,7 +158,7 @@ export function Switch({
       onClick={() => onChange(!checked)}
       className={cx(
         "relative inline-flex h-[18px] w-8 shrink-0 items-center rounded-full transition-colors disabled:opacity-50",
-        checked ? "bg-accent-strong" : "bg-active ring-1 ring-inset ring-line-strong",
+        checked ? "bg-accent-strong" : "bg-line-strong",
       )}
     >
       <span
@@ -172,9 +172,12 @@ export function Switch({
 }
 
 const inputClass =
-  "h-8 w-full rounded-md border border-line-strong bg-bg px-2.5 text-[13px] text-fg " +
+  "h-8 rounded-lg border border-line bg-bg px-2.5 text-[13px] text-fg " +
   "placeholder:text-fg-3 outline-none transition-colors " +
-  "focus:border-accent focus:ring-1 focus:ring-accent disabled:opacity-50";
+  "hover:border-line-strong focus:border-accent disabled:opacity-50";
+
+/** Full width unless the caller sets its own `w-*`. */
+const widthClass = (className?: string) => (/(^|\s)w-/.test(className ?? "") ? null : "w-full");
 
 export function TextInput({ className, ...rest }: InputHTMLAttributes<HTMLInputElement>) {
   return (
@@ -182,7 +185,7 @@ export function TextInput({ className, ...rest }: InputHTMLAttributes<HTMLInputE
       type="text"
       autoComplete="off"
       spellCheck={false}
-      className={cx(inputClass, className)}
+      className={cx(inputClass, widthClass(className), className)}
       {...rest}
     />
   );
@@ -190,7 +193,7 @@ export function TextInput({ className, ...rest }: InputHTMLAttributes<HTMLInputE
 
 export function Select({ className, children, ...rest }: SelectHTMLAttributes<HTMLSelectElement>) {
   return (
-    <select className={cx(inputClass, "pr-7", className)} {...rest}>
+    <select className={cx(inputClass, "pr-7", widthClass(className), className)} {...rest}>
       {children}
     </select>
   );
@@ -224,7 +227,7 @@ export function Segmented<T extends string>({
   onChange: (value: T) => void;
 }) {
   return (
-    <div role="radiogroup" className="inline-flex rounded-md border border-line-strong bg-bg p-0.5">
+    <div role="radiogroup" className="inline-flex rounded-lg bg-hover p-0.5">
       {options.map((opt) => (
         <button
           key={opt.value}
@@ -233,7 +236,7 @@ export function Segmented<T extends string>({
           aria-checked={value === opt.value}
           onClick={() => onChange(opt.value)}
           className={cx(
-            "rounded-[4px] px-2.5 py-1 text-[12px] font-medium transition-colors",
+            "rounded-md px-3 py-1 text-[12px] font-medium transition-colors",
             value === opt.value ? "bg-active text-fg" : "text-fg-2 hover:text-fg",
           )}
         >
@@ -290,7 +293,7 @@ export function Badge({
     <span
       className={cx(
         "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium",
-        tone === "neutral" && "bg-hover text-fg-2 border border-line",
+        tone === "neutral" && "bg-hover text-fg-2",
         tone === "accent" && "bg-accent-soft text-accent",
         tone === "success" && "bg-success/15 text-success",
         tone === "warning" && "bg-warning/15 text-warning",
@@ -324,12 +327,12 @@ export function Modal({
         <Dialog.Overlay className="anim-fade fixed inset-0 z-50 bg-overlay backdrop-blur-[2px]" />
         <Dialog.Content
           className={cx(
-            "anim-pop fixed left-1/2 top-1/2 z-50 flex max-h-[86vh] w-[calc(100vw-32px)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl bg-surface shadow-pop outline-none",
+            "anim-pop fixed left-1/2 top-1/2 z-50 flex max-h-[86vh] w-[calc(100vw-32px)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl bg-surface shadow-pop outline-none",
             width,
           )}
         >
-          <div className="flex h-11 shrink-0 items-center justify-between border-b border-line px-4">
-            <Dialog.Title className="text-[14px] font-semibold text-fg">{title}</Dialog.Title>
+          <div className="flex h-13 shrink-0 items-center justify-between px-5 pt-2">
+            <Dialog.Title className="text-[15px] font-semibold text-fg">{title}</Dialog.Title>
             <Dialog.Close asChild>
               <button
                 type="button"
@@ -339,9 +342,9 @@ export function Modal({
               </button>
             </Dialog.Close>
           </div>
-          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">{children}</div>
+          <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-5 pt-3">{children}</div>
           {footer && (
-            <div className="flex shrink-0 items-center justify-end gap-2 border-t border-line bg-bg/40 px-4 py-3">
+            <div className="flex shrink-0 items-center justify-end gap-2 px-5 pb-5">
               {footer}
             </div>
           )}
@@ -454,6 +457,37 @@ export function ContextSeparator() {
   return <Context.Separator className="my-1 h-px bg-line" />;
 }
 
+/** One muted line plus the page's actions; the page title itself lives in the top bar. */
+export function PageHeader({ hint, children }: { hint?: ReactNode; children?: ReactNode }) {
+  return (
+    <div className="mb-6 flex min-h-8 flex-wrap items-center justify-between gap-x-6 gap-y-3">
+      <p className="min-w-0 flex-1 basis-60 text-[12.5px] leading-relaxed text-fg-3">{hint}</p>
+      {children && <div className="flex flex-wrap items-center gap-2">{children}</div>}
+    </div>
+  );
+}
+
+export function EmptyState({
+  icon,
+  title,
+  hint,
+  children,
+}: {
+  icon: ReactNode;
+  title?: string;
+  hint?: ReactNode;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="flex flex-1 flex-col items-center justify-center px-8 py-24 text-center">
+      <div className="mb-4 text-fg-4">{icon}</div>
+      {title && <h2 className="text-[15px] font-medium text-fg">{title}</h2>}
+      {hint && <p className="mt-1.5 max-w-sm text-[13px] leading-relaxed text-fg-3">{hint}</p>}
+      {children && <div className="mt-6 flex flex-wrap items-center justify-center gap-2">{children}</div>}
+    </div>
+  );
+}
+
 export function SettingRow({
   label,
   hint,
@@ -471,5 +505,46 @@ export function SettingRow({
       </div>
       <div className="shrink-0">{children}</div>
     </div>
+  );
+}
+
+/** Five stars; clicking the current rating again clears it. */
+export function StarRating({
+  value,
+  onChange,
+  labels,
+  className,
+}: {
+  value: number;
+  onChange: (rating: number) => void;
+  /** Accessible name for each star, 1 to 5. */
+  labels: (stars: number) => string;
+  className?: string;
+}) {
+  return (
+    <div className={cx("flex items-center", className)}>
+      {[1, 2, 3, 4, 5].map((n) => (
+        <button
+          key={n}
+          type="button"
+          aria-label={labels(n)}
+          aria-pressed={value === n}
+          onClick={() => onChange(value === n ? 0 : n)}
+          className={cx("rounded p-[3px] transition hover:opacity-100", n <= value ? "opacity-100" : "opacity-50")}
+        >
+          <Star size={15} fill={n <= value ? "currentColor" : "none"} />
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Whether a key press is meant for the page rather than a text field, menu or dialog. */
+export function isPageShortcut(e: KeyboardEvent): boolean {
+  const target = e.target as HTMLElement;
+  return (
+    !e.defaultPrevented &&
+    !target.closest?.("input:not([type=range]), textarea, select, [contenteditable]") &&
+    !document.querySelector('[role="dialog"], [role="menu"]')
   );
 }

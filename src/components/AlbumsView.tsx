@@ -3,7 +3,7 @@ import { useState } from "react";
 import { type Album, api, thumbUrl } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { toast } from "./Toast";
-import { Button, Field, IconButton, Modal, TextInput } from "./ui";
+import { Button, EmptyState, Field, IconButton, Modal, PageHeader, TextInput } from "./ui";
 
 interface AlbumsViewProps {
   albums: Album[];
@@ -32,7 +32,7 @@ export function AlbumsView({
   if (activeAlbum) {
     return (
       <div className="flex min-h-0 flex-1 flex-col">
-        <div className="flex items-center justify-between border-b border-line bg-bg px-4 py-2.5">
+        <div className="flex items-center justify-between px-6 pb-2">
           <div className="flex items-center gap-2.5">
             <Button variant="ghost" size="sm" onClick={() => onSelectAlbum(null)}>
               <ArrowLeft size={14} /> {t("albums.back")}
@@ -51,6 +51,12 @@ export function AlbumsView({
       </div>
     );
   }
+
+  const openCreate = () => {
+    setName("");
+    setDesc("");
+    setCreateOpen(true);
+  };
 
   const submitCreate = async () => {
     if (!name.trim()) return;
@@ -88,54 +94,35 @@ export function AlbumsView({
   };
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto p-6">
-      <div className="mb-6 flex items-center justify-between">
-        <div>
-          <h2 className="text-[18px] font-semibold tracking-tight text-fg">{t("albums.title")}</h2>
-          <p className="mt-0.5 text-[12.5px] text-fg-3">{t("app.slogan")}</p>
-        </div>
-        <Button
-          variant="primary"
-          onClick={() => {
-            setName("");
-            setDesc("");
-            setCreateOpen(true);
-          }}
-        >
-          <Plus size={14} /> {t("albums.create")}
-        </Button>
-      </div>
-
-      {albums.length === 0 ? (
-        <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-line-strong py-20 text-center">
-          <FolderHeart size={32} strokeWidth={1.5} className="mb-3 text-fg-3" />
-          <p className="text-[13.5px] text-fg-2">{t("albums.empty")}</p>
-          <Button
-            variant="primary"
-            className="mt-4"
-            onClick={() => {
-              setName("");
-              setDesc("");
-              setCreateOpen(true);
-            }}
-          >
+    <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-10 pt-2">
+      {albums.length > 0 && (
+        <PageHeader hint={t("app.slogan")}>
+          <Button variant="primary" onClick={openCreate}>
             <Plus size={14} /> {t("albums.create")}
           </Button>
-        </div>
+        </PageHeader>
+      )}
+
+      {albums.length === 0 ? (
+        <EmptyState icon={<FolderHeart size={36} strokeWidth={1.25} />} hint={t("albums.empty")}>
+          <Button variant="primary" onClick={openCreate}>
+            <Plus size={14} /> {t("albums.create")}
+          </Button>
+        </EmptyState>
       ) : (
-        <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
+        <div className="grid grid-cols-2 gap-x-5 gap-y-7 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
           {albums.map((album) => (
             <div
               key={album.id}
               onClick={() => onSelectAlbum(album.id)}
-              className="group cursor-pointer overflow-hidden rounded-xl border border-line bg-surface transition-all hover:border-line-strong hover:shadow-pop"
+              className="group cursor-pointer"
             >
-              <div className="relative aspect-[4/3] overflow-hidden bg-hover">
+              <div className="relative aspect-[4/3] overflow-hidden rounded-xl bg-hover">
                 {album.cover_media_id ? (
                   <img
                     src={thumbUrl(album.cover_media_id, "md")}
                     alt={album.name}
-                    className="size-full object-cover transition-transform duration-300 group-hover:scale-105"
+                    className="size-full object-cover transition-opacity group-hover:opacity-90"
                   />
                 ) : (
                   <div className="flex size-full items-center justify-center text-fg-4">
@@ -161,14 +148,14 @@ export function AlbumsView({
                       e.stopPropagation();
                       setDeleting(album);
                     }}
-                    className="bg-black/55 text-white hover:bg-danger hover:text-white"
+                    className="bg-black/55 text-white hover:bg-black/80 hover:text-white"
                   >
                     <Trash2 size={13} />
                   </IconButton>
                 </div>
               </div>
-              <div className="p-3">
-                <div className="truncate text-[13.5px] font-semibold text-fg">{album.name}</div>
+              <div className="px-0.5 pt-2.5">
+                <div className="truncate text-[13px] font-medium text-fg">{album.name}</div>
                 <div className="mt-0.5 flex items-center justify-between text-[12px] text-fg-3">
                   <span className="truncate">{album.description || " "}</span>
                   <span className="tabular shrink-0">{t("albums.items", { n: album.item_count })}</span>

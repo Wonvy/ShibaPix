@@ -136,8 +136,8 @@ export function AddStorageDialog({ open, onClose, onAdded }: AddStorageDialogPro
           />
         </div>
 
-        <div className="flex items-start gap-2 rounded-lg border border-accent/25 bg-accent-soft/60 px-3 py-2.5 text-[12px] leading-relaxed text-fg-2">
-          <ShieldCheck size={15} className="mt-0.5 shrink-0 text-accent" />
+        <div className="flex items-start gap-2 text-[12px] leading-relaxed text-fg-3">
+          <ShieldCheck size={15} className="mt-0.5 shrink-0" />
           <span>{t("storage.referenceNotice")}</span>
         </div>
 
@@ -207,8 +207,8 @@ export function AddStorageDialog({ open, onClose, onAdded }: AddStorageDialogPro
           <div
             className={
               testResult.ok
-                ? "flex items-center gap-2 rounded-md border border-success/30 bg-success/10 px-3 py-2 text-[12px] text-success"
-                : "flex items-center gap-2 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-[12px] text-danger"
+                ? "flex items-center gap-2 rounded-lg bg-success/10 px-3 py-2 text-[12px] text-success"
+                : "flex items-center gap-2 rounded-lg bg-danger/10 px-3 py-2 text-[12px] text-danger"
             }
           >
             {kind === "r2" ? <Cloud size={14} /> : kind === "nas" ? <Server size={14} /> : <HardDrive size={14} />}

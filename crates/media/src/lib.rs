@@ -1,5 +1,6 @@
 pub mod compress;
 pub mod dedup;
+pub mod exif_info;
 pub mod scanner;
 pub mod thumbs;
 
@@ -21,6 +22,19 @@ pub enum MediaError {
 }
 
 pub type Result<T> = std::result::Result<T, MediaError>;
+
+/// Run an external tool without flashing a console window on Windows.
+pub fn tool_command(bin: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    #[allow(unused_mut)]
+    let mut cmd = std::process::Command::new(bin);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
 
 /// Detect installed external media tools (ffmpeg, ffprobe, magick).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -83,7 +97,7 @@ pub fn probe_tools(custom_ffmpeg: Option<&str>) -> ToolStatus {
     let magick = resolve_binary(None, "magick");
 
     let ffmpeg_version = ffmpeg.as_ref().and_then(|bin| {
-        let out = std::process::Command::new(bin).arg("-version").output().ok()?;
+        let out = tool_command(bin).arg("-version").output().ok()?;
         let s = String::from_utf8_lossy(&out.stdout);
         s.lines().next().map(|l| l.trim().to_string())
     });

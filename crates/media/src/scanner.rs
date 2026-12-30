@@ -1,17 +1,16 @@
 use std::fs::File;
-use std::io::{BufReader, Read};
-use std::path::{Path, PathBuf};
+use std::io::{BufReader, Cursor, Read};
+use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 use chrono::{NaiveDateTime, TimeZone, Utc};
 use exif::{In, Tag, Value};
 use sha2::{Digest, Sha256};
-use shibapix_store::MediaItem;
+use shibapix_store::{FoundFile, MetaUpdate, PendingFile, classify_source};
 use uuid::Uuid;
 use walkdir::{DirEntry, WalkDir};
 
 use crate::resolve_binary;
-use crate::thumbs::{ThumbSize, apply_orientation, save_thumbnail_from_image};
 
 const IGNORED_DIRS: &[&str] = &[
     "@eaDir",
@@ -63,23 +62,96 @@ fn is_not_ignored(entry: &DirEntry) -> bool {
     true
 }
 
-/// Discover all media files under `root` in read-only reference mode.
-pub fn discover_files(root: &Path) -> Vec<PathBuf> {
-    WalkDir::new(root)
-        .follow_links(false)
-        .into_iter()
-        .filter_entry(is_not_ignored)
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_file())
-        .filter(|e| {
-            e.path()
-                .extension()
-                .and_then(|s| s.to_str())
-                .and_then(classify_extension)
-                .is_some()
-        })
-        .map(|e| e.into_path())
-        .collect()
+/// What a directory walk found besides the files themselves.
+#[derive(Debug, Default)]
+pub struct WalkReport {
+    /// Relative folders that could not be read (e.g. the NAS dropped out). Their contents are
+    /// unknown, not gone.
+    pub unreadable: Vec<String>,
+}
+
+fn rel_path_of(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/")
+}
+
+/// Walk `root` and hand over every media file. Only directory listings are read, never file contents,
+/// so on Windows this needs no extra network round trip per file.
+pub fn discover_files(root: &Path, mut on_file: impl FnMut(FoundFile)) -> std::io::Result<WalkReport> {
+    // Fail loudly when the root is offline instead of reporting an empty library.
+    std::fs::read_dir(root)?;
+    let mut report = WalkReport::default();
+    for entry in WalkDir::new(root).follow_links(false).into_iter().filter_entry(is_not_ignored) {
+        let entry = match entry {
+            Ok(e) => e,
+            Err(e) => {
+                report.unreadable.push(e.path().map_or(String::new(), |p| rel_path_of(root, p)));
+                continue;
+            }
+        };
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let path = entry.path();
+        let Some((media_type, format, mime_type)) =
+            path.extension().and_then(|s| s.to_str()).and_then(classify_extension)
+        else {
+            continue;
+        };
+        let rel_path = rel_path_of(root, path);
+        let Ok(meta) = entry.metadata() else {
+            report.unreadable.push(rel_path);
+            continue;
+        };
+        on_file(FoundFile {
+            id: Uuid::new_v4().to_string(),
+            abs_path: path.to_string_lossy().to_string(),
+            file_name: entry.file_name().to_string_lossy().to_string(),
+            rel_path,
+            media_type,
+            format,
+            mime_type,
+            size_bytes: meta.len() as i64,
+            modified_at: meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs() as i64),
+        });
+    }
+    Ok(report)
+}
+
+/// Bytes read from the start of an image for its metadata; enough for nearly every camera file.
+const HEAD_BYTES: u64 = 256 * 1024;
+/// RAW files may keep part of their metadata further in.
+const RAW_HEAD_BYTES: u64 = 4 * 1024 * 1024;
+
+fn read_head(path: &Path, max: u64) -> std::io::Result<Vec<u8>> {
+    let file = File::open(path)?;
+    let mut head = Vec::with_capacity(max as usize);
+    file.take(max).read_to_end(&mut head)?;
+    Ok(head)
+}
+
+/// Parse EXIF from the first part of the file, reading further only if it was cut off there.
+pub(crate) fn read_exif(path: &Path, format: &str, head: &[u8]) -> Option<exif::Exif> {
+    let parse = |bytes: &[u8]| exif::Reader::new().read_from_container(&mut Cursor::new(bytes));
+    let cut_off = |e: &exif::Error| match e {
+        exif::Error::Io(_) => true,
+        exif::Error::InvalidFormat(m) => *m != "Unknown image format",
+        _ => false,
+    };
+    match parse(head) {
+        Ok(exif) => return Some(exif),
+        Err(e) if (head.len() as u64) < HEAD_BYTES || !cut_off(&e) => return None,
+        Err(_) => {}
+    }
+    if format == "raw" {
+        if let Ok(exif) = parse(&read_head(path, RAW_HEAD_BYTES).ok()?) {
+            return Some(exif);
+        }
+    }
+    exif::Reader::new().read_from_container(&mut BufReader::new(File::open(path).ok()?)).ok()
 }
 
 #[derive(Default)]
@@ -97,15 +169,8 @@ struct ExifInfo {
     orientation: u32,
 }
 
-fn parse_exif(path: &Path) -> ExifInfo {
+fn parse_exif(exif: &exif::Exif) -> ExifInfo {
     let mut info = ExifInfo::default();
-    let Ok(file) = File::open(path) else {
-        return info;
-    };
-    let mut reader = BufReader::new(file);
-    let Ok(exif) = exif::Reader::new().read_from_container(&mut reader) else {
-        return info;
-    };
 
     let get_str = |tag: Tag| -> Option<String> {
         exif.get_field(tag, In::PRIMARY).map(|f| {
@@ -180,8 +245,8 @@ fn parse_exif(path: &Path) -> ExifInfo {
         }
     }
 
-    info.gps_lat = parse_gps(&exif, Tag::GPSLatitude, Tag::GPSLatitudeRef);
-    info.gps_lon = parse_gps(&exif, Tag::GPSLongitude, Tag::GPSLongitudeRef);
+    info.gps_lat = parse_gps(exif, Tag::GPSLatitude, Tag::GPSLatitudeRef);
+    info.gps_lon = parse_gps(exif, Tag::GPSLongitude, Tag::GPSLongitudeRef);
 
     info
 }
@@ -253,7 +318,7 @@ fn probe_video(path: &Path, custom_ffmpeg: Option<&str>) -> VideoMeta {
         return meta;
     };
 
-    let Ok(out) = std::process::Command::new(bin)
+    let Ok(out) = crate::tool_command(bin)
         .args([
             "-v",
             "quiet",
@@ -358,134 +423,47 @@ pub fn compute_dhash_from_image(img: &image::DynamicImage) -> String {
     format!("{hash:016x}")
 }
 
-/// Inspect a single media file on disk and produce a `MediaItem` record.
-/// If `thumb_cache_dir` is provided, generates the `sm` (360px) thumbnail in the exact same single read
-/// to prevent reading the original HDD/NAS file a second time when browsing!
-pub fn inspect_file(
-    storage_id: &str,
-    root: &Path,
-    path: &Path,
-    custom_ffmpeg: Option<&str>,
-    compute_hashes: bool,
-    thumb_cache_dir: Option<&Path>,
-) -> Option<MediaItem> {
-    let ext = path.extension()?.to_str()?;
-    let (media_type, format, mime_type) = classify_extension(ext)?;
-    let meta = std::fs::metadata(path).ok()?;
-    let size_bytes = meta.len() as i64;
-    let modified_at = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or_else(|| Utc::now().timestamp());
+/// Read what the library shows about a file: dimensions, date, camera, position.
+/// Fails only if the file cannot be opened, so the caller can tell a broken file from an offline NAS.
+pub fn read_metadata(file: &PendingFile, custom_ffmpeg: Option<&str>) -> std::io::Result<MetaUpdate> {
+    let path = Path::new(&file.abs_path);
+    let mut out = MetaUpdate { id: file.id.clone(), taken_at: file.modified_at, ..Default::default() };
 
-    let rel_path = path
-        .strip_prefix(root)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/");
-    let abs_path = path.to_string_lossy().to_string();
-    let file_name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| rel_path.clone());
-
-    let id = Uuid::new_v4().to_string();
-    let mut width = 0i32;
-    let mut height = 0i32;
-    let mut duration_ms = None;
-    let mut taken_at = modified_at;
-    let mut exif_info = ExifInfo::default();
-    let mut video_codec = None;
-    let mut audio_codec = None;
-    let mut bitrate = None;
-    let mut dhash = None;
-    let mut thumb_ready = false;
-
-    if media_type == "image" {
-        exif_info = parse_exif(path);
-        if let Some(ts) = exif_info.taken_at {
-            taken_at = ts;
-        }
-        if let Ok(dim) = imagesize::size(path) {
-            width = dim.width as i32;
-            height = dim.height as i32;
-            if matches!(exif_info.orientation, 5 | 6 | 7 | 8) {
-                std::mem::swap(&mut width, &mut height);
+    if file.media_type == "image" {
+        let head = read_head(path, HEAD_BYTES)?;
+        let info = read_exif(path, &file.format, &head).map(|e| parse_exif(&e)).unwrap_or_default();
+        if let Some(dim) = imagesize::blob_size(&head).ok().or_else(|| {
+            // Large embedded previews or colour profiles can push the dimensions past the head.
+            (head.len() as u64 == HEAD_BYTES).then(|| imagesize::size(path).ok()).flatten()
+        }) {
+            out.width = dim.width as i32;
+            out.height = dim.height as i32;
+            if matches!(info.orientation, 5..=8) {
+                std::mem::swap(&mut out.width, &mut out.height);
             }
         }
-        if compute_hashes && !matches!(format, "heic" | "raw") {
-            if let Ok(img) = image::open(path) {
-                let upright = apply_orientation(img, exif_info.orientation);
-                if width == 0 || height == 0 {
-                    width = upright.width() as i32;
-                    height = upright.height() as i32;
-                }
-                dhash = Some(compute_dhash_from_image(&upright));
-                // Single-pass thumbnail creation: avoids a 2nd read of the HDD / NAS!
-                if let Some(cache_dir) = thumb_cache_dir {
-                    if save_thumbnail_from_image(cache_dir, &id, &upright, ThumbSize::Sm).is_ok() {
-                        thumb_ready = true;
-                    }
-                }
-            }
-        }
+        out.taken_at = info.taken_at.unwrap_or(file.modified_at);
+        out.camera_make = info.camera_make;
+        out.camera_model = info.camera_model;
+        out.lens_model = info.lens_model;
+        out.iso = info.iso;
+        out.aperture = info.aperture;
+        out.shutter_speed = info.shutter_speed;
+        out.focal_length = info.focal_length;
+        out.gps_lat = info.gps_lat;
+        out.gps_lon = info.gps_lon;
     } else {
+        File::open(path)?;
         let vm = probe_video(path, custom_ffmpeg);
-        width = vm.width;
-        height = vm.height;
-        duration_ms = vm.duration_ms;
-        video_codec = vm.video_codec;
-        audio_codec = vm.audio_codec;
-        bitrate = vm.bitrate;
-        if let Some(ts) = vm.taken_at {
-            taken_at = ts;
-        }
+        out.width = vm.width;
+        out.height = vm.height;
+        out.duration_ms = vm.duration_ms;
+        out.video_codec = vm.video_codec;
+        out.audio_codec = vm.audio_codec;
+        out.bitrate = vm.bitrate;
+        out.taken_at = vm.taken_at.unwrap_or(file.modified_at);
     }
-
-    let sha256 = if compute_hashes && size_bytes < 512 * 1024 * 1024 {
-        compute_sha256(path)
-    } else {
-        None
-    };
-
-    Some(MediaItem {
-        id,
-        storage_id: storage_id.to_string(),
-        rel_path,
-        abs_path,
-        file_name,
-        media_type: media_type.to_string(),
-        format: format.to_string(),
-        mime_type: mime_type.to_string(),
-        size_bytes,
-        width,
-        height,
-        duration_ms,
-        taken_at,
-        modified_at,
-        created_at: Utc::now().timestamp(),
-        camera_make: exif_info.camera_make,
-        camera_model: exif_info.camera_model,
-        lens_model: exif_info.lens_model,
-        iso: exif_info.iso,
-        aperture: exif_info.aperture,
-        shutter_speed: exif_info.shutter_speed,
-        focal_length: exif_info.focal_length,
-        gps_lat: exif_info.gps_lat,
-        gps_lon: exif_info.gps_lon,
-        video_codec,
-        audio_codec,
-        bitrate,
-        sha256,
-        dhash,
-        is_favorite: false,
-        rating: 0,
-        thumb_ready,
-        faces_scanned: false,
-        compressed_path: None,
-        compressed_size: None,
-        original_cleaned: false,
-    })
+    let has_camera = out.camera_make.is_some() || out.camera_model.is_some();
+    out.category = classify_source(&file.rel_path, &file.format, out.width, out.height, has_camera).into();
+    Ok(out)
 }

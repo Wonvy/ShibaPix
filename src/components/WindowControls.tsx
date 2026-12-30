@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useT } from "../lib/i18n";
 import { hasWindowControls, isTauri, WINDOW_CONTROLS_WIDTH } from "../lib/platform";
+import { useUi } from "../lib/store";
 import { cx } from "./ui";
 
 async function currentWindow() {
@@ -11,6 +12,8 @@ async function currentWindow() {
 export function WindowControls() {
   const t = useT();
   const [maximized, setMaximized] = useState(false);
+  const overLightbox = useUi((s) => s.lightboxMediaId !== null);
+  const hidden = useUi((s) => s.fullscreen);
 
   useEffect(() => {
     if (!hasWindowControls || !isTauri) return;
@@ -29,7 +32,7 @@ export function WindowControls() {
     };
   }, []);
 
-  if (!hasWindowControls) return null;
+  if (!hasWindowControls || hidden) return null;
 
   const run = (action: "minimize" | "toggleMaximize" | "close") => {
     if (!isTauri) return;
@@ -38,7 +41,7 @@ export function WindowControls() {
 
   return (
     <div
-      className="fixed right-0 top-0 z-[55] flex h-12"
+      className={cx("fixed right-0 top-0 z-[55] flex h-12", overLightbox ? "text-white/80" : "text-fg-2")}
       style={{ width: WINDOW_CONTROLS_WIDTH }}
       onDoubleClick={(e) => e.stopPropagation()}
     >
@@ -83,7 +86,7 @@ function Caption({
       title={label}
       onClick={onClick}
       className={cx(
-        "flex h-full w-[46px] items-center justify-center text-fg-2 transition-colors",
+        "flex h-full w-[46px] items-center justify-center transition-colors",
         danger ? "hover:bg-[#c42b1c] hover:text-white active:bg-[#c42b1c]/85" : "hover:bg-hover active:bg-active",
       )}
     >

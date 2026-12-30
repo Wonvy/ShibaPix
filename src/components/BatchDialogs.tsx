@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { type Album, api, type MediaItem, type StorageLocation } from "../lib/api";
+import { type Album, api, type GridItem, type StorageLocation } from "../lib/api";
 import { previewRename } from "../lib/format";
 import { useT } from "../lib/i18n";
 import { toast } from "./Toast";
@@ -14,7 +14,7 @@ export type BatchModalState =
 
 interface BatchDialogsProps {
   modal: BatchModalState;
-  items: MediaItem[];
+  items: GridItem[];
   albums: Album[];
   storages: StorageLocation[];
   onClose: () => void;
@@ -40,7 +40,8 @@ export function BatchDialogs({
 
   if (!modal) return null;
 
-  const targetItems = items.filter((m) => modal.ids.includes(m.id));
+  const wanted = new Set(modal.ids);
+  const targetItems = items.filter((m) => wanted.has(m.id));
 
   const submitAlbum = async () => {
     setBusy(true);
@@ -97,7 +98,12 @@ export function BatchDialogs({
     setBusy(true);
     try {
       const res = await api.batchDelete(modal.ids, deleteMode);
-      toast(`Deleted ${res.succeeded}`);
+      if (res.succeeded > 0) {
+        toast(t(res.nas_trashed > 0 ? "delete.doneNas" : "delete.done", { n: res.succeeded }));
+      }
+      if (res.failed.length > 0) {
+        toast(t("delete.failed", { n: res.failed.length, error: res.failed[0] ?? "" }), "error");
+      }
       onDone();
       onClose();
     } catch (err) {
@@ -171,7 +177,7 @@ export function BatchDialogs({
           </Field>
           <div>
             <div className="mb-1.5 text-[12px] font-medium text-fg-2">{t("rename.preview")}</div>
-            <div className="space-y-1 rounded-lg border border-line bg-bg p-2.5 font-mono text-[11.5px]">
+            <div className="space-y-1 rounded-xl bg-hover p-3 font-mono text-[11.5px]">
               {targetItems.slice(0, 5).map((item, idx) => (
                 <div key={item.id} className="flex items-center gap-2 truncate">
                   <span className="truncate text-fg-3">{item.file_name}</span>
@@ -261,7 +267,7 @@ export function BatchDialogs({
         ).map(([val, label]) => (
           <label
             key={val}
-            className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-line bg-bg px-3 py-2.5 text-[13px] hover:border-line-strong"
+            className="flex cursor-pointer items-center gap-2.5 rounded-lg bg-hover px-3 py-2.5 text-[13px] transition-colors hover:bg-active"
           >
             <input
               type="radio"
@@ -272,6 +278,9 @@ export function BatchDialogs({
             <span className={val === "permanent" ? "text-danger" : "text-fg"}>{label}</span>
           </label>
         ))}
+        {deleteMode === "trash" && storages.some((s) => s.kind === "nas" || /^[\\/]{2}/.test(s.root_path)) && (
+          <p className="px-1 text-[12px] leading-relaxed text-fg-3">{t("delete.nasHint")}</p>
+        )}
       </div>
     </Modal>
   );

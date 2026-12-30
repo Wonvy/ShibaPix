@@ -14,13 +14,11 @@ impl Core {
             // System & Status
             // ---------------------------------------------------------------
             "status" => {
-                let (ffmpeg_custom, cache_bytes) = {
-                    let store = self.store.lock().unwrap();
-                    let ff = self.custom_ffmpeg_locked(&store);
-                    let cb = shibapix_media::thumbs::dir_size_bytes(&self.cache_dir());
-                    (ff, cb)
-                };
-                let tools = shibapix_media::probe_tools(ffmpeg_custom.as_deref());
+                let ffmpeg_custom = self.custom_ffmpeg_locked(&self.reader.lock().unwrap());
+                let cache_bytes = self.cache_bytes(false);
+                let tools = tokio::task::spawn_blocking(move || shibapix_media::probe_tools(ffmpeg_custom.as_deref()))
+                    .await
+                    .map_err(|e| CoreError::Internal(e.to_string()))?;
                 let face_models = shibapix_faces::model_status(&self.data_dir);
                 Ok(json!({
                     "version": env!("CARGO_PKG_VERSION"),
@@ -37,7 +35,7 @@ impl Core {
             // Storages (Local Reference, NAS SMB, Cloudflare R2)
             // ---------------------------------------------------------------
             "storages.list" => {
-                let store = self.store.lock().unwrap();
+                let store = self.reader.lock().unwrap();
                 Ok(serde_json::to_value(store.list_storages()?)?)
             }
             "storages.add" => {
@@ -123,24 +121,48 @@ impl Core {
             // ---------------------------------------------------------------
             "media.list" => {
                 let filter: MediaFilter = serde_json::from_value(params).unwrap_or_default();
-                let store = self.store.lock().unwrap();
+                let store = self.reader.lock().unwrap();
                 Ok(serde_json::to_value(store.list_media(&filter)?)?)
+            }
+            "media.list_compact" => {
+                let filter: MediaFilter = serde_json::from_value(params)?;
+                let reader = Arc::clone(&self.reader);
+                let rows = tokio::task::spawn_blocking(move || reader.lock().unwrap().list_media_compact(&filter))
+                    .await
+                    .map_err(|e| CoreError::Internal(e.to_string()))??;
+                // One string instead of a million small JSON values; the UI parses it natively.
+                Ok(Value::String(rows))
+            }
+            "media.category_counts" => {
+                let storage_id = params.get("storage_id").and_then(|v| v.as_str());
+                Ok(serde_json::to_value(self.reader.lock().unwrap().category_counts(storage_id)?)?)
+            }
+            "media.exif" => {
+                let id = req_str(&params, "id")?;
+                let item = self.reader.lock().unwrap().get_media(&id)?;
+                let info = tokio::task::spawn_blocking(move || {
+                    shibapix_media::exif_info::read_photo_info(std::path::Path::new(&item.abs_path), &item.format)
+                })
+                .await
+                .map_err(|e| CoreError::Internal(e.to_string()))?
+                .map_err(|e| CoreError::Internal(e.to_string()))?;
+                Ok(serde_json::to_value(info)?)
             }
             "media.get" => {
                 let id = req_str(&params, "id")?;
-                let store = self.store.lock().unwrap();
+                let store = self.reader.lock().unwrap();
                 let item = store.get_media(&id)?;
                 let albums = store.albums_for_media(&id)?;
                 let faces = store.list_faces_for_media(&id)?;
                 Ok(json!({ "item": item, "albums": albums, "faces": faces }))
             }
             "media.timeline_buckets" => {
-                let store = self.store.lock().unwrap();
+                let store = self.reader.lock().unwrap();
                 Ok(serde_json::to_value(store.timeline_buckets()?)?)
             }
             "media.geo_points" => {
                 let storage_id = params.get("storage_id").and_then(|v| v.as_str());
-                let store = self.store.lock().unwrap();
+                let store = self.reader.lock().unwrap();
                 Ok(serde_json::to_value(store.list_geo_points(storage_id)?)?)
             }
             "media.set_gps" => {
@@ -164,6 +186,13 @@ impl Core {
                     let store = self.store.lock().unwrap();
                     store.set_favorite(&ids, favorite)?
                 };
+                self.emit(Event::LibraryChanged);
+                Ok(json!({ "changed": changed }))
+            }
+            "media.set_rating" => {
+                let ids = req_str_vec(&params, "ids")?;
+                let rating = params.get("rating").and_then(|v| v.as_i64()).unwrap_or(0);
+                let changed = self.store.lock().unwrap().set_rating(&ids, rating)?;
                 self.emit(Event::LibraryChanged);
                 Ok(json!({ "changed": changed }))
             }
@@ -203,19 +232,35 @@ impl Core {
                     .and_then(|v| v.as_str())
                     .unwrap_or("trash");
                 let items = self.fetch_items(&ids)?;
-                let res = {
-                    let store = self.store.lock().unwrap();
-                    file_ops::batch_delete(&store, &items, mode)?
+                let mode = mode.to_string();
+                let roots: std::collections::HashMap<String, std::path::PathBuf> = {
+                    let store = self.reader.lock().unwrap();
+                    let storages = store.list_storages()?;
+                    storages
+                        .into_iter()
+                        .filter(|s| s.kind != shibapix_store::StorageKind::R2)
+                        .map(|s| (s.id, s.root_path.into()))
+                        .collect()
                 };
+                let res = tokio::task::spawn_blocking(move || {
+                    file_ops::delete_files(&items, &mode, |id| roots.get(id).cloned())
+                })
+                .await
+                .map_err(|e| CoreError::Internal(e.to_string()))?;
+                self.store.lock().unwrap().mark_media_deleted(&res.removed_ids)?;
                 self.emit(Event::LibraryChanged);
-                Ok(serde_json::to_value(res)?)
+                Ok(json!({
+                    "succeeded": res.removed_ids.len(),
+                    "failed": res.failed,
+                    "nas_trashed": res.nas_trashed,
+                }))
             }
 
             // ---------------------------------------------------------------
             // Albums
             // ---------------------------------------------------------------
             "albums.list" => {
-                let store = self.store.lock().unwrap();
+                let store = self.reader.lock().unwrap();
                 Ok(serde_json::to_value(store.list_albums()?)?)
             }
             "albums.create" => {
@@ -345,7 +390,7 @@ impl Core {
                     .get("include_hidden")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
-                let store = self.store.lock().unwrap();
+                let store = self.reader.lock().unwrap();
                 Ok(serde_json::to_value(store.list_persons(include_hidden)?)?)
             }
             "faces.create_person" => {
@@ -502,7 +547,7 @@ impl Core {
             // ---------------------------------------------------------------
             "jobs.list" => {
                 let limit = params.get("limit").and_then(|v| v.as_i64()).unwrap_or(200);
-                let store = self.store.lock().unwrap();
+                let store = self.reader.lock().unwrap();
                 Ok(serde_json::to_value(store.list_jobs(limit)?)?)
             }
             "jobs.retry" => {
@@ -548,45 +593,44 @@ impl Core {
                     .get("max_hamming")
                     .and_then(|v| v.as_u64())
                     .unwrap_or(6) as u32;
-                let items = {
-                    let store = self.store.lock().unwrap();
-                    store.list_media_for_dedup()?
-                };
-                let groups = tokio::task::spawn_blocking(move || {
-                    shibapix_media::dedup::find_duplicates(&items, max_hamming)
+                let core = Arc::clone(self);
+                let groups = tokio::task::spawn_blocking(move || -> Result<_> {
+                    let mut items = core.reader.lock().unwrap().list_media_for_dedup()?;
+                    let hashes = shibapix_media::dedup::hash_duplicate_candidates(&mut items);
+                    core.store.lock().unwrap().set_sha256(&hashes)?;
+                    Ok(shibapix_media::dedup::find_duplicates(&items, max_hamming))
                 })
                 .await
-                .map_err(|e| CoreError::Internal(e.to_string()))?;
+                .map_err(|e| CoreError::Internal(e.to_string()))??;
                 Ok(serde_json::to_value(groups)?)
             }
             "stats.space" => {
-                let cache_bytes = shibapix_media::thumbs::dir_size_bytes(&self.cache_dir());
-                let store = self.store.lock().unwrap();
+                let cache_bytes = self.cache_bytes(false);
+                let store = self.reader.lock().unwrap();
                 Ok(serde_json::to_value(store.space_stats(cache_bytes)?)?)
             }
             "cache.clear_thumbs" => {
                 self.thumb_cache.clear_ram();
                 let freed = shibapix_media::thumbs::clear_thumb_cache(&self.cache_dir())
                     .map_err(|e| CoreError::Internal(e.to_string()))?;
+                self.store.lock().unwrap().reset_thumbs()?;
+                self.cache_bytes(true);
                 Ok(json!({ "freed_bytes": freed }))
             }
             "cache.stats" => {
-                let disk_bytes = shibapix_media::thumbs::dir_size_bytes(&self.cache_dir());
-                let unthumbed = {
-                    let store = self.store.lock().unwrap();
-                    store.list_unthumbed_media(100_000)?.len() as i64
-                };
+                let core = Arc::clone(self);
+                let disk_bytes = tokio::task::spawn_blocking(move || core.cache_bytes(true))
+                    .await
+                    .map_err(|e| CoreError::Internal(e.to_string()))?;
+                let unthumbed = self.reader.lock().unwrap().count_unthumbed()?;
                 Ok(serde_json::to_value(self.thumb_cache.stats(disk_bytes, unthumbed))?)
             }
             "cache.prewarm_thumbs" => {
-                let core = Arc::clone(self);
-                tokio::spawn(async move {
-                    let _ = core.prewarm_thumbnails_background().await;
-                });
+                self.start_thumbnail_warmup();
                 Ok(json!({ "started": true }))
             }
             "settings.get" => {
-                let store = self.store.lock().unwrap();
+                let store = self.reader.lock().unwrap();
                 Ok(serde_json::to_value(store.get_settings()?)?)
             }
             "settings.set" => {
@@ -604,7 +648,7 @@ impl Core {
     }
 
     fn fetch_items(&self, ids: &[String]) -> Result<Vec<shibapix_store::MediaItem>> {
-        let store = self.store.lock().unwrap();
+        let store = self.reader.lock().unwrap();
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
             if let Ok(item) = store.get_media(id) {

@@ -65,7 +65,7 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
   const removePack = useLangPacks((s) => s.remove);
   const updater = useUpdater();
 
-  const [customHex, setCustomHex] = useState(accentKind(accent) === "custom" ? accent : "#5e6ad2");
+  const [customHex, setCustomHex] = useState(accentKind(accent) === "custom" ? accent : "#e4304d");
   const [ffmpegPath, setFfmpegPath] = useState("");
   const [cacheStats, setCacheStats] = useState<CacheStats | null>(null);
   const [prewarming, setPrewarming] = useState(false);
@@ -138,22 +138,22 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
       title={t("settings.title")}
       width="max-w-3xl"
     >
-      <div className="flex min-h-[420px] gap-5">
+      <div className="flex min-h-[420px] gap-8">
         {/* Left tabs */}
-        <nav className="flex w-44 shrink-0 flex-col gap-0.5 border-r border-line pr-3">
+        <nav className="flex -ml-2 w-40 shrink-0 flex-col gap-0.5">
           {navItems.map(({ id, label, icon: Icon }) => (
             <button
               key={id}
               type="button"
               onClick={() => openSettings(true, id)}
               className={cx(
-                "flex h-8 items-center gap-2 rounded-md px-2.5 text-[13px] font-medium transition-colors",
+                "flex h-8 items-center gap-2.5 rounded-lg px-2 text-[13px] font-medium transition-colors",
                 tab === id
-                  ? "bg-accent-soft text-accent"
+                  ? "bg-active text-fg"
                   : "text-fg-2 hover:bg-hover hover:text-fg",
               )}
             >
-              <Icon size={15} />
+              <Icon size={15} className={cx("shrink-0", tab === id && "text-accent")} />
               <span className="truncate">{label}</span>
             </button>
           ))}
@@ -188,7 +188,7 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
 
               <SettingRow label={t("settings.accent")} hint={t("settings.accentCustom")}>
                 <div className="flex flex-col items-end gap-2.5">
-                  <div className="flex flex-wrap justify-end gap-1.5">
+                  <div className="flex flex-wrap justify-end gap-2.5">
                     {ACCENT_PRESETS.map((p) => {
                       const active = accentKind(accent) === p.id;
                       return (
@@ -197,13 +197,13 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
                           type="button"
                           title={p.id}
                           onClick={() => setAccent(p.id)}
-                          style={{ background: p.dark }}
+                          style={{ background: p.light }}
                           className={cx(
-                            "flex size-6 items-center justify-center rounded-full text-white transition-transform hover:scale-110",
-                            active && "ring-2 ring-fg ring-offset-2 ring-offset-surface",
+                            "flex size-5 items-center justify-center rounded-full text-white transition-opacity hover:opacity-80",
+                            active && "ring-1 ring-fg-3 ring-offset-2 ring-offset-surface",
                           )}
                         >
-                          {active && <Check size={12} strokeWidth={3} />}
+                          {active && <Check size={11} strokeWidth={3} />}
                         </button>
                       );
                     })}
@@ -211,7 +211,7 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
                   <div className="flex items-center gap-1.5">
                     <input
                       type="color"
-                      value={parseHex(customHex) ? customHex : "#5e6ad2"}
+                      value={parseHex(customHex) ? customHex : "#e4304d"}
                       onChange={(e) => {
                         setCustomHex(e.target.value);
                         setAccent(e.target.value);
@@ -442,7 +442,6 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
               >
                 <Button
                   size="sm"
-                  variant="primary"
                   busy={prewarming}
                   onClick={async () => {
                     setPrewarming(true);
@@ -489,7 +488,7 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
 
           {tab === "about" && (
             <div className="space-y-4">
-              <div className="flex items-center justify-between rounded-xl border border-line bg-bg p-4">
+              <div className="flex items-center justify-between">
                 <div>
                   <div className="text-[15px] font-semibold text-fg">
                     ShibaPix · 小柴相册{" "}
@@ -515,7 +514,7 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
                   {t("update.error", { error: updater.error })}
                 </p>
               )}
-              <div className="max-h-[240px] overflow-y-auto whitespace-pre-wrap rounded-lg border border-line bg-bg p-3 text-[12px] leading-relaxed text-fg-2">
+              <div className="max-h-[240px] overflow-y-auto whitespace-pre-wrap rounded-xl bg-hover p-4 text-[12px] leading-relaxed text-fg-2">
                 {CHANGELOG}
               </div>
             </div>

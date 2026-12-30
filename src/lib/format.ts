@@ -1,4 +1,4 @@
-import type { MediaItem } from "./api";
+import type { GridItem } from "./api";
 import type { BaseLang } from "./langPack";
 
 export interface DateGroup {
@@ -6,10 +6,10 @@ export interface DateGroup {
   year: number;
   month: number;
   label: string;
-  items: MediaItem[];
+  items: GridItem[];
 }
 
-export function groupMediaByDay(items: MediaItem[], lang: BaseLang): DateGroup[] {
+export function groupMediaByDay(items: GridItem[], lang: BaseLang): DateGroup[] {
   const map = new Map<string, DateGroup>();
   const locale = lang === "zh" ? "zh-CN" : "en-US";
   const fmt = new Intl.DateTimeFormat(locale, {
@@ -46,7 +46,7 @@ export function formatDateTime(ts: number, lang: BaseLang): string {
   }).format(d);
 }
 
-export function previewRename(item: MediaItem, pattern: string, idx: number): string {
+export function previewRename(item: GridItem, pattern: string, idx: number): string {
   const d = new Date(item.taken_at * 1000);
   const pad = (n: number, len = 2) => String(n).padStart(len, "0");
   const dateOnly = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}`;

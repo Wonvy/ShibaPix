@@ -1,12 +1,17 @@
-// ShibaPost 9-color accent system + WCAG 4.5:1 contrast adjustment for custom hex colors.
+// 9-color accent system (magenta is the brand default) + WCAG 4.5:1 contrast adjustment for custom hex colors.
 
 export interface AccentPreset {
   id: string;
   light: string;
   dark: string;
+  /** Darker variant for the warm paper background; falls back to `light`. */
+  paper?: string;
+  /** Fill behind white text (primary buttons); derived from the accent when omitted. */
+  strong?: string;
 }
 
 export const ACCENT_PRESETS: AccentPreset[] = [
+  { id: "magenta", light: "#e4304d", dark: "#ea4a64", paper: "#c4233d", strong: "#de2a48" },
   { id: "linear", light: "#5e6ad2", dark: "#5e6ad2" },
   { id: "indigo", light: "#4f46e5", dark: "#4f46e5" },
   { id: "violet", light: "#7c3aed", dark: "#7c3aed" },
@@ -14,12 +19,10 @@ export const ACCENT_PRESETS: AccentPreset[] = [
   { id: "emerald", light: "#059669", dark: "#059669" },
   { id: "amber", light: "#f59e0b", dark: "#f59e0b" },
   { id: "orange", light: "#ea580c", dark: "#ea580c" },
-  { id: "rose", light: "#e11d48", dark: "#e11d48" },
   { id: "slate", light: "#52525b", dark: "#52525b" },
 ];
 
-export const DEFAULT_ACCENT = "linear";
-export const PAPER_DEFAULT_ACCENT = "sky";
+export const DEFAULT_ACCENT = "magenta";
 
 const LIGHT_BG = "#ffffff";
 const LIGHT_SIDEBAR = "#f7f7f8";
@@ -118,14 +121,16 @@ export interface AccentVars {
 export type ResolvedTheme = "light" | "dark" | "paper";
 
 export function accentVars(choice: string, theme: ResolvedTheme): AccentVars {
-  const polarity = theme === "dark" ? "dark" : "light";
-  const preset = ACCENT_PRESETS.find((p) => p.id === choice);
-  const isCustom = !preset && Boolean(parseHex(choice));
-  const base = preset
-    ? preset[polarity]
-    : isCustom
-      ? choice.toLowerCase()
-      : (ACCENT_PRESETS[0] as AccentPreset)[polarity];
+  const known = ACCENT_PRESETS.find((p) => p.id === choice);
+  const isCustom = !known && Boolean(parseHex(choice));
+  const preset = known ?? (ACCENT_PRESETS[0] as AccentPreset);
+  const base = isCustom
+    ? choice.toLowerCase()
+    : theme === "dark"
+      ? preset.dark
+      : theme === "paper"
+        ? (preset.paper ?? preset.light)
+        : preset.light;
   const accent = isCustom
     ? theme === "paper"
       ? adjust(base, [PAPER_BG, PAPER_SIDEBAR], -0.01)
@@ -136,7 +141,7 @@ export function accentVars(choice: string, theme: ResolvedTheme): AccentVars {
   const rgb = parseHex(accent) ?? [0, 0, 0];
   return {
     accent,
-    strong: shade(accent, -0.06),
+    strong: isCustom || !preset.strong ? shade(accent, -0.06) : theme === "paper" ? accent : preset.strong,
     soft: `rgb(${rgb.join(" ")} / ${theme === "dark" ? 0.16 : theme === "paper" ? 0.11 : 0.1})`,
   };
 }

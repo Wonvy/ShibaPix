@@ -1,23 +1,20 @@
 pub mod file_ops;
+mod indexer;
 pub mod queue;
 pub mod rpc;
 pub mod thumb_cache;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::UNIX_EPOCH;
 
-use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use shibapix_faces::{OnnxFaceSession, cluster_unassigned_faces, detector_path, embedder_path};
-use shibapix_media::scanner::{classify_extension, discover_files, inspect_file};
 use shibapix_media::thumbs::{
     ThumbSize, decode_image_any, ensure_preview, ensure_thumbnail, save_face_crop, thumb_path,
 };
-use shibapix_storage::R2Client;
-use shibapix_store::{MediaItem, StorageKind, Store, StoreError};
+use shibapix_store::{Store, StoreError};
 use thiserror::Error;
 use thumb_cache::{DEFAULT_RAM_BUDGET_BYTES, ThumbCache};
 use tokio::sync::{Notify, broadcast};
@@ -45,6 +42,13 @@ impl Serialize for CoreError {
 
 pub type Result<T> = std::result::Result<T, CoreError>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScanPhase {
+    List,
+    Metadata,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
@@ -55,8 +59,14 @@ pub enum Event {
     ScanProgress {
         storage_id: String,
         scanned: usize,
+        /// 0 while the number of files is not known yet.
         total: usize,
+        phase: ScanPhase,
         done: bool,
+    },
+    ScanFailed {
+        storage_id: String,
+        error: String,
     },
     FaceScanProgress {
         processed: usize,
@@ -80,11 +90,18 @@ pub enum Event {
 pub struct Core {
     pub data_dir: PathBuf,
     pub store: Arc<Mutex<Store>>,
+    /// Second connection for queries, so browsing never waits for the indexer's writes.
+    pub reader: Arc<Mutex<Store>>,
     pub events: broadcast::Sender<Event>,
     pub queue_notify: Arc<Notify>,
     pub paused: Arc<AtomicBool>,
     pub face_session: Arc<Mutex<Option<Arc<OnnxFaceSession>>>>,
     pub thumb_cache: Arc<ThumbCache>,
+    pub(crate) scanning: Mutex<HashSet<String>>,
+    pub(crate) warming: AtomicBool,
+    pub(crate) warm_requested: AtomicBool,
+    /// Size of the local cache folder; -1 until measured. Walking it on every refresh is too slow.
+    cache_bytes: AtomicI64,
 }
 
 impl Core {
@@ -92,20 +109,27 @@ impl Core {
         std::fs::create_dir_all(&data_dir)?;
         let db_path = data_dir.join("shibapix.db");
         let store = Store::open(&db_path)?;
+        let reader = Store::open(&db_path)?;
         let _ = store.recover_interrupted_jobs();
 
         let (tx, _) = broadcast::channel(256);
         let core = Arc::new(Self {
             data_dir,
             store: Arc::new(Mutex::new(store)),
+            reader: Arc::new(Mutex::new(reader)),
             events: tx,
             queue_notify: Arc::new(Notify::new()),
             paused: Arc::new(AtomicBool::new(false)),
             face_session: Arc::new(Mutex::new(None)),
             thumb_cache: Arc::new(ThumbCache::new(DEFAULT_RAM_BUDGET_BYTES)),
+            scanning: Mutex::new(HashSet::new()),
+            warming: AtomicBool::new(false),
+            warm_requested: AtomicBool::new(false),
+            cache_bytes: AtomicI64::new(-1),
         });
 
         queue::spawn_worker(Arc::clone(&core));
+        core.resume_indexing();
         Ok(core)
     }
 
@@ -119,6 +143,21 @@ impl Core {
 
     pub fn cache_dir(&self) -> PathBuf {
         self.data_dir.join("cache")
+    }
+
+    /// Last known cache size. Measured once in the background, then again only on request.
+    pub fn cache_bytes(self: &Arc<Self>, refresh: bool) -> i64 {
+        let known = self.cache_bytes.load(Ordering::Relaxed);
+        if refresh {
+            let bytes = shibapix_media::thumbs::dir_size_bytes(&self.cache_dir());
+            self.cache_bytes.store(bytes, Ordering::Relaxed);
+            return bytes;
+        }
+        if known < 0 && self.cache_bytes.swap(0, Ordering::Relaxed) < 0 {
+            let core = Arc::clone(self);
+            tokio::task::spawn_blocking(move || core.cache_bytes(true));
+        }
+        known.max(0)
     }
 
     pub fn compressed_dir(&self) -> PathBuf {
@@ -180,10 +219,11 @@ impl Core {
         }
 
         self.thumb_cache.misses.fetch_add(1, Ordering::Relaxed);
+        let _viewer = self.thumb_cache.viewer_waiting();
         let _slot = self.thumb_cache.acquire_decode_slot();
 
         let (item, custom_ffmpeg) = {
-            let store = self.store.lock().unwrap();
+            let store = self.reader.lock().unwrap();
             let item = store.get_media(media_id)?;
             let ff = self.custom_ffmpeg_locked(&store);
             (item, ff)
@@ -200,9 +240,9 @@ impl Core {
         )
         .map_err(|e| CoreError::Internal(e.to_string()))?;
 
-        if !item.thumb_ready {
-            let store = self.store.lock().unwrap();
-            let _ = store.mark_thumb_ready(&item.id, true);
+        if !item.thumb_ready && matches!(size, ThumbSize::Sm) {
+            let update = indexer::thumb_update(&item.id, &item.media_type, Some(&out_path));
+            let _ = self.store.lock().unwrap().apply_thumbs(&[update]);
         }
 
         let raw = std::fs::read(&out_path)?;
@@ -211,58 +251,11 @@ impl Core {
         Ok(arc)
     }
 
-    /// Low-priority background thumbnail pre-warmer so large HDD / NAS libraries scroll at 60 FPS immediately.
-    pub async fn prewarm_thumbnails_background(self: &Arc<Self>) -> Result<usize> {
-        let items = {
-            let store = self.store.lock().unwrap();
-            store.list_unthumbed_media(10_000)?
-        };
-        let total = items.len();
-        if total == 0 {
-            self.emit(Event::ThumbWarmProgress {
-                processed: 0,
-                total: 0,
-                done: true,
-            });
-            return Ok(0);
-        }
-        self.emit(Event::ThumbWarmProgress {
-            processed: 0,
-            total,
-            done: false,
-        });
-
-        let mut warmed = 0usize;
-        for (idx, item) in items.into_iter().enumerate() {
-            let core = Arc::clone(self);
-            let mid = item.id.clone();
-            let ok = tokio::task::spawn_blocking(move || core.resolve_thumbnail_bytes(&mid, "sm").is_ok())
-                .await
-                .unwrap_or(false);
-            if ok {
-                warmed += 1;
-            }
-            if (idx + 1) % 8 == 0 || idx + 1 == total {
-                self.emit(Event::ThumbWarmProgress {
-                    processed: idx + 1,
-                    total,
-                    done: false,
-                });
-            }
-        }
-        self.emit(Event::ThumbWarmProgress {
-            processed: total,
-            total,
-            done: true,
-        });
-        Ok(warmed)
-    }
-
     /// Resolve the file to serve for `shibapix://localhost/media/{id}`.
     /// For HEIC/RAW images, returns a high-res cached JPEG preview for cross-platform WebView rendering.
     pub fn resolve_media_file(&self, media_id: &str) -> Result<(PathBuf, String)> {
         let (item, custom_ffmpeg) = {
-            let store = self.store.lock().unwrap();
+            let store = self.reader.lock().unwrap();
             let item = store.get_media(media_id)?;
             let ff = self.custom_ffmpeg_locked(&store);
             (item, ff)
@@ -303,203 +296,6 @@ impl Core {
             .get_face_crop_path(face_id)?
             .ok_or_else(|| CoreError::BadRequest("Face crop not found".into()))?;
         Ok(PathBuf::from(path))
-    }
-
-    /// Scan a Local / NAS referenced folder or Cloudflare R2 bucket and update SQLite index.
-    /// Uses incremental (size + mtime) fast-skip so unchanged files are NEVER re-read from HDD / NAS,
-    /// and generates `sm` thumbnails inline in the same single pass for new images!
-    pub async fn scan_storage(self: &Arc<Self>, storage_id: &str) -> Result<usize> {
-        let (storage, custom_ffmpeg, existing_index) = {
-            let store = self.store.lock().unwrap();
-            let s = store.get_storage(storage_id)?;
-            let ff = self.custom_ffmpeg_locked(&store);
-            let idx = store.storage_file_index(storage_id)?;
-            (s, ff, idx)
-        };
-
-        if storage.kind == StorageKind::R2 {
-            return self.scan_r2_storage(&storage).await;
-        }
-
-        let root = PathBuf::from(&storage.root_path);
-        let sid = storage.id.clone();
-        let core_ev = Arc::clone(self);
-
-        let files = tokio::task::spawn_blocking(move || discover_files(&root))
-            .await
-            .map_err(|e| CoreError::Internal(e.to_string()))?;
-
-        let total = files.len();
-        self.emit(Event::ScanProgress {
-            storage_id: sid.clone(),
-            scanned: 0,
-            total,
-            done: false,
-        });
-
-        let root2 = PathBuf::from(&storage.root_path);
-        let sid2 = sid.clone();
-        let cache_dir = self.cache_dir();
-
-        // Incremental filter: skip unchanged files using cheap fs::metadata() ONLY (zero file content reads!)
-        let mut seen = HashSet::with_capacity(files.len());
-        let mut to_inspect = Vec::new();
-        for p in files {
-            let rel = p
-                .strip_prefix(&root2)
-                .unwrap_or(&p)
-                .to_string_lossy()
-                .replace('\\', "/");
-            seen.insert(rel.clone());
-            if let Some((_id, old_size, old_mtime, _thumb)) = existing_index.get(&rel) {
-                if let Ok(meta) = std::fs::metadata(&p) {
-                    let sz = meta.len() as i64;
-                    let mtime = meta
-                        .modified()
-                        .ok()
-                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                        .map(|d| d.as_secs() as i64)
-                        .unwrap_or(0);
-                    if sz == *old_size && mtime == *old_mtime {
-                        continue; // Unchanged — skip disk read completely!
-                    }
-                }
-            }
-            to_inspect.push(p);
-        }
-
-        let inspected: Vec<MediaItem> = tokio::task::spawn_blocking(move || {
-            to_inspect
-                .par_iter()
-                .filter_map(|p| {
-                    inspect_file(
-                        &sid2,
-                        &root2,
-                        p,
-                        custom_ffmpeg.as_deref(),
-                        true,
-                        Some(&cache_dir),
-                    )
-                })
-                .collect()
-        })
-        .await
-        .map_err(|e| CoreError::Internal(e.to_string()))?;
-
-        let new_or_updated = inspected.len();
-        {
-            let store = self.store.lock().unwrap();
-            for item in &inspected {
-                let _ = store.upsert_media(item);
-            }
-            let _ = store.prune_missing_in_storage(&sid, &seen);
-            let _ = store.update_storage_scanned(&sid);
-        }
-
-        core_ev.emit(Event::ScanProgress {
-            storage_id: sid,
-            scanned: total,
-            total,
-            done: true,
-        });
-        core_ev.emit(Event::LibraryChanged);
-
-        // Kick off low-priority pre-warmer for any remaining videos / HEIC / RAW without cached thumbs
-        let warm_core = Arc::clone(self);
-        tokio::spawn(async move {
-            let _ = warm_core.prewarm_thumbnails_background().await;
-        });
-
-        Ok(new_or_updated)
-    }
-
-    async fn scan_r2_storage(
-        self: &Arc<Self>,
-        storage: &shibapix_store::StorageLocation,
-    ) -> Result<usize> {
-        let client = R2Client::from_json(&storage.config)
-            .map_err(|e| CoreError::Internal(e.to_string()))?;
-        let objects = client
-            .list_objects(None)
-            .await
-            .map_err(|e| CoreError::Internal(e.to_string()))?;
-
-        let total = objects.len();
-        let mut seen = HashSet::new();
-        let mut count = 0usize;
-        let now = chrono::Utc::now().timestamp();
-
-        {
-            let store = self.store.lock().unwrap();
-            for obj in objects {
-                let ext = Path::new(&obj.key)
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("");
-                let Some((media_type, format, mime_type)) = classify_extension(ext) else {
-                    continue;
-                };
-                let file_name = Path::new(&obj.key)
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_else(|| obj.key.clone());
-                let ts = chrono::DateTime::parse_from_rfc3339(&obj.last_modified)
-                    .map(|d| d.timestamp())
-                    .unwrap_or(now);
-                let item = MediaItem {
-                    id: Uuid::new_v4().to_string(),
-                    storage_id: storage.id.clone(),
-                    rel_path: obj.key.clone(),
-                    abs_path: format!("r2://{}/{}", storage.root_path, obj.key),
-                    file_name,
-                    media_type: media_type.into(),
-                    format: format.into(),
-                    mime_type: mime_type.into(),
-                    size_bytes: obj.size,
-                    width: 0,
-                    height: 0,
-                    duration_ms: None,
-                    taken_at: ts,
-                    modified_at: ts,
-                    created_at: now,
-                    camera_make: None,
-                    camera_model: None,
-                    lens_model: None,
-                    iso: None,
-                    aperture: None,
-                    shutter_speed: None,
-                    focal_length: None,
-                    gps_lat: None,
-                    gps_lon: None,
-                    video_codec: None,
-                    audio_codec: None,
-                    bitrate: None,
-                    sha256: None,
-                    dhash: None,
-                    is_favorite: false,
-                    rating: 0,
-                    thumb_ready: false,
-                    faces_scanned: false,
-                    compressed_path: None,
-                    compressed_size: None,
-                    original_cleaned: false,
-                };
-                seen.insert(item.rel_path.clone());
-                let _ = store.upsert_media(&item);
-                count += 1;
-            }
-            let _ = store.prune_missing_in_storage(&storage.id, &seen);
-            let _ = store.update_storage_scanned(&storage.id);
-        }
-
-        self.emit(Event::ScanProgress {
-            storage_id: storage.id.clone(),
-            scanned: count,
-            total,
-            done: true,
-        });
-        self.emit(Event::LibraryChanged);
-        Ok(count)
     }
 
     fn get_or_load_face_session(&self) -> Result<Arc<OnnxFaceSession>> {

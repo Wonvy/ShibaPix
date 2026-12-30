@@ -1,9 +1,13 @@
+mod classify;
+mod index;
 pub mod models;
 
 use std::collections::HashMap;
 use std::path::Path;
 
 use chrono::Utc;
+pub use classify::*;
+pub use index::*;
 pub use models::*;
 use rusqlite::{Connection, OptionalExtension, params};
 use thiserror::Error;
@@ -31,6 +35,8 @@ impl Store {
             let _ = std::fs::create_dir_all(parent);
         }
         let conn = Connection::open(path)?;
+        // The app keeps one writer and one reader connection open.
+        conn.busy_timeout(std::time::Duration::from_secs(10))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
@@ -182,7 +188,7 @@ impl Store {
             );
             "#,
         )?;
-        Ok(())
+        self.migrate_index_columns()
     }
 
     // -----------------------------------------------------------------------
@@ -388,81 +394,7 @@ impl Store {
     }
 
     pub fn list_media(&self, filter: &MediaFilter) -> Result<Vec<MediaItem>> {
-        let mut sql = format!("SELECT {MEDIA_COLS} FROM media_items m");
-        let mut joins = Vec::new();
-        let mut conds = vec!["m.deleted = 0".to_string()];
-        let mut values: Vec<rusqlite::types::Value> = Vec::new();
-
-        if let Some(album_id) = &filter.album_id {
-            joins.push("JOIN album_media am ON am.media_id = m.id".to_string());
-            conds.push("am.album_id = ?".to_string());
-            values.push(album_id.clone().into());
-        }
-        if let Some(person_id) = &filter.person_id {
-            joins.push("JOIN (SELECT DISTINCT media_id FROM faces WHERE person_id = ?) pf ON pf.media_id = m.id".to_string());
-            values.push(person_id.clone().into());
-        }
-        if let Some(storage_id) = &filter.storage_id {
-            conds.push("m.storage_id = ?".to_string());
-            values.push(storage_id.clone().into());
-        }
-        if let Some(media_type) = &filter.media_type {
-            if !media_type.is_empty() && media_type != "all" {
-                conds.push("m.media_type = ?".to_string());
-                values.push(media_type.clone().into());
-            }
-        }
-        if let Some(format) = &filter.format {
-            if !format.is_empty() && format != "all" {
-                conds.push("m.format = ?".to_string());
-                values.push(format.to_lowercase().into());
-            }
-        }
-        if filter.favorites_only == Some(true) {
-            conds.push("m.is_favorite = 1".to_string());
-        }
-        if let Some(q) = &filter.query {
-            let trimmed = q.trim();
-            if !trimmed.is_empty() {
-                let pattern = format!("%{trimmed}%");
-                conds.push(
-                    "(m.file_name LIKE ? OR m.rel_path LIKE ? OR COALESCE(m.camera_model,'') LIKE ? OR COALESCE(m.camera_make,'') LIKE ? OR EXISTS (SELECT 1 FROM faces f JOIN persons p ON p.id = f.person_id WHERE f.media_id = m.id AND p.name LIKE ?))"
-                        .to_string(),
-                );
-                for _ in 0..5 {
-                    values.push(pattern.clone().into());
-                }
-            }
-        }
-        if let Some(year) = filter.year {
-            conds.push("CAST(strftime('%Y', m.taken_at, 'unixepoch', 'localtime') AS INTEGER) = ?".to_string());
-            values.push((year as i64).into());
-        }
-        if let Some(month) = filter.month {
-            conds.push("CAST(strftime('%m', m.taken_at, 'unixepoch', 'localtime') AS INTEGER) = ?".to_string());
-            values.push((month as i64).into());
-        }
-
-        if !joins.is_empty() {
-            sql.push(' ');
-            sql.push_str(&joins.join(" "));
-        }
-        sql.push_str(" WHERE ");
-        sql.push_str(&conds.join(" AND "));
-
-        let order = match filter.sort.as_deref() {
-            Some("taken_asc") => "m.taken_at ASC, m.file_name ASC",
-            Some("size_desc") => "m.size_bytes DESC, m.taken_at DESC",
-            Some("name_asc") => "m.file_name ASC",
-            _ => "m.taken_at DESC, m.created_at DESC",
-        };
-        sql.push_str(" ORDER BY ");
-        sql.push_str(order);
-
-        let limit = filter.limit.unwrap_or(5000).clamp(1, 50_000);
-        let offset = filter.offset.unwrap_or(0).max(0);
-        sql.push_str(&format!(" LIMIT {limit} OFFSET {offset}"));
-
+        let (sql, values) = media_query(MEDIA_COLS, filter);
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(values), row_to_media)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -563,15 +495,6 @@ impl Store {
         Ok(map)
     }
 
-    /// List items whose small thumbnail has not been generated yet (for background pre-warming).
-    pub fn list_unthumbed_media(&self, limit: i64) -> Result<Vec<MediaItem>> {
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT {MEDIA_COLS} FROM media_items m WHERE m.deleted = 0 AND m.thumb_ready = 0 ORDER BY m.taken_at DESC LIMIT ?1"
-        ))?;
-        let rows = stmt.query_map(params![limit], row_to_media)?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
-    }
-
     pub fn set_favorite(&self, ids: &[String], favorite: bool) -> Result<usize> {
         let mut changed = 0;
         for id in ids {
@@ -583,12 +506,18 @@ impl Store {
         Ok(changed)
     }
 
-    pub fn mark_thumb_ready(&self, id: &str, ready: bool) -> Result<()> {
-        self.conn.execute(
-            "UPDATE media_items SET thumb_ready = ?1 WHERE id = ?2",
-            params![ready as i32, id],
-        )?;
-        Ok(())
+    /// 0 clears the rating, 1-5 stars otherwise.
+    pub fn set_rating(&self, ids: &[String], rating: i64) -> Result<usize> {
+        let tx = self.conn.unchecked_transaction()?;
+        let mut changed = 0;
+        {
+            let mut stmt = tx.prepare_cached("UPDATE media_items SET rating = ?1 WHERE id = ?2")?;
+            for id in ids {
+                changed += stmt.execute(params![rating.clamp(0, 5), id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(changed)
     }
 
     pub fn update_media_path(&self, id: &str, storage_id: &str, rel_path: &str, abs_path: &str, file_name: &str) -> Result<()> {
@@ -616,13 +545,12 @@ impl Store {
     }
 
     pub fn mark_media_deleted(&self, ids: &[String]) -> Result<usize> {
+        let tx = self.conn.unchecked_transaction()?;
         let mut count = 0;
         for id in ids {
-            count += self.conn.execute(
-                "DELETE FROM media_items WHERE id = ?1",
-                params![id],
-            )?;
+            count += tx.execute("DELETE FROM media_items WHERE id = ?1", params![id])?;
         }
+        tx.commit()?;
         Ok(count)
     }
 
@@ -634,12 +562,14 @@ impl Store {
             .query_map(params![storage_id], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut removed = 0;
+        let tx = self.conn.unchecked_transaction()?;
         for (id, rel) in existing {
             if !seen_rel_paths.contains(&rel) {
-                self.conn.execute("UPDATE media_items SET deleted = 1 WHERE id = ?1", params![id])?;
+                tx.execute("UPDATE media_items SET deleted = 1 WHERE id = ?1", params![id])?;
                 removed += 1;
             }
         }
+        tx.commit()?;
         Ok(removed)
     }
 
@@ -1257,6 +1187,103 @@ impl Store {
         )?;
         Ok(())
     }
+}
+
+/// Build the filtered, sorted library query for the given columns (table alias `m`).
+pub(crate) fn media_query(cols: &str, filter: &MediaFilter) -> (String, Vec<rusqlite::types::Value>) {
+    let mut sql = format!("SELECT {cols} FROM media_items m");
+    let mut joins = Vec::new();
+    let mut conds = vec!["m.deleted = 0".to_string()];
+    let mut values: Vec<rusqlite::types::Value> = Vec::new();
+
+    if let Some(album_id) = &filter.album_id {
+        joins.push("JOIN album_media am ON am.media_id = m.id".to_string());
+        conds.push("am.album_id = ?".to_string());
+        values.push(album_id.clone().into());
+    }
+    if let Some(person_id) = &filter.person_id {
+        joins.push("JOIN (SELECT DISTINCT media_id FROM faces WHERE person_id = ?) pf ON pf.media_id = m.id".to_string());
+        values.push(person_id.clone().into());
+    }
+    if let Some(storage_id) = &filter.storage_id {
+        conds.push("m.storage_id = ?".to_string());
+        values.push(storage_id.clone().into());
+    }
+    if let Some(media_type) = &filter.media_type {
+        if !media_type.is_empty() && media_type != "all" {
+            conds.push("m.media_type = ?".to_string());
+            values.push(media_type.clone().into());
+        }
+    }
+    if let Some(format) = &filter.format {
+        if !format.is_empty() && format != "all" {
+            conds.push("m.format = ?".to_string());
+            values.push(format.to_lowercase().into());
+        }
+    }
+    match filter.category.as_deref() {
+        None | Some("" | "all") => {}
+        Some("screenshot") => conds.push("m.category IN ('screenshot', 'chat_screenshot')".to_string()),
+        Some(category) => {
+            conds.push("m.category = ?".to_string());
+            values.push(category.to_string().into());
+        }
+    }
+    if let Some(min) = filter.min_size {
+        conds.push("m.size_bytes >= ?".to_string());
+        values.push(min.into());
+    }
+    if filter.favorites_only == Some(true) {
+        conds.push("m.is_favorite = 1".to_string());
+    }
+    if let Some(min) = filter.min_rating.filter(|n| *n > 0) {
+        conds.push("m.rating >= ?".to_string());
+        values.push(min.into());
+    }
+    if let Some(q) = &filter.query {
+        let trimmed = q.trim();
+        if !trimmed.is_empty() {
+            let pattern = format!("%{trimmed}%");
+            conds.push(
+                "(m.file_name LIKE ? OR m.rel_path LIKE ? OR COALESCE(m.camera_model,'') LIKE ? OR COALESCE(m.camera_make,'') LIKE ? OR EXISTS (SELECT 1 FROM faces f JOIN persons p ON p.id = f.person_id WHERE f.media_id = m.id AND p.name LIKE ?))"
+                    .to_string(),
+            );
+            for _ in 0..5 {
+                values.push(pattern.clone().into());
+            }
+        }
+    }
+    if let Some(year) = filter.year {
+        conds.push("CAST(strftime('%Y', m.taken_at, 'unixepoch', 'localtime') AS INTEGER) = ?".to_string());
+        values.push((year as i64).into());
+    }
+    if let Some(month) = filter.month {
+        conds.push("CAST(strftime('%m', m.taken_at, 'unixepoch', 'localtime') AS INTEGER) = ?".to_string());
+        values.push((month as i64).into());
+    }
+
+    if !joins.is_empty() {
+        sql.push(' ');
+        sql.push_str(&joins.join(" "));
+    }
+    sql.push_str(" WHERE ");
+    sql.push_str(&conds.join(" AND "));
+
+    let order = match filter.sort.as_deref() {
+        Some("taken_asc") => "m.taken_at ASC, m.file_name ASC",
+        Some("size_desc") => "m.size_bytes DESC, m.taken_at DESC",
+        Some("name_asc") => "m.file_name ASC",
+        _ => "m.taken_at DESC, m.created_at DESC",
+    };
+    sql.push_str(" ORDER BY ");
+    sql.push_str(order);
+
+    if filter.limit.is_some() || filter.offset.is_some() {
+        let limit = filter.limit.unwrap_or(-1);
+        let offset = filter.offset.unwrap_or(0).max(0);
+        sql.push_str(&format!(" LIMIT {limit} OFFSET {offset}"));
+    }
+    (sql, values)
 }
 
 const MEDIA_COLS: &str = r#"

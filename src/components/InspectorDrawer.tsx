@@ -1,15 +1,8 @@
 import {
-  Camera,
   Columns2,
-  FolderHeart,
   FolderOpen,
-  HardDrive,
   MapPin,
-  ShieldCheck,
-  Sparkles,
   Trash2,
-  Users,
-  Video,
   X,
 } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -68,9 +61,9 @@ export function InspectorDrawer({
   const storage = item ? storages.find((s) => s.id === item.storage_id) : null;
 
   return (
-    <aside className="anim-fade flex h-full w-[300px] shrink-0 flex-col border-l border-line bg-sidebar">
-      <div className="flex h-12 shrink-0 items-center justify-between border-b border-line px-4">
-        <span className="text-[13px] font-semibold text-fg">{t("inspector.title")}</span>
+    <aside className="anim-fade flex h-full w-[300px] shrink-0 flex-col bg-sidebar">
+      <div className="flex h-12 shrink-0 items-center justify-between pl-5 pr-3">
+        <span className="text-[13px] font-medium text-fg">{t("inspector.title")}</span>
         <IconButton label={t("common.close")} onClick={() => setInspectorOpen(false)}>
           <X size={15} />
         </IconButton>
@@ -81,10 +74,10 @@ export function InspectorDrawer({
           {t("app.slogan")}
         </div>
       ) : (
-        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4">
+        <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-5 pb-6 pt-1">
           {/* File name + date */}
           <div>
-            <div className="break-all text-[13.5px] font-semibold text-fg">{item.file_name}</div>
+            <div className="break-all text-[13.5px] font-medium text-fg">{item.file_name}</div>
             <div className="tabular mt-1 text-[12px] text-fg-3">
               {formatDateTime(item.taken_at, lang)}
             </div>
@@ -96,17 +89,17 @@ export function InspectorDrawer({
                 </Badge>
               )}
               <Badge tone="neutral">{formatSize(item.size_bytes)}</Badge>
-              {item.duration_ms && <Badge tone="accent">{formatDuration(item.duration_ms)}</Badge>}
+              {item.duration_ms && <Badge>{formatDuration(item.duration_ms)}</Badge>}
             </div>
           </div>
 
           {/* Camera EXIF */}
           {(item.camera_model || item.lens_model || item.aperture || item.iso) && (
-            <section className="space-y-2 border-t border-line pt-4">
-              <div className="flex items-center gap-1.5 text-[11.5px] font-semibold uppercase tracking-wider text-fg-3">
-                <Camera size={13} /> {t("inspector.camera")}
+            <section className="space-y-1.5">
+              <div className="text-[11.5px] text-fg-3">
+                {t("inspector.camera")}
               </div>
-              <div className="rounded-lg border border-line bg-surface p-3 text-[12.5px]">
+              <div className="text-[12.5px]">
                 <div className="font-medium text-fg">
                   {[item.camera_make, item.camera_model].filter(Boolean).join(" ") || "—"}
                 </div>
@@ -123,11 +116,11 @@ export function InspectorDrawer({
 
           {/* Video Codec Info */}
           {item.media_type === "video" && (
-            <section className="space-y-2 border-t border-line pt-4">
-              <div className="flex items-center gap-1.5 text-[11.5px] font-semibold uppercase tracking-wider text-fg-3">
-                <Video size={13} /> {t("inspector.videoInfo")}
+            <section className="space-y-1.5">
+              <div className="text-[11.5px] text-fg-3">
+                {t("inspector.videoInfo")}
               </div>
-              <div className="rounded-lg border border-line bg-surface p-3 text-[12px] text-fg-2 space-y-1">
+              <div className="text-[12px] text-fg-2 space-y-1">
                 <div>Video: {item.video_codec ?? "—"}</div>
                 <div>Audio: {item.audio_codec ?? "—"}</div>
                 {item.bitrate && (
@@ -139,11 +132,11 @@ export function InspectorDrawer({
 
           {/* Compression Status */}
           {item.compressed_path && item.compressed_size && (
-            <section className="space-y-2 border-t border-line pt-4">
-              <div className="flex items-center gap-1.5 text-[11.5px] font-semibold uppercase tracking-wider text-fg-3">
-                <Sparkles size={13} /> {t("inspector.compression")}
+            <section className="space-y-1.5">
+              <div className="text-[11.5px] text-fg-3">
+                {t("inspector.compression")}
               </div>
-              <div className="rounded-lg border border-success/30 bg-success/10 p-3">
+              <div>
                 <div className="flex items-center justify-between text-[12.5px]">
                   <span className="text-fg-2">{t("compress.originalRetained")}</span>
                   <span className="tabular font-semibold text-success">
@@ -172,9 +165,9 @@ export function InspectorDrawer({
           )}
 
           {/* Detected Faces */}
-          <section className="space-y-2 border-t border-line pt-4">
-            <div className="flex items-center gap-1.5 text-[11.5px] font-semibold uppercase tracking-wider text-fg-3">
-              <Users size={13} /> {t("inspector.faces")}
+          <section className="space-y-1.5">
+            <div className="text-[11.5px] text-fg-3">
+              {t("inspector.faces")}
             </div>
             {detail.faces.length === 0 ? (
               <p className="text-[12px] text-fg-3">{t("inspector.noFaces")}</p>
@@ -185,7 +178,7 @@ export function InspectorDrawer({
                     key={f.id}
                     type="button"
                     onClick={() => f.person_id && onSelectPerson(f.person_id)}
-                    className="flex items-center gap-1.5 rounded-full border border-line-strong bg-surface py-0.5 pl-0.5 pr-2.5 text-[12px] text-fg hover:border-accent"
+                    className="flex items-center gap-1.5 rounded-full bg-hover py-0.5 pl-0.5 pr-2.5 text-[12px] text-fg transition-colors hover:bg-active"
                   >
                     <img
                       src={faceUrl(f.id)}
@@ -200,16 +193,16 @@ export function InspectorDrawer({
           </section>
 
           {/* Albums */}
-          <section className="space-y-2 border-t border-line pt-4">
-            <div className="flex items-center gap-1.5 text-[11.5px] font-semibold uppercase tracking-wider text-fg-3">
-              <FolderHeart size={13} /> {t("inspector.albums")}
+          <section className="space-y-1.5">
+            <div className="text-[11.5px] text-fg-3">
+              {t("inspector.albums")}
             </div>
             {detail.albums.length === 0 ? (
               <p className="text-[12px] text-fg-3">{t("inspector.noAlbums")}</p>
             ) : (
               <div className="flex flex-wrap gap-1.5">
                 {detail.albums.map((a) => (
-                  <Badge key={a.id} tone="accent">
+                  <Badge key={a.id}>
                     {a.name}
                   </Badge>
                 ))}
@@ -219,11 +212,11 @@ export function InspectorDrawer({
 
           {/* GPS Location */}
           {item.gps_lat !== null && item.gps_lon !== null && (
-            <section className="space-y-2 border-t border-line pt-4">
-              <div className="flex items-center gap-1.5 text-[11.5px] font-semibold uppercase tracking-wider text-fg-3">
-                <MapPin size={13} /> {t("inspector.location")}
+            <section className="space-y-1.5">
+              <div className="text-[11.5px] text-fg-3">
+                {t("inspector.location")}
               </div>
-              <div className="rounded-lg border border-line bg-surface p-3 text-[12px]">
+              <div className="text-[12px]">
                 <div className="tabular font-mono text-[11.5px] text-fg-2">
                   {item.gps_lat.toFixed(5)}, {item.gps_lon.toFixed(5)}
                 </div>
@@ -239,15 +232,13 @@ export function InspectorDrawer({
           )}
 
           {/* Referenced Storage Path */}
-          <section className="space-y-2 border-t border-line pt-4">
-            <div className="flex items-center gap-1.5 text-[11.5px] font-semibold uppercase tracking-wider text-fg-3">
-              <HardDrive size={13} /> {t("inspector.file")}
+          <section className="space-y-1.5">
+            <div className="text-[11.5px] text-fg-3">
+              {t("inspector.file")}
             </div>
-            <div className="rounded-lg border border-line bg-surface p-3 text-[12px]">
-              <div className="flex items-center gap-1.5 text-[11.5px] font-medium text-accent">
-                <ShieldCheck size={13} /> {t("inspector.referenceMode")}
-              </div>
-              {storage && <div className="mt-1.5 font-medium text-fg">{storage.name}</div>}
+            <div className="text-[12px]">
+              {storage && <div className="font-medium text-fg">{storage.name}</div>}
+              <div className="mt-0.5 text-[11.5px] text-fg-3">{t("inspector.referenceMode")}</div>
               <div className="mt-1 break-all font-mono text-[11px] text-fg-3">{item.abs_path}</div>
               <Button
                 size="sm"

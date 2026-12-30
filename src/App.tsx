@@ -1,5 +1,5 @@
 import * as Tooltip from "@radix-ui/react-tooltip";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AddStorageDialog } from "./components/AddStorageDialog";
 import { AlbumsView } from "./components/AlbumsView";
 import { BatchDialogs, type BatchModalState } from "./components/BatchDialogs";
@@ -11,11 +11,15 @@ import { MapView } from "./components/MapView";
 import { NavRail } from "./components/NavRail";
 import { PeopleView } from "./components/PeopleView";
 import { SettingsDialog } from "./components/SettingsDialog";
+import { ShortcutsDialog } from "./components/ShortcutsDialog";
+import { Slideshow } from "./components/Slideshow";
 import { StorageView } from "./components/StorageView";
+import { StudioDialog } from "./components/StudioDialog";
 import { TaskQueueDrawer } from "./components/TaskQueueDrawer";
 import { TimelineView } from "./components/TimelineView";
 import { toast, ToastHost } from "./components/Toast";
 import { TopBar } from "./components/TopBar";
+import { isPageShortcut } from "./components/ui";
 import { UpdateDialog, UpdateNotice } from "./components/UpdateDialog";
 import { WindowControls } from "./components/WindowControls";
 import { accentVars, type ResolvedTheme } from "./lib/accent";
@@ -23,9 +27,10 @@ import {
   type Album,
   api,
   type AppStatus,
+  type CategoryCounts,
   type GeoMediaPoint,
+  type GridItem,
   type Job,
-  type MediaItem,
   type Person,
   type SpaceStats,
   type StorageLocation,
@@ -35,6 +40,28 @@ import { useT } from "./lib/i18n";
 import { pickDirectory } from "./lib/platform";
 import { useUi } from "./lib/store";
 import { initUpdater } from "./lib/updater";
+
+interface ScanState {
+  storageId: string;
+  phase: "list" | "metadata";
+  scanned: number;
+  total: number;
+}
+
+/** Run at most once per `ms`, always once more after the last call. */
+function useThrottled(fn: () => void, ms: number): () => void {
+  const latest = useRef(fn);
+  latest.current = fn;
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => void (timer.current && clearTimeout(timer.current)), []);
+  return useCallback(() => {
+    if (timer.current) return;
+    timer.current = setTimeout(() => {
+      timer.current = null;
+      latest.current();
+    }, ms);
+  }, [ms]);
+}
 
 export function App() {
   const t = useT();
@@ -47,6 +74,8 @@ export function App() {
   const activePersonId = useUi((s) => s.activePersonId);
   const mediaTypeFilter = useUi((s) => s.mediaTypeFilter);
   const formatFilter = useUi((s) => s.formatFilter);
+  const categoryFilter = useUi((s) => s.categoryFilter);
+  const ratingFilter = useUi((s) => s.ratingFilter);
   const sort = useUi((s) => s.sort);
   const searchQuery = useUi((s) => s.searchQuery);
   const navigate = useUi((s) => s.navigate);
@@ -56,18 +85,25 @@ export function App() {
   const taskDrawerOpen = useUi((s) => s.taskDrawerOpen);
   const setTaskDrawerOpen = useUi((s) => s.setTaskDrawerOpen);
   const clearSelection = useUi((s) => s.clearSelection);
+  const slideshow = useUi((s) => s.slideshow);
+  const startSlideshow = useUi((s) => s.startSlideshow);
+  const studio = useUi((s) => s.studio);
+  const openStudio = useUi((s) => s.openStudio);
 
   const [status, setStatus] = useState<AppStatus | null>(null);
   const [storages, setStorages] = useState<StorageLocation[]>([]);
   const [stats, setStats] = useState<SpaceStats | null>(null);
-  const [items, setItems] = useState<MediaItem[]>([]);
+  const [items, setItems] = useState<GridItem[]>([]);
   const [albums, setAlbums] = useState<Album[]>([]);
   const [persons, setPersons] = useState<Person[]>([]);
   const [geoPoints, setGeoPoints] = useState<GeoMediaPoint[]>([]);
   const [mapFocus, setMapFocus] = useState<{ lat: number; lon: number; mediaId?: string } | null>(null);
   const [jobs, setJobs] = useState<Job[]>([]);
   const [loading, setLoading] = useState(true);
-  const [scanningStorageId, setScanningStorageId] = useState<string | null>(null);
+  const [categoryCounts, setCategoryCounts] = useState<CategoryCounts>({});
+  const [scan, setScan] = useState<ScanState | null>(null);
+  const [thumbs, setThumbs] = useState<{ processed: number; total: number } | null>(null);
+  const scanningStorageId = scan?.storageId ?? null;
   const [faceScan, setFaceScan] = useState({
     active: false,
     processed: 0,
@@ -103,57 +139,73 @@ export function App() {
     return () => mq.removeEventListener("change", apply);
   }, [theme, paperGrain, accent]);
 
+  // Looks for ffmpeg & co. on every call, so only on start and when settings or the queue change.
+  const refreshStatus = useCallback(() => {
+    void api.status().then(setStatus).catch(console.error);
+  }, []);
+
+  const refreshGeo = useCallback(() => {
+    void api.listGeoPoints().then(setGeoPoints).catch(console.error);
+  }, []);
+
   const refreshMetadata = useCallback(async () => {
     try {
-      const [st, sts, sp, alb, prs, jbs, geo] = await Promise.all([
-        api.status(),
+      const [sts, sp, alb, prs, jbs, counts] = await Promise.all([
         api.listStorages(),
         api.spaceStats(),
         api.listAlbums(),
         api.listPersons(),
         api.listJobs(200),
-        api.listGeoPoints(),
+        api.categoryCounts(activeStorageId),
       ]);
-      setStatus(st);
       setStorages(sts);
       setStats(sp);
       setAlbums(alb);
       setPersons(prs);
       setJobs(jbs);
-      setGeoPoints(geo);
+      setCategoryCounts(counts);
     } catch (err) {
       console.error(err);
     }
-  }, []);
+  }, [activeStorageId]);
 
+  const lastRaw = useRef<string | undefined>(undefined);
+  const lastRequest = useRef(0);
   const refreshMedia = useCallback(async () => {
-    setLoading(true);
+    const isMap = activeView === "map";
+    const request = ++lastRequest.current;
     try {
-      const isMap = activeView === "map";
-      const list = await api.listMedia({
-        storage_id: isMap ? null : activeStorageId,
-        album_id: activeView === "albums" ? activeAlbumId : null,
-        person_id: activeView === "people" ? activePersonId : null,
-        media_type:
-          isMap
+      const result = await api.listGrid(
+        {
+          storage_id: isMap ? null : activeStorageId,
+          album_id: activeView === "albums" ? activeAlbumId : null,
+          person_id: activeView === "people" ? activePersonId : null,
+          media_type: isMap
             ? null
             : activeView === "videos"
               ? "video"
               : mediaTypeFilter === "all"
                 ? null
                 : mediaTypeFilter,
-        format: isMap || formatFilter === "all" ? null : formatFilter,
-        favorites_only: activeView === "favorites" ? true : undefined,
-        query: isMap ? undefined : searchQuery.trim() || undefined,
-        sort,
-        limit: 10000,
-      });
-      setItems(list);
+          format: isMap || formatFilter === "all" ? null : formatFilter,
+          category: isMap || categoryFilter === "all" ? null : categoryFilter,
+          min_rating: isMap || !ratingFilter ? undefined : ratingFilter,
+          favorites_only: activeView === "favorites" ? true : undefined,
+          query: isMap ? undefined : searchQuery.trim() || undefined,
+          sort,
+        },
+        lastRaw.current,
+      );
+      // A slower answer to an older question must not replace the current one.
+      if (request !== lastRequest.current) return;
+      if (result) {
+        lastRaw.current = result.raw;
+        setItems(result.items);
+      }
     } catch (err) {
       console.error(err);
-    } finally {
-      setLoading(false);
     }
+    if (request === lastRequest.current) setLoading(false);
   }, [
     activeView,
     activeStorageId,
@@ -161,6 +213,8 @@ export function App() {
     activePersonId,
     mediaTypeFilter,
     formatFilter,
+    categoryFilter,
+    ratingFilter,
     searchQuery,
     sort,
   ]);
@@ -172,27 +226,53 @@ export function App() {
 
   useEffect(() => {
     void initUpdater();
+    refreshStatus();
+    refreshGeo();
+  }, [refreshStatus, refreshGeo]);
+
+  useEffect(() => {
     void refreshMetadata();
   }, [refreshMetadata]);
 
+  // Typing in the search box should not query once per key.
+  const firstLoad = useRef(true);
   useEffect(() => {
-    void refreshMedia();
-  }, [refreshMedia]);
+    const delay = firstLoad.current || !searchQuery ? 0 : 180;
+    firstLoad.current = false;
+    const timer = setTimeout(() => void refreshMedia(), delay);
+    return () => clearTimeout(timer);
+  }, [refreshMedia, searchQuery]);
+
+  const onLibraryChanged = useThrottled(() => {
+    refreshAll();
+    if (activeView === "map") refreshGeo();
+  }, 400);
+  const onJobUpdated = useThrottled(() => {
+    void api.listJobs(200).then(setJobs);
+    void api.spaceStats().then(setStats);
+  }, 500);
+  useEffect(() => {
+    if (activeView === "map") refreshGeo();
+  }, [activeView, refreshGeo]);
 
   // Subscribe to real-time Rust Core events
   useEffect(() => {
     let unlisten: (() => void) | undefined;
+    let alive = true;
     void subscribeEvents((ev) => {
       if (ev.type === "library_changed") {
-        refreshAll();
+        onLibraryChanged();
       } else if (ev.type === "job_updated") {
-        void api.listJobs(200).then(setJobs);
-        void api.spaceStats().then(setStats);
+        onJobUpdated();
       } else if (ev.type === "scan_progress") {
-        setScanningStorageId(ev.done ? null : ev.storage_id);
-        if (ev.done) {
-          refreshAll();
-        }
+        setScan(
+          ev.done ? null : { storageId: ev.storage_id, phase: ev.phase, scanned: ev.scanned, total: ev.total },
+        );
+        if (ev.done) refreshGeo();
+      } else if (ev.type === "scan_failed") {
+        toast(ev.error, "error");
+      } else if (ev.type === "thumb_warm_progress") {
+        setThumbs(ev.done ? null : { processed: ev.processed, total: ev.total });
       } else if (ev.type === "face_scan_progress") {
         setFaceScan({
           active: !ev.done,
@@ -201,16 +281,29 @@ export function App() {
           facesFound: ev.faces_found,
         });
         if (ev.error) toast(ev.error, "error");
-        if (ev.done) refreshAll();
+        if (ev.done) onLibraryChanged();
       } else if (ev.type === "model_download_progress") {
         const pct = ev.total ? Math.min(100, Math.round((ev.downloaded / ev.total) * 100)) : 0;
         setModelDownload({ active: pct < 100, model: ev.model, percent: pct });
+        if (pct >= 100) refreshStatus();
       }
     }).then((fn) => {
-      unlisten = fn;
+      if (alive) unlisten = fn;
+      else fn();
     });
-    return () => unlisten?.();
-  }, [refreshAll]);
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, [onLibraryChanged, onJobUpdated, refreshGeo, refreshStatus]);
+
+  const activity = scan
+    ? scan.phase === "list"
+      ? t("scan.listing", { n: scan.scanned })
+      : t("scan.metadata", { n: scan.scanned, total: scan.total })
+    : thumbs && thumbs.total > 0
+      ? t("scan.thumbs", { n: thumbs.processed, total: thumbs.total })
+      : null;
 
   // Quick Add Local Folder (Reference mode — one click!)
   const handleQuickAddLocalFolder = async () => {
@@ -230,13 +323,41 @@ export function App() {
   };
 
   const handleToggleFavorite = async (ids: string[], favorite: boolean) => {
+    // Show it at once; the reload after the backend's change event settles filtered views.
+    const changed = new Set(ids);
+    lastRaw.current = undefined;
+    setItems((list) => list.map((m) => (changed.has(m.id) ? { ...m, is_favorite: favorite } : m)));
     try {
       await api.setFavorite(ids, favorite);
-      refreshAll();
     } catch (err) {
       toast(String(err), "error");
     }
+    refreshAll();
   };
+
+  const handleRate = async (ids: string[], rating: number) => {
+    const changed = new Set(ids);
+    lastRaw.current = undefined;
+    setItems((list) => list.map((m) => (changed.has(m.id) ? { ...m, rating } : m)));
+    try {
+      await api.setRating(ids, rating);
+    } catch (err) {
+      toast(String(err), "error");
+    }
+    refreshAll();
+  };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const ui = useUi.getState();
+      if (ui.slideshow || !isPageShortcut(e)) return;
+      if (e.key === "?" || e.key === "？") ui.setShortcutsOpen(true);
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   const handleBatchAction = async (
     action: "album" | "compress" | "transfer" | "rename" | "move" | "copy" | "delete",
@@ -329,6 +450,9 @@ export function App() {
       onOpenAddStorage={() => setAddStorageOpen(true)}
       onToggleFavorite={(ids, fav) => void handleToggleFavorite(ids, fav)}
       onBatchAction={(act, ids) => void handleBatchAction(act, ids)}
+      onRate={(ids, rating) => void handleRate(ids, rating)}
+      onOpenStudio={openStudio}
+      onPlay={(ids) => startSlideshow(ids)}
     />
   );
 
@@ -353,7 +477,14 @@ export function App() {
             title={topTitle}
             count={showGalleryControls ? items.length : undefined}
             showGalleryControls={showGalleryControls}
-            scanning={Boolean(scanningStorageId)}
+            scanning={scan !== null}
+            activity={activity}
+            categoryCounts={categoryCounts}
+            onPlay={() => {
+              const { selectedIds } = useUi.getState();
+              startSlideshow(selectedIds.length > 1 ? selectedIds : null);
+            }}
+            canPlay={items.length > 0}
             onRescan={() => {
               if (activeStorageId) void api.scanStorage(activeStorageId);
               else void api.scanAllStorages();
@@ -379,7 +510,10 @@ export function App() {
                 faceScan={faceScan}
                 modelDownload={modelDownload}
                 onSelectPerson={(id) => navigate("people", { personId: id })}
-                onRefresh={refreshAll}
+                onRefresh={() => {
+                  refreshAll();
+                  refreshStatus();
+                }}
               >
                 {galleryElement}
               </PeopleView>
@@ -431,8 +565,13 @@ export function App() {
           items={items}
           persons={persons}
           onToggleFavorite={(ids, fav) => void handleToggleFavorite(ids, fav)}
+          onRate={(ids, rating) => void handleRate(ids, rating)}
+          onDelete={(ids) => void handleBatchAction("delete", ids)}
           onRefresh={refreshAll}
         />
+
+        {slideshow && items.length > 0 && <Slideshow items={items} />}
+        {studio && <StudioDialog items={items} />}
 
         {/* Dialogs & Overlays */}
         <AddStorageDialog
@@ -456,9 +595,13 @@ export function App() {
           onClose={() => setTaskDrawerOpen(false)}
           jobs={jobs}
           paused={Boolean(status?.queue_paused)}
-          onRefresh={refreshAll}
+          onRefresh={() => {
+            refreshAll();
+            refreshStatus();
+          }}
         />
-        <SettingsDialog status={status} onRefreshStatus={() => void refreshMetadata()} />
+        <SettingsDialog status={status} onRefreshStatus={refreshStatus} />
+        <ShortcutsDialog />
         <UpdateNotice currentVersion={status?.version} />
         <UpdateDialog currentVersion={status?.version} />
         <ToastHost />

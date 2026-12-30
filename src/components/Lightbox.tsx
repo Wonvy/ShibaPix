@@ -3,9 +3,9 @@ import {
   ChevronRight,
   Columns2,
   Heart,
+  ImagePlus,
   Info,
   Maximize2,
-  Pause,
   Play,
   ScanFace,
   X,
@@ -17,6 +17,7 @@ import {
   api,
   compressedUrl,
   type FaceDetection,
+  type GridItem,
   type MediaItem,
   mediaUrl,
   type Person,
@@ -24,38 +25,53 @@ import {
 } from "../lib/api";
 import { formatDateTime } from "../lib/format";
 import { useLang, useT } from "../lib/i18n";
-import { formatDuration, formatSize } from "../lib/platform";
+import { formatDuration, formatSize, hasWindowControls, WINDOW_CONTROLS_WIDTH } from "../lib/platform";
 import { useUi } from "../lib/store";
+import { PhotoInfoPanel } from "./PhotoInfoPanel";
 import { toast } from "./Toast";
-import { Button, cx, IconButton, Modal, Select, TextInput } from "./ui";
+import { Button, cx, IconButton, isPageShortcut, Modal, Select, StarRating, TextInput } from "./ui";
 
 interface LightboxProps {
-  items: MediaItem[];
+  items: GridItem[];
   persons: Person[];
   onToggleFavorite: (ids: string[], fav: boolean) => void;
+  onRate: (ids: string[], rating: number) => void;
+  onDelete: (ids: string[]) => void;
   onRefresh: () => void;
 }
 
-export function Lightbox({ items, persons, onToggleFavorite, onRefresh }: LightboxProps) {
+export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, onRefresh }: LightboxProps) {
   const t = useT();
   const lang = useLang();
   const mediaId = useUi((s) => s.lightboxMediaId);
   const initialCompare = useUi((s) => s.lightboxCompare);
   const openLightbox = useUi((s) => s.openLightbox);
   const setInspectorOpen = useUi((s) => s.setInspectorOpen);
-  const inspectorOpen = useUi((s) => s.inspectorOpen);
+  const infoOpen = useUi((s) => s.infoOpen);
+  const setInfoOpen = useUi((s) => s.setInfoOpen);
+  const startSlideshow = useUi((s) => s.startSlideshow);
+  const openStudio = useUi((s) => s.openStudio);
+  const covered = useUi((s) => s.slideshow !== null || s.studio !== null);
 
   const index = useMemo(() => items.findIndex((x) => x.id === mediaId), [items, mediaId]);
   const item = index >= 0 ? items[index] : null;
 
+  // The photo left the list (deleted, or no longer matches the filter): go on with the one after it.
+  const lastIndex = useRef(-1);
+  useEffect(() => {
+    if (index >= 0) lastIndex.current = index;
+    else if (mediaId) openLightbox(items[Math.min(lastIndex.current, items.length - 1)]?.id ?? null);
+    else lastIndex.current = -1;
+  }, [index, mediaId, items, openLightbox]);
+
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const dragRef = useRef<{ x: number; y: number; px: number; py: number } | null>(null);
-  const [slideshow, setSlideshow] = useState(false);
   const [showFaces, setShowFaces] = useState(true);
   const [compareMode, setCompareMode] = useState(false);
   const [splitPct, setSplitPct] = useState(50);
   const [faces, setFaces] = useState<FaceDetection[]>([]);
+  const [detail, setDetail] = useState<MediaItem | null>(null);
   const [editingFace, setEditingFace] = useState<FaceDetection | null>(null);
   const [personNameInput, setPersonNameInput] = useState("");
   const [selectedPersonId, setSelectedPersonId] = useState<string>("");
@@ -63,32 +79,48 @@ export function Lightbox({ items, persons, onToggleFavorite, onRefresh }: Lightb
   useEffect(() => {
     setZoom(1);
     setPan({ x: 0, y: 0 });
-    setCompareMode(Boolean(initialCompare && item?.compressed_path));
-  }, [mediaId, initialCompare, item?.compressed_path]);
+    setCompareMode(Boolean(initialCompare && item?.has_compressed));
+  }, [mediaId, initialCompare, item?.has_compressed]);
 
   useEffect(() => {
-    if (!item) return;
+    if (!item?.id) return;
+    let alive = true;
+    setFaces([]);
+    setDetail(null);
     setInspectorOpen(useUi.getState().inspectorOpen, item.id);
-    void api.getMediaDetail(item.id).then((d) => setFaces(d.faces)).catch(() => setFaces([]));
-  }, [item, setInspectorOpen]);
+    void api
+      .getMediaDetail(item.id)
+      .then((d) => {
+        if (!alive) return;
+        setFaces(d.faces);
+        setDetail(d.item);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [item?.id, setInspectorOpen]);
 
-  // Slideshow timer
+  // Fetch the neighbours in advance: from a NAS each original takes a moment.
   useEffect(() => {
-    if (!slideshow || !item || items.length < 2) return;
-    const timer = setInterval(() => {
-      const next = items[(index + 1) % items.length];
-      if (next) openLightbox(next.id);
-    }, 3500);
-    return () => clearInterval(timer);
-  }, [slideshow, item, items, index, openLightbox]);
+    if (index < 0 || covered) return;
+    const timer = setTimeout(() => {
+      for (const near of [items[index + 1], items[index - 1]]) {
+        if (near?.media_type !== "image") continue;
+        const img = new Image();
+        img.crossOrigin = "anonymous";
+        img.src = mediaUrl(near.id);
+      }
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [items, index, covered]);
 
   // Keyboard shortcuts
   useEffect(() => {
     if (!item) return;
     const onKey = (e: KeyboardEvent) => {
-      if (editingFace) return;
+      if (editingFace || covered || !isPageShortcut(e) || e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.key === "Escape") {
-        setSlideshow(false);
         openLightbox(null);
       } else if (e.key === "ArrowRight" && items.length > 1) {
         const next = items[(index + 1) % items.length];
@@ -96,29 +128,51 @@ export function Lightbox({ items, persons, onToggleFavorite, onRefresh }: Lightb
       } else if (e.key === "ArrowLeft" && items.length > 1) {
         const prev = items[(index - 1 + items.length) % items.length];
         if (prev) openLightbox(prev.id);
-      } else if (e.key === " ") {
+      } else if (e.key === " " || e.key.toLowerCase() === "i") {
         e.preventDefault();
-        setSlideshow((v) => !v);
+        // Otherwise Space would also press the button that was clicked last.
+        (document.activeElement as HTMLElement | null)?.blur();
+        setInfoOpen(!useUi.getState().infoOpen);
+      } else if (e.key.toLowerCase() === "p") {
+        startSlideshow(null, item.id);
       } else if (e.key.toLowerCase() === "f") {
         onToggleFavorite([item.id], !item.is_favorite);
-      } else if (e.key.toLowerCase() === "i") {
-        setInspectorOpen(!useUi.getState().inspectorOpen, item.id);
       } else if (e.key === "+" || e.key === "=") {
         setZoom((z) => Math.min(5, +(z + 0.35).toFixed(2)));
       } else if (e.key === "-") {
         setZoom((z) => Math.max(1, +(z - 0.35).toFixed(2)));
-      } else if (e.key === "0") {
-        setZoom(1);
+      } else if (e.key.toLowerCase() === "z") {
+        setZoom((z) => (z === 1 ? 2 : 1));
         setPan({ x: 0, y: 0 });
+      } else if (/^[0-5]$/.test(e.key)) {
+        onRate([item.id], Number(e.key));
+      } else if (e.key.toLowerCase() === "s" && item.media_type === "image") {
+        openStudio([item.id]);
+      } else if (e.key === "Delete") {
+        onDelete([item.id]);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [item, items, index, editingFace, openLightbox, onToggleFavorite, setInspectorOpen]);
+  }, [
+    item,
+    items,
+    index,
+    editingFace,
+    covered,
+    openLightbox,
+    onToggleFavorite,
+    onRate,
+    onDelete,
+    openStudio,
+    setInfoOpen,
+    startSlideshow,
+  ]);
 
   if (!item) return null;
 
-  const hasCompare = Boolean(item.compressed_path && item.media_type === "image");
+  const stageWidth = infoOpen ? "calc(86vw - 300px)" : "86vw";
+  const hasCompare = Boolean(item.has_compressed && item.media_type === "image");
   const savedBytes = item.compressed_size ? Math.max(0, item.size_bytes - item.compressed_size) : 0;
   const savedPct = item.size_bytes > 0 ? Math.round((savedBytes / item.size_bytes) * 100) : 0;
 
@@ -145,10 +199,13 @@ export function Lightbox({ items, persons, onToggleFavorite, onRefresh }: Lightb
   return (
     <div className="anim-fade fixed inset-0 z-50 flex flex-col bg-overlay-lightbox text-white backdrop-blur-md">
       {/* Top translucent HUD */}
-      <div className="flex h-12 shrink-0 items-center justify-between border-b border-white/10 bg-black/40 px-4">
+      <div
+        className="flex h-12 shrink-0 items-center justify-between px-5"
+        style={{ paddingRight: hasWindowControls ? WINDOW_CONTROLS_WIDTH + 12 : undefined }}
+      >
         <div className="flex min-w-0 items-center gap-3">
           <span className="truncate text-[13.5px] font-medium text-white">{item.file_name}</span>
-          <span className="tabular hidden text-[12px] text-white/60 sm:inline">
+          <span className="tabular hidden truncate text-[12px] text-white/60 lg:inline">
             {formatDateTime(item.taken_at, lang)} · {item.width}×{item.height} · {formatSize(item.size_bytes)}
           </span>
         </div>
@@ -208,43 +265,60 @@ export function Lightbox({ items, persons, onToggleFavorite, onRefresh }: Lightb
           )}
 
           <IconButton
-            label={slideshow ? t("lightbox.stopSlideshow") : t("lightbox.slideshow")}
-            active={slideshow}
-            onClick={() => setSlideshow((v) => !v)}
+            label={t("slideshow.start")}
+            shortcut="P"
+            onClick={() => startSlideshow(null, item.id)}
             className="text-white/80 hover:bg-white/10 hover:text-white"
           >
-            {slideshow ? <Pause size={15} /> : <Play size={15} />}
+            <Play size={15} />
           </IconButton>
+
+          {item.media_type === "image" && (
+            <IconButton
+              label={t("studio.open")}
+              shortcut="S"
+              onClick={() => openStudio([item.id])}
+              className="text-white/80 hover:bg-white/10 hover:text-white"
+            >
+              <ImagePlus size={16} />
+            </IconButton>
+          )}
+
+          <StarRating
+            className="mx-1 text-white"
+            value={item.rating}
+            onChange={(n) => onRate([item.id], n)}
+            labels={(n) => t("rating.set", { n })}
+          />
 
           <IconButton
             label={item.is_favorite ? t("batch.unfavorite") : t("batch.favorite")}
+            shortcut="F"
             onClick={() => onToggleFavorite([item.id], !item.is_favorite)}
             className={cx(
               "hover:bg-white/10",
-              item.is_favorite ? "text-rose-400" : "text-white/80 hover:text-white",
+              item.is_favorite ? "text-white hover:text-white" : "text-white/80 hover:text-white",
             )}
           >
             <Heart size={16} fill={item.is_favorite ? "currentColor" : "none"} />
           </IconButton>
 
           <IconButton
-            label={t("lightbox.info")}
-            active={inspectorOpen}
-            onClick={() => setInspectorOpen(!inspectorOpen, item.id)}
+            label={t("info.title")}
+            shortcut="Space"
+            active={infoOpen}
+            onClick={() => setInfoOpen(!infoOpen)}
             className="text-white/80 hover:bg-white/10 hover:text-white"
           >
             <Info size={16} />
           </IconButton>
 
-          <div className="mx-1 h-4 w-px bg-white/15" />
+          <div className="w-2" />
 
           <IconButton
             label={t("lightbox.close")}
             shortcut="Esc"
-            onClick={() => {
-              setSlideshow(false);
-              openLightbox(null);
-            }}
+            onClick={() => openLightbox(null)}
             className="text-white/80 hover:bg-white/10 hover:text-white"
           >
             <X size={17} />
@@ -252,6 +326,8 @@ export function Lightbox({ items, persons, onToggleFavorite, onRefresh }: Lightb
         </div>
       </div>
 
+      <div className="flex min-h-0 flex-1">
+      <div className="flex min-w-0 flex-1 flex-col">
       {/* Center Stage */}
       <div
         className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-4"
@@ -285,7 +361,7 @@ export function Lightbox({ items, persons, onToggleFavorite, onRefresh }: Lightb
                 const prev = items[(index - 1 + items.length) % items.length];
                 if (prev) openLightbox(prev.id);
               }}
-              className="absolute left-4 z-20 flex size-10 items-center justify-center rounded-full bg-black/45 text-white/80 backdrop-blur-xs transition hover:bg-black/75 hover:text-white"
+              className="absolute left-4 z-20 flex size-10 items-center justify-center rounded-full text-white/60 transition hover:bg-white/10 hover:text-white"
             >
               <ChevronLeft size={22} />
             </button>
@@ -295,7 +371,7 @@ export function Lightbox({ items, persons, onToggleFavorite, onRefresh }: Lightb
                 const next = items[(index + 1) % items.length];
                 if (next) openLightbox(next.id);
               }}
-              className="absolute right-4 z-20 flex size-10 items-center justify-center rounded-full bg-black/45 text-white/80 backdrop-blur-xs transition hover:bg-black/75 hover:text-white"
+              className="absolute right-4 z-20 flex size-10 items-center justify-center rounded-full text-white/60 transition hover:bg-white/10 hover:text-white"
             >
               <ChevronRight size={22} />
             </button>
@@ -309,19 +385,19 @@ export function Lightbox({ items, persons, onToggleFavorite, onRefresh }: Lightb
               src={mediaUrl(item.id)}
               controls
               autoPlay
-              className="max-h-[75vh] max-w-[88vw] rounded-lg bg-black shadow-2xl"
+              className="max-h-[75vh] max-w-[88vw] rounded-lg bg-black"
             />
             <div className="flex items-center gap-3 text-[12px] text-white/65">
-              {item.video_codec && <span>{item.video_codec}</span>}
-              {item.audio_codec && <span>{item.audio_codec}</span>}
+              {detail?.video_codec && <span>{detail?.video_codec}</span>}
+              {detail?.audio_codec && <span>{detail?.audio_codec}</span>}
               {item.duration_ms && <span className="tabular">{formatDuration(item.duration_ms)}</span>}
-              {item.bitrate && <span className="tabular">{Math.round(item.bitrate / 1000)} kbps</span>}
+              {detail?.bitrate && <span className="tabular">{Math.round(detail?.bitrate / 1000)} kbps</span>}
             </div>
           </div>
         ) : compareMode && hasCompare ? (
           /* Before / After Compression Split-Screen Comparator */
           <div className="relative flex max-h-[76vh] max-w-[86vw] select-none flex-col items-center gap-3">
-            <div className="relative overflow-hidden rounded-lg border border-white/15 shadow-2xl">
+            <div className="relative overflow-hidden rounded-lg">
               <img
                 src={mediaUrl(item.id)}
                 alt={item.file_name}
@@ -347,7 +423,7 @@ export function Lightbox({ items, persons, onToggleFavorite, onRefresh }: Lightb
               <div className="absolute left-3 top-3 rounded-md bg-black/65 px-2 py-1 text-[11.5px] font-medium text-white">
                 {t("lightbox.original")} · {formatSize(item.size_bytes)}
               </div>
-              <div className="absolute right-3 top-3 rounded-md bg-emerald-600/85 px-2 py-1 text-[11.5px] font-medium text-white">
+              <div className="absolute right-3 top-3 rounded-md bg-black/65 px-2 py-1 text-[11.5px] font-medium text-white">
                 {t("lightbox.compressed")} · {formatSize(item.compressed_size)} ({t("lightbox.savedPercent", { percent: savedPct, saved: formatSize(savedBytes) })})
               </div>
               <input
@@ -370,11 +446,26 @@ export function Lightbox({ items, persons, onToggleFavorite, onRefresh }: Lightb
               cursor: zoom > 1 ? "grab" : "default",
             }}
           >
+            {/* The thumbnail stands in, at the final size, until the original has arrived. */}
             <img
+              key={item.id}
               src={mediaUrl(item.id)}
+              crossOrigin="anonymous"
               alt={item.file_name}
               draggable={false}
-              className="block max-h-[76vh] max-w-[86vw] rounded-sm object-contain shadow-2xl"
+              className="block rounded-sm object-contain"
+              style={{
+                maxHeight: "76vh",
+                maxWidth: stageWidth,
+                // Known size: take up the final space before the first byte has arrived.
+                ...(item.width > 0 && item.height > 0
+                  ? {
+                      width: `min(${stageWidth}, ${(76 * item.width) / item.height}vh, ${item.width}px)`,
+                      aspectRatio: `auto ${item.width} / ${item.height}`,
+                    }
+                  : {}),
+                background: `url("${thumbUrl(item.id)}") center / 100% 100% no-repeat`,
+              }}
             />
             {showFaces &&
               faces.map((f) => (
@@ -406,7 +497,7 @@ export function Lightbox({ items, persons, onToggleFavorite, onRefresh }: Lightb
 
       {/* Bottom Filmstrip */}
       {items.length > 1 && (
-        <div className="no-scrollbar flex h-[68px] shrink-0 items-center justify-center gap-1.5 overflow-x-auto border-t border-white/10 bg-black/45 px-4">
+        <div className="no-scrollbar flex h-[68px] shrink-0 items-center justify-center gap-1.5 overflow-x-auto px-4">
           {items.slice(Math.max(0, index - 14), Math.min(items.length, index + 15)).map((thumb) => {
             const active = thumb.id === item.id;
             return (
@@ -415,10 +506,10 @@ export function Lightbox({ items, persons, onToggleFavorite, onRefresh }: Lightb
                 type="button"
                 onClick={() => openLightbox(thumb.id)}
                 className={cx(
-                  "h-11 w-14 shrink-0 overflow-hidden rounded border transition-all",
+                  "h-11 w-14 shrink-0 overflow-hidden rounded transition",
                   active
-                    ? "scale-105 border-accent ring-1 ring-accent"
-                    : "border-transparent opacity-55 hover:opacity-100",
+                    ? "ring-2 ring-accent"
+                    : "opacity-45 hover:opacity-100",
                 )}
               >
                 <img
@@ -431,6 +522,10 @@ export function Lightbox({ items, persons, onToggleFavorite, onRefresh }: Lightb
           })}
         </div>
       )}
+
+      </div>
+      {infoOpen && <PhotoInfoPanel item={item} />}
+      </div>
 
       {/* Assign / Rename Face Modal */}
       <Modal

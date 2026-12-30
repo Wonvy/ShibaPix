@@ -1,11 +1,58 @@
 use std::collections::{HashMap, HashSet};
+use std::io::Read;
+use std::path::Path;
 
+use rayon::prelude::*;
+use sha2::{Digest, Sha256};
 use shibapix_store::{DuplicateGroup, MediaItem};
 
 pub fn hamming_hex64(a: &str, b: &str) -> Option<u32> {
     let va = u64::from_str_radix(a, 16).ok()?;
     let vb = u64::from_str_radix(b, 16).ok()?;
     Some((va ^ vb).count_ones())
+}
+
+/// Hash only files that can possibly be exact duplicates: same size, then same first 64 KB. The rest of
+/// a large library is never read. Returns the new (id, sha256) pairs, also filled in on `items`.
+pub fn hash_duplicate_candidates(items: &mut [MediaItem]) -> Vec<(String, String)> {
+    let mut by_size: HashMap<i64, Vec<usize>> = HashMap::new();
+    for (i, m) in items.iter().enumerate() {
+        if m.size_bytes > 0 && !m.abs_path.starts_with("r2://") {
+            by_size.entry(m.size_bytes).or_default().push(i);
+        }
+    }
+    let same_size: Vec<usize> = by_size
+        .into_values()
+        .filter(|g| g.len() > 1 && g.iter().any(|&i| items[i].sha256.is_none()))
+        .flatten()
+        .collect();
+    let path = |i: usize| Path::new(&items[i].abs_path);
+    let mut by_head: HashMap<(i64, Vec<u8>), Vec<usize>> = HashMap::new();
+    let heads: Vec<_> = same_size.par_iter().filter_map(|&i| Some((i, head_digest(path(i))?))).collect();
+    for (i, head) in heads {
+        by_head.entry((items[i].size_bytes, head)).or_default().push(i);
+    }
+    let todo: Vec<usize> = by_head
+        .into_values()
+        .filter(|g| g.len() > 1)
+        .flatten()
+        .filter(|&i| items[i].sha256.is_none())
+        .collect();
+    let hashes: Vec<(usize, String)> =
+        todo.par_iter().filter_map(|&i| Some((i, crate::scanner::compute_sha256(path(i))?))).collect();
+    hashes
+        .into_iter()
+        .map(|(i, sha)| {
+            items[i].sha256 = Some(sha.clone());
+            (items[i].id.clone(), sha)
+        })
+        .collect()
+}
+
+fn head_digest(path: &Path) -> Option<Vec<u8>> {
+    let mut head = Vec::new();
+    std::fs::File::open(path).ok()?.take(64 * 1024).read_to_end(&mut head).ok()?;
+    Some(Sha256::digest(&head).to_vec())
 }
 
 /// Detect exact (SHA-256) and perceptually similar (dHash) duplicate groups.
@@ -78,19 +125,37 @@ pub fn find_duplicates(items: &[MediaItem], max_hamming: u32) -> Vec<DuplicateGr
             }
         }
 
-        // Cap pairwise work if library is huge by only comparing nearby aspect ratios
-        let limit = n.min(8000);
-        for i in 0..limit {
-            let hi = hashes[i];
-            for j in (i + 1)..limit {
-                if (hi ^ hashes[j]).count_ones() <= max_hamming {
-                    union(&mut parent, i, j);
+        // Identical hashes need no comparison; only distinct ones are compared pairwise.
+        let mut first_with: HashMap<u64, usize> = HashMap::new();
+        let mut distinct: Vec<usize> = Vec::new();
+        for (i, h) in hashes.iter().enumerate() {
+            match first_with.get(h) {
+                Some(&f) => union(&mut parent, f, i),
+                None => {
+                    first_with.insert(*h, i);
+                    distinct.push(i);
                 }
+            }
+        }
+        for chunk in (0..distinct.len()).collect::<Vec<_>>().chunks(2_000) {
+            let pairs: Vec<(usize, usize)> = chunk
+                .par_iter()
+                .flat_map_iter(|&a| {
+                    let (distinct, hashes) = (&distinct, &hashes);
+                    let ha = hashes[distinct[a]];
+                    distinct[a + 1..]
+                        .iter()
+                        .filter(move |&&j| (ha ^ hashes[j]).count_ones() <= max_hamming)
+                        .map(move |&j| (distinct[a], j))
+                })
+                .collect();
+            for (a, b) in pairs {
+                union(&mut parent, a, b);
             }
         }
 
         let mut clusters: HashMap<usize, Vec<usize>> = HashMap::new();
-        for i in 0..limit {
+        for i in 0..n {
             let r = find(&mut parent, i);
             clusters.entry(r).or_default().push(i);
         }
@@ -186,5 +251,17 @@ mod tests {
         assert_eq!(groups.len(), 2);
         assert!(groups.iter().any(|g| g.match_type == "exact" && g.items.len() == 2));
         assert!(groups.iter().any(|g| g.match_type == "similar" && g.items.len() == 2));
+    }
+
+    #[test]
+    fn compares_libraries_beyond_a_few_thousand_photos() {
+        // Spread hashes far apart, then put a near-duplicate pair at the very end.
+        let mut items: Vec<MediaItem> = (0..12_000u64)
+            .map(|i| stub(&i.to_string(), None, Some(&format!("{:016x}", (i + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15))), 1))
+            .collect();
+        items.push(stub("x", None, Some("00000000ffffffff"), 9));
+        items.push(stub("y", None, Some("00000000fffffffe"), 5));
+        let groups = find_duplicates(&items, 2);
+        assert!(groups.iter().any(|g| g.items.iter().any(|m| m.id == "x") && g.items.iter().any(|m| m.id == "y")));
     }
 }

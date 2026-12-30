@@ -1,5 +1,5 @@
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -51,6 +51,11 @@ impl LruInner {
         entry.stamp = self.seq;
         let bytes = Arc::clone(&entry.bytes);
         self.order.push_back((key.to_string(), self.seq));
+        if self.order.len() > 4 * self.map.len() + 1024 {
+            // Every hit appends a stamp; drop the outdated ones.
+            let map = &self.map;
+            self.order.retain(|(k, stamp)| map.get(k).is_some_and(|e| e.stamp == *stamp));
+        }
         Some(bytes)
     }
 
@@ -93,28 +98,42 @@ impl LruInner {
     }
 }
 
-/// Simple blocking concurrency limiter (keeps HDD/NAS random reads bounded).
+/// Blocking concurrency limiter that serves the newest request first: after a fast scroll, what is on
+/// screen now comes before everything that was scrolled past.
 pub struct DecodeGate {
-    state: Mutex<usize>,
+    state: Mutex<GateState>,
     cv: Condvar,
     limit: usize,
+}
+
+#[derive(Default)]
+struct GateState {
+    active: usize,
+    next_ticket: u64,
+    waiting: Vec<u64>,
 }
 
 impl DecodeGate {
     pub fn new(limit: usize) -> Self {
         Self {
-            state: Mutex::new(0),
+            state: Mutex::new(GateState::default()),
             cv: Condvar::new(),
             limit: limit.max(1),
         }
     }
 
     pub fn acquire(&self) -> DecodePermit<'_> {
-        let mut active = self.state.lock().unwrap();
-        while *active >= self.limit {
-            active = self.cv.wait(active).unwrap();
+        let mut state = self.state.lock().unwrap();
+        let ticket = state.next_ticket;
+        state.next_ticket += 1;
+        state.waiting.push(ticket);
+        while state.active >= self.limit || state.waiting.last() != Some(&ticket) {
+            state = self.cv.wait(state).unwrap();
         }
-        *active += 1;
+        state.waiting.pop();
+        state.active += 1;
+        // There may be another free slot for the next in line.
+        self.cv.notify_all();
         DecodePermit { gate: self }
     }
 }
@@ -125,9 +144,8 @@ pub struct DecodePermit<'a> {
 
 impl Drop for DecodePermit<'_> {
     fn drop(&mut self) {
-        let mut active = self.gate.state.lock().unwrap();
-        *active = active.saturating_sub(1);
-        self.gate.cv.notify_one();
+        self.gate.state.lock().unwrap().active -= 1;
+        self.gate.cv.notify_all();
     }
 }
 
@@ -139,6 +157,7 @@ pub struct ThumbCache {
     lru: Mutex<LruInner>,
     inflight: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     gate: DecodeGate,
+    viewers: AtomicUsize,
     pub ram_hits: AtomicU64,
     pub disk_hits: AtomicU64,
     pub misses: AtomicU64,
@@ -150,6 +169,7 @@ impl ThumbCache {
             lru: Mutex::new(LruInner::new(max_bytes)),
             inflight: Mutex::new(HashMap::new()),
             gate: DecodeGate::new(MAX_CONCURRENT_DECODES),
+            viewers: AtomicUsize::new(0),
             ram_hits: AtomicU64::new(0),
             disk_hits: AtomicU64::new(0),
             misses: AtomicU64::new(0),
@@ -166,6 +186,33 @@ impl ThumbCache {
 
     pub fn put_ram(&self, key: String, bytes: Arc<Vec<u8>>) {
         self.lru.lock().unwrap().put(key, bytes);
+    }
+
+    /// Drop a file whose content changed.
+    pub fn forget(&self, media_id: &str) {
+        let mut lru = self.lru.lock().unwrap();
+        for size in ["sm", "md", "lg"] {
+            if let Some(old) = lru.map.remove(&format!("{size}:{media_id}")) {
+                lru.used_bytes = lru.used_bytes.saturating_sub(old.bytes.len());
+            }
+        }
+    }
+
+    /// Held while something on screen waits for its thumbnail.
+    pub fn viewer_waiting(&self) -> ViewerGuard<'_> {
+        self.viewers.fetch_add(1, Ordering::SeqCst);
+        ViewerGuard(&self.viewers)
+    }
+
+    /// Called by background work before each file: let on-screen requests go first.
+    pub fn yield_to_viewer(&self) {
+        // Bounded, so constant scrolling cannot starve the background work completely.
+        for _ in 0..40 {
+            if self.viewers.load(Ordering::SeqCst) == 0 {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
     }
 
     pub fn clear_ram(&self) {
@@ -205,9 +252,38 @@ impl ThumbCache {
     }
 }
 
+pub struct ViewerGuard<'a>(&'a AtomicUsize);
+
+impl Drop for ViewerGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn newest_waiting_request_goes_first() {
+        let gate = DecodeGate::new(1);
+        let order = Mutex::new(Vec::new());
+        std::thread::scope(|s| {
+            let busy = gate.acquire();
+            for i in 0..3 {
+                let (gate, order) = (&gate, &order);
+                s.spawn(move || {
+                    let _permit = gate.acquire();
+                    order.lock().unwrap().push(i);
+                });
+                while gate.state.lock().unwrap().waiting.len() <= i {
+                    std::thread::yield_now();
+                }
+            }
+            drop(busy);
+        });
+        assert_eq!(*order.lock().unwrap(), [2, 1, 0]);
+    }
 
     #[test]
     fn ram_lru_evicts_oldest_under_budget() {

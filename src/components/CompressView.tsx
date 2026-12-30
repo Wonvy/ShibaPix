@@ -1,13 +1,9 @@
 import {
   CheckCircle2,
   Columns2,
-  Film,
-  Image as ImageIcon,
   Pause,
   Play,
   RotateCcw,
-  ShieldCheck,
-  Sparkles,
   Trash2,
   TriangleAlert,
 } from "lucide-react";
@@ -17,16 +13,16 @@ import {
   type AppStatus,
   type ImageCompressOptions,
   type Job,
-  type MediaItem,
+  type GridItem,
   type VideoTranscodeOptions,
 } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { formatSize } from "../lib/platform";
 import { toast } from "./Toast";
-import { Badge, Button, Field, Modal, Select, Slider, Switch } from "./ui";
+import { Badge, Button, Field, Modal, PageHeader, Select, Slider, Switch } from "./ui";
 
 interface CompressViewProps {
-  items: MediaItem[];
+  items: GridItem[];
   jobs: Job[];
   status: AppStatus | null;
   onRefresh: () => void;
@@ -65,7 +61,7 @@ export function CompressView({
 
   const enqueueAll = async (kind: "image" | "video") => {
     const targets = items
-      .filter((m) => m.media_type === kind && !m.compressed_path && !m.original_cleaned)
+      .filter((m) => m.media_type === kind && !m.has_compressed && !m.original_cleaned)
       .map((m) => m.id);
     if (targets.length === 0) {
       toast(t("empty.noMatches"));
@@ -96,40 +92,27 @@ export function CompressView({
   };
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto p-6">
-      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-[18px] font-semibold tracking-tight text-fg">{t("compress.title")}</h2>
-          <p className="mt-0.5 flex items-center gap-1.5 text-[12.5px] text-fg-3">
-            <ShieldCheck size={14} className="text-success" />
-            {t("compress.subtitle")}
-          </p>
-        </div>
-        <div className="flex items-center gap-2 rounded-lg border border-line bg-surface px-3 py-1.5">
-          <Sparkles size={14} className="text-success" />
-          <span className="text-[12px] text-fg-3">{t("compress.savedTotal")}:</span>
-          <span className="tabular text-[13px] font-semibold text-success">{formatSize(totalSaved)}</span>
-        </div>
-      </div>
+    <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-10 pt-2">
+      <PageHeader hint={t("compress.subtitle")}>
+        <span className="text-[12px] text-fg-3">{t("compress.savedTotal")}</span>
+        <span className="tabular text-[13px] font-medium text-fg">{formatSize(totalSaved)}</span>
+      </PageHeader>
 
       {!status?.tools.ffmpeg_path && (
-        <div className="mb-5 flex items-start gap-2.5 rounded-xl border border-warning/35 bg-warning/10 p-3.5 text-[12.5px] text-warning">
+        <div className="mb-6 flex items-start gap-2.5 text-[12.5px] leading-relaxed text-warning">
           <TriangleAlert size={16} className="mt-0.5 shrink-0" />
           <span>{t("compress.ffmpegWarn")}</span>
         </div>
       )}
 
       {/* Preset cards */}
-      <div className="mb-6 grid gap-4 lg:grid-cols-2">
+      <div className="mb-10 grid gap-4 lg:grid-cols-2">
         {/* Image preset */}
-        <div className="flex flex-col justify-between rounded-xl border border-line bg-surface p-4">
+        <div className="flex flex-col justify-between rounded-xl bg-panel p-5">
           <div>
-            <div className="mb-3 flex items-center justify-between">
-              <div className="flex items-center gap-2 text-[14px] font-semibold text-fg">
-                <ImageIcon size={16} className="text-accent" />
-                {t("compress.imagePreset")}
-              </div>
-              <Badge tone="accent">MozJPEG · oxipng</Badge>
+            <div className="mb-5 flex items-center justify-between">
+              <div className="text-[14px] font-medium text-fg">{t("compress.imagePreset")}</div>
+              <span className="text-[11.5px] text-fg-3">MozJPEG · oxipng</span>
             </div>
             <div className="space-y-3.5">
               <div>
@@ -173,7 +156,7 @@ export function CompressView({
               </Field>
             </div>
           </div>
-          <div className="mt-4 border-t border-line pt-3">
+          <div className="mt-6">
             <Button variant="primary" busy={busy} onClick={() => void enqueueAll("image")}>
               {t("compress.enqueueAllImages")}
             </Button>
@@ -181,14 +164,11 @@ export function CompressView({
         </div>
 
         {/* Video preset */}
-        <div className="flex flex-col justify-between rounded-xl border border-line bg-surface p-4">
+        <div className="flex flex-col justify-between rounded-xl bg-panel p-5">
           <div>
-            <div className="mb-3 flex items-center justify-between">
-              <div className="flex items-center gap-2 text-[14px] font-semibold text-fg">
-                <Film size={16} className="text-accent" />
-                {t("compress.videoPreset")}
-              </div>
-              <Badge tone="accent">H.265 / HEVC · AAC 192k</Badge>
+            <div className="mb-5 flex items-center justify-between">
+              <div className="text-[14px] font-medium text-fg">{t("compress.videoPreset")}</div>
+              <span className="text-[11.5px] text-fg-3">H.265 / HEVC · AAC 192k</span>
             </div>
             <div className="space-y-3">
               <div className="grid grid-cols-2 gap-3">
@@ -236,7 +216,7 @@ export function CompressView({
               </Field>
             </div>
           </div>
-          <div className="mt-4 border-t border-line pt-3">
+          <div className="mt-6">
             <Button variant="primary" busy={busy} onClick={() => void enqueueAll("video")}>
               {t("compress.enqueueAllVideos")}
             </Button>
@@ -245,10 +225,10 @@ export function CompressView({
       </div>
 
       {/* Queue section */}
-      <div className="rounded-xl border border-line bg-surface">
-        <div className="flex items-center justify-between border-b border-line px-4 py-3">
-          <div className="text-[13.5px] font-semibold text-fg">
-            {t("compress.queue")} ({compressJobs.length})
+      <div>
+        <div className="mb-1 flex items-center justify-between">
+          <div className="text-[14px] font-medium text-fg">
+            {t("compress.queue")} <span className="tabular text-[12px] font-normal text-fg-3">{compressJobs.length}</span>
           </div>
           <div className="flex items-center gap-2">
             <Button
@@ -288,7 +268,7 @@ export function CompressView({
               const pct =
                 job.input_bytes > 0 ? Math.round((saved / job.input_bytes) * 100) : 0;
               return (
-                <div key={job.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                <div key={job.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
                       <span className="truncate text-[13px] font-medium text-fg">

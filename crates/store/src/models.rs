@@ -102,6 +102,11 @@ pub struct MediaFilter {
     pub media_type: Option<String>,
     pub format: Option<String>,
     pub favorites_only: Option<bool>,
+    /// 1-5: only items with at least this many stars.
+    pub min_rating: Option<i64>,
+    /// "screenshot" (includes chat screenshots) | "chat_screenshot" | "chat_media"
+    pub category: Option<String>,
+    pub min_size: Option<i64>,
     pub query: Option<String>,
     pub year: Option<i32>,
     pub month: Option<i32>,

@@ -1,3 +1,5 @@
+import { useUi } from "./store";
+
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 export const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.userAgent);
@@ -63,6 +65,51 @@ export async function saveTextFile(
   a.click();
   URL.revokeObjectURL(href);
   return true;
+}
+
+/** Write a picture to an exact path (desktop app only). */
+export async function writeImage(path: string, blob: Blob): Promise<void> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("save_image_file", new Uint8Array(await blob.arrayBuffer()), {
+    headers: { path: encodeURIComponent(path) },
+  });
+}
+
+/** Ask where to save, then create and write the picture. Resolves to false if cancelled. */
+export async function saveImage(filename: string, create: () => Promise<Blob>): Promise<boolean> {
+  if (isTauri) {
+    const { save } = await import("@tauri-apps/plugin-dialog");
+    const path = await save({ defaultPath: filename, filters: [{ name: "JPEG", extensions: ["jpg"] }] });
+    if (!path) return false;
+    await writeImage(/\.jpe?g$/i.test(path) ? path : `${path}.jpg`, await create());
+    return true;
+  }
+  const href = URL.createObjectURL(await create());
+  const a = document.createElement("a");
+  a.href = href;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(href);
+  return true;
+}
+
+/** `create` must produce a PNG; it runs inside the clipboard call to stay within the user's click. */
+export async function copyImage(create: () => Promise<Blob>): Promise<void> {
+  await navigator.clipboard.write([new ClipboardItem({ "image/png": create() })]);
+}
+
+export async function setFullscreen(on: boolean): Promise<void> {
+  useUi.setState({ fullscreen: on });
+  try {
+    if (isTauri) {
+      const { getCurrentWindow } = await import("@tauri-apps/api/window");
+      await getCurrentWindow().setFullscreen(on);
+    } else if (on) await document.documentElement.requestFullscreen();
+    else if (document.fullscreenElement) await document.exitFullscreen();
+  } catch (err) {
+    console.warn(err);
+    useUi.setState({ fullscreen: false });
+  }
 }
 
 export function formatSize(bytes: number | null | undefined): string {

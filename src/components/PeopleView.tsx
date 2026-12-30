@@ -6,7 +6,6 @@ import {
   Pencil,
   RefreshCw,
   ScanFace,
-  ShieldCheck,
   Upload,
   Users,
 } from "lucide-react";
@@ -15,7 +14,7 @@ import { api, type FaceModelStatus, faceUrl, type Person } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { formatSize, pickFile } from "../lib/platform";
 import { toast } from "./Toast";
-import { Badge, Button, cx, IconButton, Modal, Select, TextInput } from "./ui";
+import { Badge, Button, cx, EmptyState, IconButton, Modal, PageHeader, Select, TextInput } from "./ui";
 
 interface PeopleViewProps {
   persons: Person[];
@@ -51,7 +50,7 @@ export function PeopleView({
   if (activePerson) {
     return (
       <div className="flex min-h-0 flex-1 flex-col">
-        <div className="flex items-center justify-between border-b border-line bg-bg px-4 py-2.5">
+        <div className="flex items-center justify-between px-6 pb-2">
           <div className="flex items-center gap-3">
             <Button variant="ghost" size="sm" onClick={() => onSelectPerson(null)}>
               <ArrowLeft size={14} /> {t("people.back")}
@@ -61,7 +60,7 @@ export function PeopleView({
               <img
                 src={faceUrl(activePerson.cover_face_id)}
                 alt={activePerson.name}
-                className="size-7 rounded-full object-cover ring-1 ring-line-strong"
+                className="size-7 rounded-full object-cover"
               />
             )}
             <span className="text-[13.5px] font-semibold text-fg">{activePerson.name}</span>
@@ -188,49 +187,39 @@ export function PeopleView({
   };
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto p-6">
+    <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-10 pt-2">
       {/* Header */}
-      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-[18px] font-semibold tracking-tight text-fg">{t("people.title")}</h2>
-          <p className="mt-0.5 flex items-center gap-1.5 text-[12.5px] text-fg-3">
-            <ShieldCheck size={14} className="text-accent" />
-            {t("people.subtitle")}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {selectedPersonIds.length >= 2 && (
-            <Button
-              variant="secondary"
-              onClick={() => {
-                setMergeTargetId(selectedPersonIds[0] ?? "");
-                setMergeOpen(true);
-              }}
-            >
-              <GitMerge size={14} /> {t("people.merge")} ({selectedPersonIds.length})
-            </Button>
-          )}
-          <Button variant="secondary" onClick={() => void handleRecluster()} disabled={persons.length === 0}>
-            <RefreshCw size={14} /> {t("people.recluster")}
-          </Button>
+      <PageHeader hint={t("people.subtitle")}>
+        {selectedPersonIds.length >= 2 && (
           <Button
-            variant="primary"
-            disabled={!modelStatus?.ready || faceScan.active}
-            busy={faceScan.active}
-            onClick={() => void handleScan(false)}
+            variant="secondary"
+            onClick={() => {
+              setMergeTargetId(selectedPersonIds[0] ?? "");
+              setMergeOpen(true);
+            }}
           >
-            <ScanFace size={14} /> {t("people.scanNow")}
+            <GitMerge size={14} /> {t("people.merge")} ({selectedPersonIds.length})
           </Button>
-        </div>
-      </div>
+        )}
+        <Button variant="secondary" onClick={() => void handleRecluster()} disabled={persons.length === 0}>
+          <RefreshCw size={14} /> {t("people.recluster")}
+        </Button>
+        <Button
+          variant="primary"
+          disabled={!modelStatus?.ready || faceScan.active}
+          busy={faceScan.active}
+          onClick={() => void handleScan(false)}
+        >
+          <ScanFace size={14} /> {t("people.scanNow")}
+        </Button>
+      </PageHeader>
 
       {/* Offline ONNX Model Banner */}
-      <div className="mb-6 rounded-xl border border-line bg-surface p-4">
+      <div className="mb-8 rounded-xl bg-panel p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-1">
             <div className="flex items-center gap-2">
-              <span className="text-[13.5px] font-semibold text-fg">
+              <span className="text-[13px] font-medium text-fg">
                 {modelStatus?.ready ? t("people.modelsReady") : t("people.modelsMissing")}
               </span>
               <Badge tone={modelStatus?.detector_ready ? "success" : "warning"}>
@@ -245,7 +234,7 @@ export function PeopleView({
           <div className="flex flex-wrap items-center gap-2">
             {(!modelStatus?.detector_ready || !modelStatus?.embedder_ready) && (
               <Button
-                variant="primary"
+                variant={modelStatus?.ready ? "secondary" : "primary"}
                 busy={downloading || modelDownload.active}
                 onClick={() => void handleDownloadModels()}
               >
@@ -265,7 +254,7 @@ export function PeopleView({
         </div>
 
         {faceScan.active && (
-          <div className="mt-3 space-y-1.5 border-t border-line pt-3">
+          <div className="mt-4 space-y-1.5">
             <div className="flex justify-between text-[12px] text-fg-2">
               <span>
                 {t("people.scanning", {
@@ -278,7 +267,7 @@ export function PeopleView({
                 {faceScan.total > 0 ? Math.round((faceScan.processed / faceScan.total) * 100) : 0}%
               </span>
             </div>
-            <div className="h-1.5 overflow-hidden rounded-full bg-active">
+            <div className="h-1 overflow-hidden rounded-full bg-active">
               <div
                 className="h-full bg-accent transition-all"
                 style={{
@@ -292,10 +281,7 @@ export function PeopleView({
 
       {/* People Avatar Grid */}
       {persons.length === 0 ? (
-        <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-line-strong py-20 text-center">
-          <Users size={34} strokeWidth={1.5} className="mb-3 text-fg-3" />
-          <p className="max-w-md text-[13px] text-fg-2">{t("people.empty")}</p>
-        </div>
+        <EmptyState icon={<Users size={36} strokeWidth={1.25} />} hint={t("people.empty")} />
       ) : (
         <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
           {persons.map((person) => {
@@ -305,8 +291,8 @@ export function PeopleView({
                 key={person.id}
                 onClick={() => onSelectPerson(person.id)}
                 className={cx(
-                  "group relative flex cursor-pointer flex-col items-center rounded-xl border bg-surface p-4 text-center transition-all hover:shadow-pop",
-                  selected ? "border-accent ring-1 ring-accent" : "border-line hover:border-line-strong",
+                  "group relative flex cursor-pointer flex-col items-center rounded-xl p-4 text-center transition-colors",
+                  selected ? "bg-accent-soft" : "hover:bg-hover",
                 )}
               >
                 <button
@@ -337,7 +323,7 @@ export function PeopleView({
                   <Pencil size={13} />
                 </button>
 
-                <div className="size-24 overflow-hidden rounded-full bg-hover ring-2 ring-line transition-transform group-hover:scale-105">
+                <div className="size-24 overflow-hidden rounded-full bg-hover">
                   {person.cover_face_id ? (
                     <img
                       src={faceUrl(person.cover_face_id)}
@@ -350,7 +336,7 @@ export function PeopleView({
                     </div>
                   )}
                 </div>
-                <div className="mt-3 w-full truncate text-[13.5px] font-semibold text-fg">
+                <div className="mt-3 w-full truncate text-[13px] font-medium text-fg">
                   {person.name}
                 </div>
                 <div className="tabular mt-0.5 text-[12px] text-fg-3">

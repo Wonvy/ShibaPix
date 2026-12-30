@@ -242,7 +242,7 @@ export function MapView({
       />
 
       {/* Top-Left Floating Footprint Stats Pill */}
-      <div className="glass-bar absolute left-4 top-4 z-[400] flex items-center gap-2.5 rounded-xl border border-line-strong px-3.5 py-2 shadow-pop">
+      <div className="glass-bar absolute left-4 top-4 z-[400] flex items-center gap-2.5 min-h-9 rounded-xl px-3.5 py-1 shadow-pop">
         <MapPin size={15} className="text-accent" />
         <span className="tabular text-[12.5px] font-medium text-fg">
           {t("map.stats", { photos: points.length, spots: clusters.length })}
@@ -258,7 +258,7 @@ export function MapView({
       </div>
 
       {/* Top-Right Floating Map Layer & Zoom Controls */}
-      <div className="glass-bar absolute right-4 top-4 z-[400] flex items-center gap-1 rounded-xl border border-line-strong p-1 shadow-pop">
+      <div className="glass-bar absolute right-4 top-4 z-[400] flex items-center gap-1 rounded-xl p-1 shadow-pop">
         <Menu
           align="end"
           trigger={
@@ -300,11 +300,11 @@ export function MapView({
       {/* Empty state overlay when no photos have GPS EXIF */}
       {points.length === 0 && (
         <div className="pointer-events-none absolute inset-0 z-[400] flex items-center justify-center p-6">
-          <div className="glass-bar pointer-events-auto max-w-md rounded-2xl border border-line-strong p-6 text-center shadow-pop">
-            <div className="mx-auto mb-3 flex size-12 items-center justify-center rounded-xl bg-accent-soft text-accent">
-              <Compass size={24} />
+          <div className="glass-bar pointer-events-auto max-w-md rounded-2xl p-8 text-center shadow-pop">
+            <div className="mb-3 flex justify-center text-fg-3">
+              <Compass size={32} strokeWidth={1.25} />
             </div>
-            <h3 className="text-[15px] font-semibold text-fg">{t("map.emptyTitle")}</h3>
+            <h3 className="text-[15px] font-medium text-fg">{t("map.emptyTitle")}</h3>
             <p className="mt-1.5 text-[12.5px] leading-relaxed text-fg-2">
               {t("map.emptyHint")}
             </p>
@@ -314,10 +314,10 @@ export function MapView({
 
       {/* Bottom Floating Cluster / Viewport Photo Strip */}
       {stripItems.length > 0 && (
-        <div className="glass-bar anim-pop absolute bottom-4 left-4 right-4 z-[400] rounded-xl border border-line-strong p-3 shadow-pop">
+        <div className="glass-bar anim-pop absolute bottom-4 left-4 right-4 z-[400] rounded-xl p-3 shadow-pop">
           <div className="mb-2 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <Badge tone="accent">
+              <Badge>
                 {selectedCluster
                   ? t("map.clusterCount", { n: selectedCluster.items.length })
                   : t("map.inViewCount", { n: visiblePoints.length })}
@@ -344,14 +344,14 @@ export function MapView({
                   setInspectorOpen(useUi.getState().inspectorOpen, pt.id);
                   onOpenLightbox(pt.id);
                 }}
-                className="group relative h-[74px] w-[96px] shrink-0 overflow-hidden rounded-lg border border-line bg-surface transition hover:border-accent"
+                className="group relative h-[74px] w-[96px] shrink-0 overflow-hidden rounded-lg bg-surface"
               >
                 <img
                   src={thumbUrl(pt.id, "sm")}
                   alt={pt.file_name}
                   loading="lazy"
                   decoding="async"
-                  className="size-full object-cover transition-transform duration-200 group-hover:scale-105"
+                  className="size-full object-cover transition-opacity group-hover:opacity-90"
                 />
                 {pt.media_type === "video" && (
                   <span className="absolute right-1 top-1 flex size-4 items-center justify-center rounded-full bg-black/65 text-white">

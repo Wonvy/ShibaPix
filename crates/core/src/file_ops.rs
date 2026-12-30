@@ -145,46 +145,68 @@ pub fn batch_rename(store: &Store, items: &[MediaItem], pattern: &str) -> Result
     Ok(FileOpResult { succeeded, failed })
 }
 
-/// Delete media files safely: default moves files to OS Trash / Recycle Bin.
-/// `mode`: "trash" (default) | "index_only" | "permanent"
-pub fn batch_delete(store: &Store, items: &[MediaItem], mode: &str) -> Result<FileOpResult> {
-    let mut succeeded = 0usize;
-    let mut failed = Vec::new();
-    let mut removed_ids = Vec::new();
+/// Folder inside a storage that takes deleted files where no system recycle bin exists (NAS shares).
+/// It starts with a dot, so scans skip it.
+pub const NAS_TRASH_DIR: &str = ".shibapix_trash";
 
+/// Move a file to the recycle bin or, on drives without one, to [`NAS_TRASH_DIR`] in its storage.
+/// Returns whether the latter was used.
+pub fn move_to_trash(path: &Path, storage_root: Option<&Path>) -> std::result::Result<bool, String> {
+    let bin_error = match trash::delete(path) {
+        Ok(()) => return Ok(false),
+        Err(e) => e.to_string(),
+    };
+    let Some((root, rel)) = storage_root.and_then(|r| Some((r, path.strip_prefix(r).ok()?))) else {
+        return Err(bin_error);
+    };
+    let day = Local::now().format("%Y-%m-%d").to_string();
+    let target = root.join(NAS_TRASH_DIR).join(day).join(rel);
+    let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else {
+        return Err(bin_error);
+    };
+    std::fs::create_dir_all(dir)
+        .and_then(|()| std::fs::rename(path, unique_dest_path(dir, &name.to_string_lossy())))
+        .map(|()| true)
+        .map_err(|e| format!("{bin_error}; {e}"))
+}
+
+/// Outcome of deleting files; the caller removes `removed_ids` from the index.
+#[derive(Debug, Default)]
+pub struct DeleteOutcome {
+    pub removed_ids: Vec<String>,
+    pub failed: Vec<String>,
+    /// How many went to [`NAS_TRASH_DIR`] instead of the system recycle bin.
+    pub nas_trashed: usize,
+}
+
+/// Delete media files. `mode`: "trash" (default) | "index_only" | "permanent".
+/// `root_of` gives the storage folder of an item. Slow on a NAS, so it must not hold the store lock.
+pub fn delete_files(items: &[MediaItem], mode: &str, root_of: impl Fn(&str) -> Option<PathBuf>) -> DeleteOutcome {
+    let mut out = DeleteOutcome::default();
     for item in items {
         let src = Path::new(&item.abs_path);
-        let op = match mode {
-            "index_only" => Ok(()),
-            "permanent" => {
-                if src.exists() {
-                    std::fs::remove_file(src).map_err(|e| e.to_string())
-                } else {
-                    Ok(())
-                }
-            }
-            _ => {
-                if src.exists() {
-                    trash::delete(src).map_err(|e| e.to_string())
-                } else {
-                    Ok(())
-                }
+        let root = root_of(&item.storage_id);
+        let op = if mode == "index_only" {
+            Ok(false)
+        } else {
+            match src.try_exists() {
+                // Missing because the whole drive is offline is not the same as deleted.
+                Ok(false) if root.as_deref().is_some_and(|r| !r.is_dir()) => Err("storage is offline".to_string()),
+                Ok(false) => Ok(false),
+                Ok(true) if mode == "permanent" => std::fs::remove_file(src).map(|()| false).map_err(|e| e.to_string()),
+                Ok(true) => move_to_trash(src, root.as_deref()),
+                Err(e) => Err(e.to_string()),
             }
         };
         match op {
-            Ok(()) => {
-                removed_ids.push(item.id.clone());
-                succeeded += 1;
+            Ok(nas) => {
+                out.nas_trashed += usize::from(nas);
+                out.removed_ids.push(item.id.clone());
             }
-            Err(e) => failed.push(format!("{}: {e}", item.file_name)),
+            Err(e) => out.failed.push(format!("{}: {e}", item.file_name)),
         }
     }
-
-    if !removed_ids.is_empty() {
-        store.mark_media_deleted(&removed_ids)?;
-    }
-
-    Ok(FileOpResult { succeeded, failed })
+    out
 }
 
 /// After user explicitly confirms cleaning the original file for a completed compression job:
@@ -222,7 +244,8 @@ pub fn confirm_clean_original(store: &Store, media_id: &str, job_id: Option<&str
 
     // 2. Move original safely to OS Trash / Recycle Bin
     if orig_path.exists() {
-        if let Err(e) = trash::delete(orig_path) {
+        let root = store.get_storage(&item.storage_id).ok().map(|s| PathBuf::from(s.root_path));
+        if let Err(e) = move_to_trash(orig_path, root.as_deref()) {
             let _ = std::fs::remove_file(&tmp_staging);
             return Err(CoreError::Internal(format!("Failed to move original to trash: {e}")));
         }

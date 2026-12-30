@@ -52,6 +52,39 @@ async fn save_text_file(path: String, contents: String) -> Result<(), String> {
     std::fs::write(&path, contents).map_err(|e| e.to_string())
 }
 
+/// Save an exported picture. The bytes arrive as the raw request body, the target path (chosen in the
+/// save dialog) percent-encoded in the `path` header.
+#[tauri::command]
+async fn save_image_file(request: tauri::ipc::Request<'_>) -> Result<(), String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("expected binary data".into());
+    };
+    let header = request.headers().get("path").and_then(|v| v.to_str().ok()).ok_or("missing path")?;
+    let path = percent_decode(header).ok_or("invalid path")?;
+    let is_image = std::path::Path::new(&path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "jpg" | "jpeg" | "png"));
+    if !is_image {
+        return Err("only .jpg and .png can be saved".into());
+    }
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())
+}
+
+fn percent_decode(s: &str) -> Option<String> {
+    let mut out = Vec::with_capacity(s.len());
+    let mut bytes = s.bytes();
+    while let Some(b) = bytes.next() {
+        if b == b'%' {
+            let hex = [bytes.next()?, bytes.next()?];
+            out.push(u8::from_str_radix(std::str::from_utf8(&hex).ok()?, 16).ok()?);
+        } else {
+            out.push(b);
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 fn linux_package() -> Option<BundleType> {
     if cfg!(target_os = "linux") {
         tauri::utils::platform::bundle_type()
@@ -148,6 +181,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             rpc,
             save_text_file,
+            save_image_file,
             updater_supported,
             update_needs_password
         ])

@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
@@ -190,7 +189,7 @@ pub fn transcode_video(
     let crf_str = opts.crf.clamp(14, 35).to_string();
     let audio_br = format!("{}k", opts.audio_bitrate_kbps.clamp(64, 320));
 
-    let mut cmd = Command::new(&ffmpeg);
+    let mut cmd = crate::tool_command(&ffmpeg);
     cmd.args(["-y", "-i"]).arg(src_path).args(["-vf", &vf]);
 
     if opts.codec.eq_ignore_ascii_case("h264") {

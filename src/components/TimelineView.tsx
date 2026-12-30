@@ -9,29 +9,35 @@ import {
   FolderPlus,
   Heart,
   HardDrive,
+  ImagePlus,
+  Images,
   Minimize2,
   Pencil,
   Play,
   Sparkles,
+  Star,
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { type MediaItem, thumbUrl } from "../lib/api";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { api, type GridItem, thumbUrl } from "../lib/api";
 import { groupMediaByDay } from "../lib/format";
 import { useLang, useT } from "../lib/i18n";
-import { formatDuration, revealInDir } from "../lib/platform";
+import { formatDuration, formatSize, revealInDir } from "../lib/platform";
 import { useUi } from "../lib/store";
-import { Button, ContextItem, ContextMenu, ContextSeparator, cx, IconButton } from "./ui";
+import { Button, ContextItem, ContextMenu, ContextSeparator, cx, EmptyState, IconButton, isPageShortcut, StarRating } from "./ui";
 
 interface TimelineViewProps {
-  items: MediaItem[];
+  items: GridItem[];
   loading: boolean;
   hasStorages: boolean;
   onQuickAddLocal: () => void;
   onOpenAddStorage: () => void;
   onToggleFavorite: (ids: string[], favorite: boolean) => void;
   onBatchAction: (action: "album" | "compress" | "transfer" | "rename" | "move" | "copy" | "delete", ids: string[]) => void;
+  onRate: (ids: string[], rating: number) => void;
+  onOpenStudio: (ids: string[]) => void;
+  onPlay: (ids: string[]) => void;
 }
 
 type VirtualRow =
@@ -40,7 +46,7 @@ type VirtualRow =
       kind: "photos";
       key: string;
       height: number;
-      cells: { item: MediaItem; width: number; height: number }[];
+      cells: { item: GridItem; width: number; height: number }[];
     };
 
 const GAP = 5;
@@ -53,6 +59,9 @@ export function TimelineView({
   onOpenAddStorage,
   onToggleFavorite,
   onBatchAction,
+  onRate,
+  onOpenStudio,
+  onPlay,
 }: TimelineViewProps) {
   const t = useT();
   const lang = useLang();
@@ -64,25 +73,31 @@ export function TimelineView({
   const clearSelection = useUi((s) => s.clearSelection);
   const openLightbox = useUi((s) => s.openLightbox);
   const setInspectorOpen = useUi((s) => s.setInspectorOpen);
-  const setSearchQuery = useUi((s) => s.setSearchQuery);
-  const setMediaTypeFilter = useUi((s) => s.setMediaTypeFilter);
-  const setFormatFilter = useUi((s) => s.setFormatFilter);
+  const clearFilters = useUi((s) => s.clearFilters);
+  const categoryFilter = useUi((s) => s.categoryFilter);
+  const ratingFilter = useUi((s) => s.ratingFilter);
+  const setInfoOpen = useUi((s) => s.setInfoOpen);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const [containerWidth, setContainerWidth] = useState(1000);
   const lastClickedRef = useRef<string | null>(null);
+  const [menuItem, setMenuItem] = useState<GridItem | null>(null);
 
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     const ro = new ResizeObserver((entries) => {
       const w = entries[0]?.contentRect.width ?? 1000;
-      if (w > 120) setContainerWidth(Math.floor(w - 52)); // leave room for padding + scrubber
+      if (w > 120) setContainerWidth(Math.floor(w - 4)); // contentRect already excludes padding
     });
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
 
+  const totalBytes = useMemo(
+    () => (categoryFilter === "all" && !ratingFilter ? 0 : items.reduce((sum, m) => sum + m.size_bytes, 0)),
+    [items, categoryFilter, ratingFilter],
+  );
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
 
   // Compute virtualized justified / square rows grouped by day
@@ -127,7 +142,7 @@ export function TimelineView({
         }
       } else {
         // Justified aspect-ratio layout (Apple Photos / Google Photos style)
-        let current: { item: MediaItem; ar: number }[] = [];
+        let current: { item: GridItem; ar: number }[] = [];
         let arSum = 0;
         const targetH = gridSize;
 
@@ -178,7 +193,69 @@ export function TimelineView({
     overscan: 6,
   });
 
-  const handleTileClick = (e: React.MouseEvent, item: MediaItem) => {
+  // Shortcuts act on the selection, or else on the photo under the pointer.
+  const keyActions = useRef({ onToggleFavorite, onRate, onBatchAction, onOpenStudio, onPlay });
+  keyActions.current = { onToggleFavorite, onRate, onBatchAction, onOpenStudio, onPlay };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const ui = useUi.getState();
+      if (ui.lightboxMediaId || ui.slideshow || ui.studio || !isPageShortcut(e)) return;
+      const act = keyActions.current;
+      const key = e.key.toLowerCase();
+      // Read from the document, so a photo that scrolled away is never the target.
+      const hovered = scrollRef.current?.querySelector<HTMLElement>("[data-media-id]:hover")?.dataset.mediaId;
+      const ids = ui.selectedIds.length > 0 ? ui.selectedIds : hovered ? [hovered] : [];
+
+      if (e.ctrlKey || e.metaKey) {
+        if (e.altKey || e.shiftKey) return;
+        if (key === "a") setSelectedIds(items.map((m) => m.id));
+        else if (key === "f") document.querySelector<HTMLInputElement>("#library-search")?.focus();
+        else return;
+      } else if (e.altKey) {
+        return;
+      } else if (key === " " || key === "enter") {
+        const id = hovered ?? ui.selectedIds[0];
+        if (!id || (e.target as HTMLElement).closest("button, [role=slider]")) return;
+        if (key === " ") setInfoOpen(true);
+        openLightbox(id);
+      } else if (/^[0-5]$/.test(key)) {
+        if (ids.length === 0) return;
+        act.onRate(ids, Number(key));
+      } else if (key === "f") {
+        if (ids.length === 0) return;
+        const wanted = new Set(ids);
+        act.onToggleFavorite(ids, items.some((m) => wanted.has(m.id) && !m.is_favorite));
+      } else if (key === "delete") {
+        if (ids.length === 0) return;
+        act.onBatchAction("delete", ids);
+      } else if (key === "s") {
+        if (ids.length === 0) return;
+        act.onOpenStudio(ids);
+      } else if (key === "p") {
+        if (items.length === 0) return;
+        act.onPlay(ui.selectedIds.length > 1 ? ui.selectedIds : items.map((m) => m.id));
+      } else if (key === "i") {
+        ui.setInspectorOpen(!ui.inspectorOpen);
+      } else if (key === "+" || key === "=" || key === "-") {
+        ui.setGridSize(Math.max(130, Math.min(320, ui.gridSize + (key === "-" ? -20 : 20))));
+      } else if (key === "escape") {
+        if (ui.selectedIds.length === 0) return;
+        clearSelection();
+      } else {
+        return;
+      }
+      e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [items, openLightbox, setInfoOpen, setSelectedIds, clearSelection]);
+
+  // Row heights depend on container width and grid size; drop cached sizes when the layout changes.
+  useEffect(() => {
+    virtualizer.measure();
+  }, [rows, virtualizer]);
+
+  const handleTileClick = (e: React.MouseEvent, item: GridItem) => {
     if (e.shiftKey && lastClickedRef.current) {
       const i1 = items.findIndex((x) => x.id === lastClickedRef.current);
       const i2 = items.findIndex((x) => x.id === item.id);
@@ -200,51 +277,146 @@ export function TimelineView({
     openLightbox(item.id);
   };
 
+  // Stable identity, so tiles only render again when their own data changes.
+  const latest = useRef({ handleTileClick, onToggleFavorite });
+  latest.current = { handleTileClick, onToggleFavorite };
+  const tileActions = useMemo<TileActions>(
+    () => ({
+      click: (e, item) => latest.current.handleTileClick(e, item),
+      open: (id) => openLightbox(id),
+      toggle: (id) => {
+        lastClickedRef.current = id;
+        toggleSelect(id);
+      },
+      favorite: (item) => latest.current.onToggleFavorite([item.id], !item.is_favorite),
+    }),
+    [openLightbox, toggleSelect],
+  );
+
+  // Shown only when the whole selection agrees.
+  const selectedRating = useMemo(() => {
+    let rating = -1;
+    if (selectedSet.size > 0) {
+      for (const m of items) {
+        if (!selectedSet.has(m.id) || m.rating === rating) continue;
+        if (rating >= 0) return 0;
+        rating = m.rating;
+      }
+    }
+    return Math.max(0, rating);
+  }, [items, selectedSet]);
+
+  const targetIds = !menuItem ? [] : selectedSet.has(menuItem.id) ? selectedIds : [menuItem.id];
+  const contextMenu = menuItem && (
+    <>
+      <ContextItem onSelect={() => openLightbox(menuItem.id)}>
+        <Play size={14} /> {t("lightbox.fit")}
+      </ContextItem>
+      <ContextItem onSelect={() => onToggleFavorite(targetIds, !menuItem.is_favorite)}>
+        <Heart size={14} />
+        {menuItem.is_favorite ? t("batch.unfavorite") : t("batch.favorite")}
+      </ContextItem>
+      <ContextItem onSelect={() => onBatchAction("album", targetIds)}>
+        <FolderHeart size={14} /> {t("batch.addToAlbum")}
+      </ContextItem>
+      <ContextItem onSelect={() => onOpenStudio(targetIds)}>
+        <ImagePlus size={14} /> {t("studio.open")}
+      </ContextItem>
+      <ContextSeparator />
+      <ContextItem onSelect={() => onBatchAction("compress", targetIds)}>
+        <Minimize2 size={14} /> {t("batch.compress")}
+      </ContextItem>
+      <ContextItem onSelect={() => onBatchAction("transfer", targetIds)}>
+        <ArrowRightLeft size={14} /> {t("batch.transfer")}
+      </ContextItem>
+      <ContextSeparator />
+      <ContextItem onSelect={() => onBatchAction("rename", targetIds)}>
+        <Pencil size={14} /> {t("batch.rename")}
+      </ContextItem>
+      <ContextItem onSelect={() => onBatchAction("move", targetIds)}>
+        <FolderInput size={14} /> {t("batch.move")}
+      </ContextItem>
+      <ContextItem onSelect={() => onBatchAction("copy", targetIds)}>
+        <Copy size={14} /> {t("batch.copy")}
+      </ContextItem>
+      <ContextItem onSelect={() => void api.getMediaDetail(menuItem.id).then((d) => revealInDir(d.item.abs_path))}>
+        <FolderOpen size={14} /> {t("batch.reveal")}
+      </ContextItem>
+      <ContextSeparator />
+      <ContextItem danger onSelect={() => onBatchAction("delete", targetIds)}>
+        <Trash2 size={14} /> {t("batch.delete")}
+      </ContextItem>
+    </>
+  );
+
   if (!loading && items.length === 0) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
-        <div className="mb-4 flex size-14 items-center justify-center rounded-2xl border border-line-strong bg-surface text-accent shadow-pop">
-          <FolderPlus size={26} strokeWidth={1.6} />
-        </div>
-        <h2 className="text-[16px] font-semibold text-fg">
-          {hasStorages ? t("empty.noMatches") : t("empty.title")}
-        </h2>
-        <p className="mt-1.5 max-w-md text-[13px] leading-relaxed text-fg-2">
-          {hasStorages ? t("app.slogan") : t("empty.subtitle")}
-        </p>
-        <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
-          {hasStorages ? (
-            <Button
-              variant="secondary"
-              onClick={() => {
-                setSearchQuery("");
-                setMediaTypeFilter("all");
-                setFormatFilter("all");
-              }}
-            >
-              {t("empty.clearFilters")}
+      <EmptyState
+        icon={hasStorages ? <Images size={36} strokeWidth={1.25} /> : <FolderPlus size={36} strokeWidth={1.25} />}
+        title={hasStorages ? t("empty.noMatches") : t("empty.title")}
+        hint={hasStorages ? undefined : t("empty.subtitle")}
+      >
+        {hasStorages ? (
+          <Button
+            variant="secondary"
+            onClick={clearFilters}
+          >
+            {t("empty.clearFilters")}
+          </Button>
+        ) : (
+          <>
+            <Button variant="primary" onClick={onQuickAddLocal}>
+              <FolderPlus size={15} />
+              {t("empty.addLocal")}
             </Button>
-          ) : (
-            <>
-              <Button variant="primary" onClick={onQuickAddLocal}>
-                <FolderPlus size={15} />
-                {t("empty.addLocal")}
-              </Button>
-              <Button variant="secondary" onClick={onOpenAddStorage}>
-                <HardDrive size={15} />
-                {t("empty.addStorage")}
-              </Button>
-            </>
-          )}
-        </div>
-      </div>
+            <Button variant="secondary" onClick={onOpenAddStorage}>
+              <HardDrive size={15} />
+              {t("empty.addStorage")}
+            </Button>
+          </>
+        )}
+      </EmptyState>
     );
   }
 
   return (
-    <div className="relative flex min-h-0 flex-1 overflow-hidden">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      {(categoryFilter !== "all" || ratingFilter > 0) && (
+        <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 px-6 pb-2 text-[12.5px]">
+          <span className="font-medium text-fg">
+            {[
+              categoryFilter !== "all" && t(`category.${categoryFilter}`),
+              ratingFilter > 0 && t(ratingFilter === 5 ? "rating.exact" : "rating.atLeast", { n: ratingFilter }),
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          </span>
+          <span className="tabular text-fg-3">
+            {t("category.summary", { n: items.length, size: formatSize(totalBytes) })}
+          </span>
+          <span className="min-w-0 flex-1 basis-60 text-[12px] text-fg-3">{categoryFilter !== "all" && t("category.hint")}</span>
+          <Button size="sm" onClick={() => setSelectedIds(items.map((m) => m.id))}>
+            {t("topbar.selectAll")}
+          </Button>
+          <Button size="sm" variant="ghost" onClick={clearFilters}>
+            <X size={13} /> {t("empty.clearFilters")}
+          </Button>
+        </div>
+      )}
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
       {/* Main virtualized scrolling gallery */}
-      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-4 pb-24 pt-2">
+      <ContextMenu items={contextMenu}>
+      <div
+        ref={scrollRef}
+        className="min-h-0 flex-1 overflow-y-auto px-6 pb-24"
+        onContextMenu={(e) => {
+          // One menu for the whole grid; a menu per photo makes scrolling through thousands heavy.
+          const id = (e.target as HTMLElement).closest<HTMLElement>("[data-media-id]")?.dataset.mediaId;
+          const target = id ? items.find((m) => m.id === id) : undefined;
+          if (target) setMenuItem(target);
+          else e.preventDefault();
+        }}
+      >
         <div style={{ height: virtualizer.getTotalSize(), position: "relative", width: "100%" }}>
           {virtualizer.getVirtualItems().map((vRow) => {
             const row = rows[vRow.index];
@@ -269,27 +441,26 @@ export function TimelineView({
                     type="button"
                     onClick={() => {
                       if (allSelected) {
-                        setSelectedIds(selectedIds.filter((id) => !row.itemIds.includes(id)));
+                        const day = new Set(row.itemIds);
+                        setSelectedIds(selectedIds.filter((id) => !day.has(id)));
                       } else {
                         setSelectedIds([...new Set([...selectedIds, ...row.itemIds])]);
                       }
                     }}
                     className="group flex items-center gap-2 text-left"
                   >
+                    <span className="text-[13px] font-medium text-fg">{row.label}</span>
+                    <span className="tabular text-[11.5px] text-fg-3">{row.itemIds.length}</span>
                     <span
                       className={cx(
-                        "flex size-4 items-center justify-center rounded border transition-colors",
+                        "flex size-4 items-center justify-center rounded-full border transition",
                         allSelected
                           ? "border-accent bg-accent text-white"
-                          : "border-line-strong text-transparent group-hover:border-fg-3",
+                          : "border-fg-3 text-transparent opacity-0 touch:opacity-100 group-hover:opacity-100 group-focus-visible:opacity-100",
                       )}
                     >
-                      <Check size={11} strokeWidth={3} />
+                      <Check size={10} strokeWidth={3} />
                     </span>
-                    <span className="text-[13.5px] font-semibold tracking-tight text-fg">
-                      {row.label}
-                    </span>
-                    <span className="tabular text-[11.5px] text-fg-3">{row.itemIds.length}</span>
                   </button>
                 </div>
               );
@@ -309,154 +480,38 @@ export function TimelineView({
                 }}
                 className="flex items-start"
               >
-                {row.cells.map(({ item, width, height }) => {
-                  const selected = selectedSet.has(item.id);
-                  const targetIds = selected ? selectedIds : [item.id];
-                  return (
-                    <ContextMenu
-                      key={item.id}
-                      items={
-                        <>
-                          <ContextItem onSelect={() => openLightbox(item.id)}>
-                            <Play size={14} /> {t("lightbox.fit")}
-                          </ContextItem>
-                          <ContextItem onSelect={() => onToggleFavorite(targetIds, !item.is_favorite)}>
-                            <Heart size={14} />
-                            {item.is_favorite ? t("batch.unfavorite") : t("batch.favorite")}
-                          </ContextItem>
-                          <ContextItem onSelect={() => onBatchAction("album", targetIds)}>
-                            <FolderHeart size={14} /> {t("batch.addToAlbum")}
-                          </ContextItem>
-                          <ContextSeparator />
-                          <ContextItem onSelect={() => onBatchAction("compress", targetIds)}>
-                            <Minimize2 size={14} /> {t("batch.compress")}
-                          </ContextItem>
-                          <ContextItem onSelect={() => onBatchAction("transfer", targetIds)}>
-                            <ArrowRightLeft size={14} /> {t("batch.transfer")}
-                          </ContextItem>
-                          <ContextSeparator />
-                          <ContextItem onSelect={() => onBatchAction("rename", targetIds)}>
-                            <Pencil size={14} /> {t("batch.rename")}
-                          </ContextItem>
-                          <ContextItem onSelect={() => onBatchAction("move", targetIds)}>
-                            <FolderInput size={14} /> {t("batch.move")}
-                          </ContextItem>
-                          <ContextItem onSelect={() => onBatchAction("copy", targetIds)}>
-                            <Copy size={14} /> {t("batch.copy")}
-                          </ContextItem>
-                          <ContextItem onSelect={() => void revealInDir(item.abs_path)}>
-                            <FolderOpen size={14} /> {t("batch.reveal")}
-                          </ContextItem>
-                          <ContextSeparator />
-                          <ContextItem danger onSelect={() => onBatchAction("delete", targetIds)}>
-                            <Trash2 size={14} /> {t("batch.delete")}
-                          </ContextItem>
-                        </>
-                      }
-                    >
-                      <div
-                        style={{ width, height }}
-                        onClick={(e) => handleTileClick(e, item)}
-                        onDoubleClick={() => openLightbox(item.id)}
-                        className={cx(
-                          "photo-tile group relative shrink-0 overflow-hidden rounded-[6px] bg-surface transition-all duration-150",
-                          selected && "ring-2 ring-accent ring-offset-2 ring-offset-bg",
-                        )}
-                      >
-                        <img
-                          src={thumbUrl(item.id, !virtualizer.isScrolling && gridSize > 250 ? "md" : "sm")}
-                          alt={item.file_name}
-                          width={width}
-                          height={height}
-                          loading="lazy"
-                          decoding="async"
-                          className={cx(
-                            "size-full object-cover transition-transform duration-200",
-                            selected ? "scale-[0.94] rounded-[4px]" : "group-hover:scale-[1.03]",
-                          )}
-                        />
-
-                        {/* Subtle hover scrim */}
-                        <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/45 via-transparent to-black/25 opacity-0 transition-opacity group-hover:opacity-100" />
-
-                        {/* Selection checkbox */}
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            lastClickedRef.current = item.id;
-                            toggleSelect(item.id);
-                          }}
-                          className={cx(
-                            "absolute left-2 top-2 flex size-5 items-center justify-center rounded-full border transition-all",
-                            selected
-                              ? "border-accent bg-accent text-white opacity-100 shadow"
-                              : "border-white/75 bg-black/35 text-transparent opacity-0 hover:bg-black/60 group-hover:opacity-100",
-                          )}
-                        >
-                          <Check size={12} strokeWidth={3} />
-                        </button>
-
-                        {/* Favorite button */}
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onToggleFavorite([item.id], !item.is_favorite);
-                          }}
-                          className={cx(
-                            "absolute right-2 top-2 flex size-6 items-center justify-center rounded-full transition-all",
-                            item.is_favorite
-                              ? "bg-black/40 text-rose-400 opacity-100"
-                              : "bg-black/35 text-white/80 opacity-0 hover:text-white group-hover:opacity-100",
-                          )}
-                        >
-                          <Heart size={13} fill={item.is_favorite ? "currentColor" : "none"} />
-                        </button>
-
-                        {/* Format / Compressed / Video duration pills */}
-                        <div className="pointer-events-none absolute bottom-1.5 left-1.5 right-1.5 flex items-center justify-between gap-1">
-                          <div className="flex items-center gap-1">
-                            {(item.format === "heic" || item.format === "raw") && (
-                              <span className="rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white/95 backdrop-blur-xs">
-                                {item.format}
-                              </span>
-                            )}
-                            {item.compressed_path && (
-                              <span className="flex items-center gap-0.5 rounded bg-emerald-600/85 px-1.5 py-0.5 text-[10px] font-medium text-white">
-                                <Sparkles size={9} />
-                              </span>
-                            )}
-                          </div>
-                          {item.media_type === "video" && (
-                            <span className="tabular flex items-center gap-1 rounded bg-black/65 px-1.5 py-0.5 text-[10.5px] font-medium text-white backdrop-blur-xs">
-                              <Play size={9} fill="currentColor" />
-                              {formatDuration(item.duration_ms) || "VIDEO"}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </ContextMenu>
-                  );
-                })}
+                {row.cells.map(({ item, width, height }) => (
+                  <Tile
+                    key={item.id}
+                    item={item}
+                    width={width}
+                    height={height}
+                    selected={selectedSet.has(item.id)}
+                    sharp={gridSize > 250 && !virtualizer.isScrolling}
+                    actions={tileActions}
+                  />
+                ))}
               </div>
             );
           })}
         </div>
       </div>
+      </ContextMenu>
 
       {/* Right-Edge Interactive Timeline Scrubber */}
       {monthAnchors.length > 1 && (
-        <div className="no-scrollbar flex w-10 shrink-0 flex-col items-center justify-center gap-1 overflow-y-auto border-l border-line/60 bg-bg/60 py-3">
-          {monthAnchors.slice(0, 36).map((a, idx) => {
+        <div className="no-scrollbar flex w-10 shrink-0 flex-col items-center justify-center gap-1 overflow-y-auto py-3">
+          {monthAnchors.map((a, idx) => {
             const showYear = idx === 0 || monthAnchors[idx - 1]?.year !== a.year;
+            // Many years: every year stays reachable, months are thinned out.
+            if (!showYear && idx % Math.ceil(monthAnchors.length / 36) !== 0) return null;
             return (
               <button
                 key={a.label}
                 type="button"
                 title={a.label}
                 onClick={() => virtualizer.scrollToIndex(a.rowIndex, { align: "start" })}
-                className="group flex flex-col items-center rounded px-1 py-0.5 text-[10px] text-fg-3 transition-colors hover:bg-accent-soft hover:text-accent"
+                className="group flex flex-col items-center rounded px-1 py-0.5 text-[10px] text-fg-3 transition-colors hover:text-accent"
               >
                 {showYear ? (
                   <span className="tabular font-semibold text-fg-2 group-hover:text-accent">
@@ -473,16 +528,28 @@ export function TimelineView({
 
       {/* Contextual Floating Selection Action Dock */}
       {selectedIds.length > 0 && (
-        <div className="anim-pop glass-bar fixed bottom-5 left-1/2 z-40 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-line-strong px-3 py-1.5 shadow-pop">
-          <span className="tabular pl-1 pr-1.5 text-[12.5px] font-semibold text-fg">
+        <div className="anim-pop glass-bar fixed bottom-5 left-1/2 z-40 flex -translate-x-1/2 items-center gap-1.5 rounded-full px-3 py-1.5 shadow-pop">
+          <span className="tabular whitespace-nowrap pl-1 pr-1.5 text-[12.5px] font-semibold text-fg">
             {t("topbar.selectedCount", { n: selectedIds.length })}
           </span>
           <div className="h-4 w-px bg-line-strong" />
-          <IconButton label={t("batch.favorite")} onClick={() => onToggleFavorite(selectedIds, true)}>
+          <IconButton label={t("batch.favorite")} shortcut="F" onClick={() => onToggleFavorite(selectedIds, true)}>
             <Heart size={15} />
           </IconButton>
+          <StarRating
+            className="text-fg-2"
+            value={selectedRating}
+            onChange={(n) => onRate(selectedIds, n)}
+            labels={(n) => t("rating.set", { n })}
+          />
           <IconButton label={t("batch.addToAlbum")} onClick={() => onBatchAction("album", selectedIds)}>
             <FolderHeart size={15} />
+          </IconButton>
+          <IconButton label={t("studio.open")} shortcut="S" onClick={() => onOpenStudio(selectedIds)}>
+            <ImagePlus size={15} />
+          </IconButton>
+          <IconButton label={t("slideshow.start")} onClick={() => onPlay(selectedIds)}>
+            <Play size={15} />
           </IconButton>
           <IconButton label={t("batch.compress")} onClick={() => onBatchAction("compress", selectedIds)}>
             <Minimize2 size={15} />
@@ -501,17 +568,135 @@ export function TimelineView({
           </IconButton>
           <div className="h-4 w-px bg-line-strong" />
           <IconButton
-            label={t("batch.delete")}
+            label={t("batch.delete")} shortcut="Delete"
             onClick={() => onBatchAction("delete", selectedIds)}
             className="text-danger hover:bg-danger/15 hover:text-danger"
           >
             <Trash2 size={15} />
           </IconButton>
-          <IconButton label={t("topbar.clearSelection")} onClick={clearSelection}>
+          <IconButton label={t("topbar.clearSelection")} shortcut="Esc" onClick={clearSelection}>
             <X size={15} />
           </IconButton>
         </div>
       )}
+      </div>
     </div>
+  );
+}
+
+interface TileActions {
+  click: (e: React.MouseEvent, item: GridItem) => void;
+  open: (id: string) => void;
+  toggle: (id: string) => void;
+  favorite: (item: GridItem) => void;
+}
+
+const Tile = memo(function Tile({
+  item,
+  width,
+  height,
+  selected,
+  sharp,
+  actions,
+}: {
+  item: GridItem;
+  width: number;
+  height: number;
+  selected: boolean;
+  sharp: boolean;
+  actions: TileActions;
+}) {
+  return (
+    <div
+      data-media-id={item.id}
+      style={{ width, height }}
+      onClick={(e) => actions.click(e, item)}
+      onDoubleClick={() => actions.open(item.id)}
+      className={cx(
+        "photo-tile group relative shrink-0 overflow-hidden rounded-[6px] bg-surface",
+        selected && "ring-2 ring-accent",
+      )}
+    >
+      <Thumb item={item} sharp={sharp} />
+
+      {/* Subtle hover scrim */}
+      <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/30 via-transparent to-black/20 opacity-0 transition-opacity group-hover:opacity-100" />
+
+      {/* Selection checkbox */}
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          actions.toggle(item.id);
+        }}
+        className={cx(
+          "absolute left-2 top-2 flex size-5 items-center justify-center rounded-full border transition-all",
+          selected
+            ? "border-accent bg-accent text-white opacity-100 shadow"
+            : "border-white/75 bg-black/35 text-transparent opacity-0 hover:bg-black/60 group-hover:opacity-100",
+        )}
+      >
+        <Check size={12} strokeWidth={3} />
+      </button>
+
+      {/* Favorite button */}
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          actions.favorite(item);
+        }}
+        className={cx(
+          "absolute right-2 top-2 flex size-6 items-center justify-center rounded-full transition-all",
+          item.is_favorite
+            ? "text-white opacity-100 drop-shadow"
+            : "text-white/85 opacity-0 hover:text-white group-hover:opacity-100",
+        )}
+      >
+        <Heart size={13} fill={item.is_favorite ? "currentColor" : "none"} />
+      </button>
+
+      {/* Format / Compressed / Video duration pills */}
+      <div className="pointer-events-none absolute bottom-1.5 left-1.5 right-1.5 flex items-center justify-between gap-1">
+        <div className="flex items-center gap-1">
+          {item.rating > 0 && (
+            <span className="tabular flex items-center gap-0.5 rounded bg-black/45 px-1.5 py-0.5 text-[10.5px] font-medium text-white">
+              {item.rating}
+              <Star size={9} fill="currentColor" />
+            </span>
+          )}
+          {(item.format === "heic" || item.format === "raw") && (
+            <span className="rounded bg-black/45 px-1.5 py-0.5 text-[10px] font-medium uppercase text-white">
+              {item.format}
+            </span>
+          )}
+          {item.has_compressed && (
+            <span className="flex items-center gap-0.5 rounded bg-black/45 px-1 py-1 text-white">
+              <Sparkles size={9} />
+            </span>
+          )}
+        </div>
+        {item.media_type === "video" && (
+          <span className="tabular flex items-center gap-1 rounded bg-black/45 px-1.5 py-0.5 text-[10.5px] font-medium text-white">
+            <Play size={9} fill="currentColor" />
+            {formatDuration(item.duration_ms) || "VIDEO"}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+});
+
+/** Small thumbnail at once; for large tiles the sharper one on top, kept once it is there. */
+function Thumb({ item, sharp }: { item: GridItem; sharp: boolean }) {
+  const [wantSharp, setWantSharp] = useState(sharp);
+  if (sharp && !wantSharp) setWantSharp(true);
+  return (
+    <>
+      <img src={thumbUrl(item.id)} alt={item.file_name} decoding="async" className="size-full object-cover" />
+      {wantSharp && (
+        <img src={thumbUrl(item.id, "md")} alt="" decoding="async" className="absolute inset-0 size-full object-cover" />
+      )}
+    </>
   );
 }
