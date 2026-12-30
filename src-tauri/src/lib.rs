@@ -124,7 +124,9 @@ pub fn run() {
             }
 
             let local_dir = app.path().app_local_data_dir()?;
-            let core = Core::open(local_dir).map_err(|e| e.to_string())?;
+            // Enter Tauri's Tokio runtime so background task queue worker can spawn cleanly
+            let core = tauri::async_runtime::block_on(async { Core::open(local_dir) })
+                .map_err(|e| e.to_string())?;
             tracing::info!("ShibaPix core initialized");
 
             let handle = app.handle().clone();
