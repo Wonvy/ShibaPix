@@ -1,54 +1,234 @@
 name: Release
 
+# Automatically builds cross-platform installers (Windows, macOS Universal, Linux)
+# and publishes them to GitHub Releases whenever a `v*` tag is pushed or triggered manually.
 on:
   push:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional tag to release (e.g. v0.1.0). Defaults to v<package.json version>."
+        required: false
 
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
-  publish-tauri:
+  prepare:
+    name: Prepare Release
+    runs-on: ubuntu-latest
+    outputs:
+      release_id: ${{ steps.release.outputs.id }}
+      tag: ${{ steps.meta.outputs.tag }}
+      has_signing_key: ${{ steps.meta.outputs.has_signing_key }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Resolve tag & signing configuration
+        id: meta
+        env:
+          SIGN_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [ -n "${{ inputs.tag }}" ]; then
+            tag="${{ inputs.tag }}"
+          elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            tag="${{ github.ref_name }}"
+          else
+            tag="v${version}"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [ -n "$SIGN_KEY" ]; then
+            echo "has_signing_key=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_signing_key=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::TAURI_SIGNING_PRIVATE_KEY is not set; building installers without signed updater bundles. Add the secret in Settings → Secrets → Actions to enable automatic in-app updates."
+          fi
+
+      - name: Create or reuse Draft Release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
+                 --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -n1)
+          if [ -z "$id" ]; then
+            cat > notes.md <<'EOF'
+          ## Downloads
+
+          | Platform | Installer |
+          | --- | --- |
+          | **Windows (x64)** | `ShibaPix-Windows-setup.exe` (NSIS) / `ShibaPix-Windows.msi` |
+          | **macOS (Apple Silicon + Intel)** | `ShibaPix-macOS.dmg` (Universal) |
+          | **Linux (x64)** | `ShibaPix-Linux.AppImage` / `ShibaPix-Linux.deb` / `ShibaPix-Linux.rpm` |
+
+          ---
+
+          EOF
+            if [ -f CHANGELOG.md ]; then
+              cat CHANGELOG.md >> notes.md
+            fi
+            id=$(gh api "repos/$GITHUB_REPOSITORY/releases" \
+                   -f tag_name="$TAG" \
+                   -f target_commitish="${{ github.sha }}" \
+                   -f name="ShibaPix $TAG" \
+                   -F body=@notes.md \
+                   -F draft=true \
+                   -F prerelease=$([[ "$TAG" == *-* ]] && echo true || echo false) \
+                   --jq .id)
+          fi
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build (${{ matrix.name }})
+    needs: prepare
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: macos-latest
-            args: "--target aarch64-apple-darwin"
-          - platform: macos-latest
-            args: "--target x86_64-apple-darwin"
-          - platform: ubuntu-22.04
+          - name: Windows
+            os: windows-latest
+            rust_targets: ""
             args: ""
-          - platform: windows-latest
+          - name: macOS
+            os: macos-latest
+            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
+            args: --target universal-apple-darwin
+          - name: Linux
+            os: ubuntu-22.04
+            rust_targets: ""
             args: ""
-
-    runs-on: ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
+
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
-      - name: Install Linux dependencies
+          targets: ${{ matrix.rust_targets }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.name }}
+
+      - name: Install Linux system dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libxdo-dev libssl-dev
+
       - run: npm ci
-      - uses: tauri-apps/tauri-action@v0
+
+      - name: Build & upload installers (signed with updater)
+        if: needs.prepare.outputs.has_signing_key == 'true'
+        uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          tagName: v__VERSION__
-          releaseName: "ShibaPix v__VERSION__"
-          releaseBody: "See CHANGELOG.md for details."
-          releaseDraft: true
-          prerelease: false
+          releaseId: ${{ needs.prepare.outputs.release_id }}
           args: ${{ matrix.args }}
+          retryAttempts: 1
+          uploadUpdaterJson: true
+          updaterJsonPreferNsis: true
+
+      - name: Build & upload installers (unsigned fallback)
+        if: needs.prepare.outputs.has_signing_key != 'true'
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          releaseId: ${{ needs.prepare.outputs.release_id }}
+          args: ${{ matrix.args }} --config src-tauri/tauri.unsigned.conf.json
+          retryAttempts: 1
+          uploadUpdaterJson: false
+
+      - name: Upload installers as workflow artifacts
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ShibaPix-${{ matrix.name }}
+          path: |
+            target/**/release/bundle/nsis/*.exe
+            target/**/release/bundle/msi/*.msi
+            target/**/release/bundle/dmg/*.dmg
+            target/**/release/bundle/deb/*.deb
+            target/**/release/bundle/rpm/*.rpm
+            target/**/release/bundle/appimage/*.AppImage
+          if-no-files-found: ignore
+
+  publish:
+    name: Publish Release
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Rewrite latest.json asset URLs to public github.com links
+        if: needs.prepare.outputs.has_signing_key == 'true'
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets" --paginate \
+            --jq '.[] | [.id, .name] | @tsv' > assets.tsv
+          latest_id=$(awk -F'\t' '$2 == "latest.json" {print $1}' assets.tsv)
+          if [ -z "$latest_id" ]; then
+            echo "::warning::latest.json not found on release; skipping URL rewrite."
+            exit 0
+          fi
+          gh api -H "Accept: application/octet-stream" \
+            "repos/$GITHUB_REPOSITORY/releases/assets/$latest_id" > latest.json
+          python3 - <<'EOF'
+          import csv, json, os
+          repo, tag = os.environ["GITHUB_REPOSITORY"], os.environ["TAG"]
+          names = {row[0]: row[1] for row in csv.reader(open("assets.tsv"), delimiter="\t")}
+          prefix = f"https://api.github.com/repos/{repo}/releases/assets/"
+          data = json.load(open("latest.json"))
+          for platform in data.get("platforms", {}).values():
+              url = platform.get("url", "")
+              if url.startswith(prefix):
+                  name = names.get(url[len(prefix):])
+                  if name:
+                      platform["url"] = f"https://github.com/{repo}/releases/download/{tag}/{name}"
+          if os.path.isfile("CHANGELOG.md"):
+              data["notes"] = open("CHANGELOG.md", encoding="utf-8").read().strip()
+          json.dump(data, open("latest.json", "w", encoding="utf-8"), indent=2, ensure_ascii=False)
+          EOF
+          gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$latest_id"
+          curl -sSf -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/json" \
+            --data-binary @latest.json \
+            "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=latest.json" \
+            > /dev/null
+
+      - name: Attach stable-name installers
+        run: bash .github/scripts/stable-names.sh "$RELEASE_ID"
+
+      - name: Publish Release
+        run: |
+          highest=$( (gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
+                        --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name'; echo "$TAG") \
+                     | sed 's/^v//' | sort -V | tail -n1)
+          if [ "v$highest" = "$TAG" ] && [[ "$TAG" != *-* ]]; then latest=true; else latest=false; fi
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" \
+            -F draft=false -f make_latest=$latest --jq .html_url

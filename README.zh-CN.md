@@ -9,6 +9,18 @@
 
 ---
 
+## 下载安装
+
+每个版本均由 GitHub Actions 自动构建三平台安装包（[查看全部发布版本](https://github.com/Wonvy/ShibaPix/releases)）：
+
+| 平台 | 安装包 |
+| --- | --- |
+| **Windows (x64)** | [ShibaPix-Windows-setup.exe](https://github.com/Wonvy/ShibaPix/releases/latest/download/ShibaPix-Windows-setup.exe) · [ShibaPix-Windows.msi](https://github.com/Wonvy/ShibaPix/releases/latest/download/ShibaPix-Windows.msi) |
+| **macOS (Apple Silicon & Intel)** | [ShibaPix-macOS.dmg](https://github.com/Wonvy/ShibaPix/releases/latest/download/ShibaPix-macOS.dmg) |
+| **Linux (x64)** | [ShibaPix-Linux.AppImage](https://github.com/Wonvy/ShibaPix/releases/latest/download/ShibaPix-Linux.AppImage) · [ShibaPix-Linux.deb](https://github.com/Wonvy/ShibaPix/releases/latest/download/ShibaPix-Linux.deb) · [ShibaPix-Linux.rpm](https://github.com/Wonvy/ShibaPix/releases/latest/download/ShibaPix-Linux.rpm) |
+
+---
+
 ## 核心特性
 
 - **照片优先的现代画廊布局**：克制、简洁、内容优先；支持按拍摄时间分组的虚拟化时间轴（自适应比例瀑布行 / 整齐方格）、右侧年份快速滑轨、相册、收藏、全屏沉浸灯箱（缩放/平移/幻灯片播放/胶片底栏/HTTP Range 流式视频播放）及按需展开的 EXIF 详情面板。

@@ -7,6 +7,18 @@ English | [简体中文](README.zh-CN.md)
 
 ---
 
+## Download
+
+Pre-built installers are automatically built by GitHub Actions on every release ([All Releases](https://github.com/Wonvy/ShibaPix/releases)):
+
+| Platform | Installer |
+| --- | --- |
+| **Windows (x64)** | [ShibaPix-Windows-setup.exe](https://github.com/Wonvy/ShibaPix/releases/latest/download/ShibaPix-Windows-setup.exe) · [ShibaPix-Windows.msi](https://github.com/Wonvy/ShibaPix/releases/latest/download/ShibaPix-Windows.msi) |
+| **macOS (Apple Silicon & Intel)** | [ShibaPix-macOS.dmg](https://github.com/Wonvy/ShibaPix/releases/latest/download/ShibaPix-macOS.dmg) |
+| **Linux (x64)** | [ShibaPix-Linux.AppImage](https://github.com/Wonvy/ShibaPix/releases/latest/download/ShibaPix-Linux.AppImage) · [ShibaPix-Linux.deb](https://github.com/Wonvy/ShibaPix/releases/latest/download/ShibaPix-Linux.deb) · [ShibaPix-Linux.rpm](https://github.com/Wonvy/ShibaPix/releases/latest/download/ShibaPix-Linux.rpm) |
+
+---
+
 ## Highlights
 
 - **Photo-First Modern Gallery** — Clean, distraction-free interface with edge-to-edge virtualized timeline (adaptive aspect-ratio rows & uniform square grid), year/month timeline scrubber, albums, favorites, full-screen lightbox (pan/zoom, slideshow, filmstrip, HTTP Range-streamed video player), and an on-demand EXIF inspector.
