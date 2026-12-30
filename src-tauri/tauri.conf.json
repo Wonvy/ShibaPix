@@ -66,7 +66,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEM0NDFERjIwNzQzNEU4MzcKUldRMzZEUjBJTjlCeE9iMlBsQkNMVHRKOTQ5WlpuTytJY2Rib1hMQVRsYW5BcHJ4YkVaTzhRRzgK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQ2QUIyQ0RDNEVDQ0Y1MkYKUldRdjljeE8zQ3lyUnJHS0VWUWJURWZLQXZxb2FTallwUjlyRjYwOW55Szdzd0pGSjZ4ZEpzMDQK",
       "endpoints": [
         "https://github.com/Wonvy/ShibaPix/releases/latest/download/latest.json"
       ],

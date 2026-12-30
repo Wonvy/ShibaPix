@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.1 - 2026-12-31
+
+### English
+- Enabled signed cross-platform auto-updates with dedicated ShibaPix updater signing keys and automatic `latest.json` publishing.
+- Interactive Places & Map View with zoom-aware photo thumbnail clustering, theme-matched map tiles, and Inspector-to-Map jumps.
+- 3-tier zero-jank thumbnail cache (`L0` immutable browser cache, `L1` 64 MB RAM LRU, `L2` local SSD cache), single-pass scan thumbnailing, incremental fast-skip, and singleflight concurrency limiting.
+- Full cross-platform GitHub Actions release pipeline generating Windows (`.exe`/`.msi`), macOS Universal (`.dmg`), and Linux (`.AppImage`/`.deb`/`.rpm`) installers.
+
+### 中文
+- 正式启用跨平台签名自动在线更新：配置 ShibaPix 独立更新签名密钥，自动生成并发布带签名的 `latest.json`。
+- 新增地图足迹视图：支持按缩放层级聚合的照片缩略图标记、主题联动底图与卫星影像切换，以及详情面板一键跳转定位。
+- 升级三级防卡顿缩略图缓存（WebView 不可变缓存 + 64 MB 内存 LRU + 本地 SSD 缓存）、扫描单次读盘生成缩略图、增量快跳过与 Singleflight 并发限流。
+- 完善 GitHub Actions 三平台自动打包发布流水线，自动生成 Windows / macOS 通用 / Linux 全平台安装包。
+
 ## 0.1.0 - 2026-12-31
 
 ### 中文
