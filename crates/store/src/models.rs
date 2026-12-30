@@ -1,0 +1,235 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageKind {
+    Local,
+    Nas,
+    R2,
+}
+
+impl StorageKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Nas => "nas",
+            Self::R2 => "r2",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "nas" => Self::Nas,
+            "r2" => Self::R2,
+            _ => Self::Local,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StorageLocation {
+    pub id: String,
+    pub name: String,
+    pub kind: StorageKind,
+    /// "reference" (in-place indexing without copying/modifying originals)
+    pub mode: String,
+    pub root_path: String,
+    pub config: serde_json::Value,
+    pub enabled: bool,
+    pub last_scanned_at: Option<i64>,
+    pub created_at: i64,
+    #[serde(default)]
+    pub item_count: i64,
+    #[serde(default)]
+    pub total_bytes: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NewStorage {
+    pub name: String,
+    pub kind: StorageKind,
+    pub root_path: String,
+    #[serde(default)]
+    pub config: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MediaItem {
+    pub id: String,
+    pub storage_id: String,
+    pub rel_path: String,
+    pub abs_path: String,
+    pub file_name: String,
+    /// "image" or "video"
+    pub media_type: String,
+    pub format: String,
+    pub mime_type: String,
+    pub size_bytes: i64,
+    pub width: i32,
+    pub height: i32,
+    pub duration_ms: Option<i64>,
+    pub taken_at: i64,
+    pub modified_at: i64,
+    pub created_at: i64,
+    pub camera_make: Option<String>,
+    pub camera_model: Option<String>,
+    pub lens_model: Option<String>,
+    pub iso: Option<i32>,
+    pub aperture: Option<String>,
+    pub shutter_speed: Option<String>,
+    pub focal_length: Option<String>,
+    pub gps_lat: Option<f64>,
+    pub gps_lon: Option<f64>,
+    pub video_codec: Option<String>,
+    pub audio_codec: Option<String>,
+    pub bitrate: Option<i64>,
+    pub sha256: Option<String>,
+    pub dhash: Option<String>,
+    pub is_favorite: bool,
+    pub rating: i32,
+    pub thumb_ready: bool,
+    pub faces_scanned: bool,
+    pub compressed_path: Option<String>,
+    pub compressed_size: Option<i64>,
+    pub original_cleaned: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MediaFilter {
+    pub storage_id: Option<String>,
+    pub album_id: Option<String>,
+    pub person_id: Option<String>,
+    pub media_type: Option<String>,
+    pub format: Option<String>,
+    pub favorites_only: Option<bool>,
+    pub query: Option<String>,
+    pub year: Option<i32>,
+    pub month: Option<i32>,
+    /// "taken_desc" | "taken_asc" | "size_desc" | "name_asc"
+    pub sort: Option<String>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TimelineBucket {
+    pub year: i32,
+    pub month: i32,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GeoMediaPoint {
+    pub id: String,
+    pub file_name: String,
+    pub media_type: String,
+    pub taken_at: i64,
+    pub gps_lat: f64,
+    pub gps_lon: f64,
+    pub width: i32,
+    pub height: i32,
+    pub is_favorite: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Album {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub cover_media_id: Option<String>,
+    pub item_count: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Person {
+    pub id: String,
+    pub name: String,
+    pub cover_face_id: Option<String>,
+    pub face_count: i64,
+    pub media_count: i64,
+    pub is_hidden: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FaceDetection {
+    pub id: String,
+    pub media_id: String,
+    pub person_id: Option<String>,
+    pub person_name: Option<String>,
+    /// Normalized [0..1] bounding box coordinates
+    pub bbox_x: f32,
+    pub bbox_y: f32,
+    pub bbox_w: f32,
+    pub bbox_h: f32,
+    pub confidence: f32,
+    pub crop_path: Option<String>,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct FaceEmbeddingRow {
+    pub face_id: String,
+    pub media_id: String,
+    pub person_id: Option<String>,
+    pub embedding: Vec<f32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Job {
+    pub id: String,
+    pub kind: String,
+    pub status: String,
+    pub media_id: Option<String>,
+    pub file_name: Option<String>,
+    pub storage_id: Option<String>,
+    pub target_storage_id: Option<String>,
+    pub params: serde_json::Value,
+    pub progress: f32,
+    pub input_bytes: i64,
+    pub output_bytes: i64,
+    pub output_path: Option<String>,
+    pub original_retained: bool,
+    pub retries: i32,
+    pub error: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DuplicateGroup {
+    pub group_key: String,
+    /// "exact" or "similar"
+    pub match_type: String,
+    pub similarity: f32,
+    pub items: Vec<MediaItem>,
+    pub reclaimable_bytes: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FormatBreakdown {
+    pub format: String,
+    pub media_type: String,
+    pub count: i64,
+    pub bytes: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpaceStats {
+    pub total_items: i64,
+    pub image_count: i64,
+    pub video_count: i64,
+    pub favorite_count: i64,
+    pub album_count: i64,
+    pub person_count: i64,
+    pub face_count: i64,
+    pub total_bytes: i64,
+    pub compressed_items: i64,
+    pub saved_bytes: i64,
+    pub cache_bytes: i64,
+    pub by_format: Vec<FormatBreakdown>,
+    pub storages: Vec<StorageLocation>,
+}

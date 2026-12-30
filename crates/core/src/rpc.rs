@@ -1,0 +1,636 @@
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use serde_json::{Value, json};
+use shibapix_media::compress::{ImageCompressOptions, VideoTranscodeOptions};
+use shibapix_store::{MediaFilter, NewStorage};
+
+use crate::{Core, CoreError, Event, Result, file_ops};
+
+impl Core {
+    pub async fn rpc(self: &Arc<Self>, method: &str, params: Value) -> Result<Value> {
+        match method {
+            // ---------------------------------------------------------------
+            // System & Status
+            // ---------------------------------------------------------------
+            "status" => {
+                let (ffmpeg_custom, cache_bytes) = {
+                    let store = self.store.lock().unwrap();
+                    let ff = self.custom_ffmpeg_locked(&store);
+                    let cb = shibapix_media::thumbs::dir_size_bytes(&self.cache_dir());
+                    (ff, cb)
+                };
+                let tools = shibapix_media::probe_tools(ffmpeg_custom.as_deref());
+                let face_models = shibapix_faces::model_status(&self.data_dir);
+                Ok(json!({
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "data_dir": self.data_dir.to_string_lossy(),
+                    "cache_dir": self.cache_dir().to_string_lossy(),
+                    "cache_bytes": cache_bytes,
+                    "queue_paused": self.paused.load(Ordering::Relaxed),
+                    "tools": tools,
+                    "face_models": face_models,
+                }))
+            }
+
+            // ---------------------------------------------------------------
+            // Storages (Local Reference, NAS SMB, Cloudflare R2)
+            // ---------------------------------------------------------------
+            "storages.list" => {
+                let store = self.store.lock().unwrap();
+                Ok(serde_json::to_value(store.list_storages()?)?)
+            }
+            "storages.add" => {
+                let input: NewStorage = serde_json::from_value(params)?;
+                let storage = {
+                    let store = self.store.lock().unwrap();
+                    store.add_storage(input)?
+                };
+                self.emit(Event::LibraryChanged);
+                // Kick off immediate background scan in reference mode
+                let core = Arc::clone(self);
+                let sid = storage.id.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = core.scan_storage(&sid).await {
+                        tracing::warn!(storage_id = %sid, "Initial scan failed: {e}");
+                    }
+                });
+                Ok(serde_json::to_value(storage)?)
+            }
+            "storages.remove" => {
+                let id = req_str(&params, "id")?;
+                {
+                    let store = self.store.lock().unwrap();
+                    store.remove_storage(&id)?;
+                }
+                self.emit(Event::LibraryChanged);
+                Ok(json!({ "ok": true }))
+            }
+            "storages.test" => {
+                let storage = if let Some(id) = params.get("id").and_then(|v| v.as_str()) {
+                    let store = self.store.lock().unwrap();
+                    store.get_storage(id)?
+                } else {
+                    let input: NewStorage = serde_json::from_value(params)?;
+                    shibapix_store::StorageLocation {
+                        id: "preview".into(),
+                        name: input.name,
+                        kind: input.kind,
+                        mode: "reference".into(),
+                        root_path: input.root_path,
+                        config: input.config,
+                        enabled: true,
+                        last_scanned_at: None,
+                        created_at: 0,
+                        item_count: 0,
+                        total_bytes: 0,
+                    }
+                };
+                let res = shibapix_storage::test_storage(&storage).await;
+                Ok(serde_json::to_value(res)?)
+            }
+            "storages.scan" => {
+                let id = req_str(&params, "id")?;
+                let core = Arc::clone(self);
+                tokio::spawn(async move {
+                    if let Err(e) = core.scan_storage(&id).await {
+                        tracing::warn!(storage_id = %id, "Rescan failed: {e}");
+                    }
+                });
+                Ok(json!({ "started": true }))
+            }
+            "storages.scan_all" => {
+                let ids: Vec<String> = {
+                    let store = self.store.lock().unwrap();
+                    store
+                        .list_storages()?
+                        .into_iter()
+                        .filter(|s| s.enabled)
+                        .map(|s| s.id)
+                        .collect()
+                };
+                let core = Arc::clone(self);
+                tokio::spawn(async move {
+                    for id in ids {
+                        let _ = core.scan_storage(&id).await;
+                    }
+                });
+                Ok(json!({ "started": true }))
+            }
+
+            // ---------------------------------------------------------------
+            // Media Library & Timeline
+            // ---------------------------------------------------------------
+            "media.list" => {
+                let filter: MediaFilter = serde_json::from_value(params).unwrap_or_default();
+                let store = self.store.lock().unwrap();
+                Ok(serde_json::to_value(store.list_media(&filter)?)?)
+            }
+            "media.get" => {
+                let id = req_str(&params, "id")?;
+                let store = self.store.lock().unwrap();
+                let item = store.get_media(&id)?;
+                let albums = store.albums_for_media(&id)?;
+                let faces = store.list_faces_for_media(&id)?;
+                Ok(json!({ "item": item, "albums": albums, "faces": faces }))
+            }
+            "media.timeline_buckets" => {
+                let store = self.store.lock().unwrap();
+                Ok(serde_json::to_value(store.timeline_buckets()?)?)
+            }
+            "media.geo_points" => {
+                let storage_id = params.get("storage_id").and_then(|v| v.as_str());
+                let store = self.store.lock().unwrap();
+                Ok(serde_json::to_value(store.list_geo_points(storage_id)?)?)
+            }
+            "media.set_gps" => {
+                let ids = req_str_vec(&params, "ids")?;
+                let lat = params.get("lat").and_then(|v| v.as_f64());
+                let lon = params.get("lon").and_then(|v| v.as_f64());
+                let changed = {
+                    let store = self.store.lock().unwrap();
+                    store.set_media_gps(&ids, lat, lon)?
+                };
+                self.emit(Event::LibraryChanged);
+                Ok(json!({ "changed": changed }))
+            }
+            "media.set_favorite" => {
+                let ids = req_str_vec(&params, "ids")?;
+                let favorite = params
+                    .get("favorite")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                let changed = {
+                    let store = self.store.lock().unwrap();
+                    store.set_favorite(&ids, favorite)?
+                };
+                self.emit(Event::LibraryChanged);
+                Ok(json!({ "changed": changed }))
+            }
+            "media.batch_copy" => {
+                let ids = req_str_vec(&params, "ids")?;
+                let target_dir = req_str(&params, "target_dir")?;
+                let items = self.fetch_items(&ids)?;
+                let res = file_ops::batch_copy(&items, std::path::Path::new(&target_dir))?;
+                Ok(serde_json::to_value(res)?)
+            }
+            "media.batch_move" => {
+                let ids = req_str_vec(&params, "ids")?;
+                let target_dir = req_str(&params, "target_dir")?;
+                let items = self.fetch_items(&ids)?;
+                let res = {
+                    let store = self.store.lock().unwrap();
+                    file_ops::batch_move(&store, &items, std::path::Path::new(&target_dir))?
+                };
+                self.emit(Event::LibraryChanged);
+                Ok(serde_json::to_value(res)?)
+            }
+            "media.batch_rename" => {
+                let ids = req_str_vec(&params, "ids")?;
+                let pattern = req_str(&params, "pattern")?;
+                let items = self.fetch_items(&ids)?;
+                let res = {
+                    let store = self.store.lock().unwrap();
+                    file_ops::batch_rename(&store, &items, &pattern)?
+                };
+                self.emit(Event::LibraryChanged);
+                Ok(serde_json::to_value(res)?)
+            }
+            "media.batch_delete" => {
+                let ids = req_str_vec(&params, "ids")?;
+                let mode = params
+                    .get("mode")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("trash");
+                let items = self.fetch_items(&ids)?;
+                let res = {
+                    let store = self.store.lock().unwrap();
+                    file_ops::batch_delete(&store, &items, mode)?
+                };
+                self.emit(Event::LibraryChanged);
+                Ok(serde_json::to_value(res)?)
+            }
+
+            // ---------------------------------------------------------------
+            // Albums
+            // ---------------------------------------------------------------
+            "albums.list" => {
+                let store = self.store.lock().unwrap();
+                Ok(serde_json::to_value(store.list_albums()?)?)
+            }
+            "albums.create" => {
+                let name = req_str(&params, "name")?;
+                let description = params
+                    .get("description")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let album = {
+                    let store = self.store.lock().unwrap();
+                    store.create_album(&name, description)?
+                };
+                self.emit(Event::LibraryChanged);
+                Ok(serde_json::to_value(album)?)
+            }
+            "albums.rename" => {
+                let id = req_str(&params, "id")?;
+                let name = req_str(&params, "name")?;
+                let description = params.get("description").and_then(|v| v.as_str());
+                let album = {
+                    let store = self.store.lock().unwrap();
+                    store.rename_album(&id, &name, description)?
+                };
+                self.emit(Event::LibraryChanged);
+                Ok(serde_json::to_value(album)?)
+            }
+            "albums.delete" => {
+                let id = req_str(&params, "id")?;
+                {
+                    let store = self.store.lock().unwrap();
+                    store.delete_album(&id)?;
+                }
+                self.emit(Event::LibraryChanged);
+                Ok(json!({ "ok": true }))
+            }
+            "albums.add_media" => {
+                let album_id = req_str(&params, "album_id")?;
+                let media_ids = req_str_vec(&params, "media_ids")?;
+                let added = {
+                    let store = self.store.lock().unwrap();
+                    store.add_to_album(&album_id, &media_ids)?
+                };
+                self.emit(Event::LibraryChanged);
+                Ok(json!({ "added": added }))
+            }
+            "albums.remove_media" => {
+                let album_id = req_str(&params, "album_id")?;
+                let media_ids = req_str_vec(&params, "media_ids")?;
+                let removed = {
+                    let store = self.store.lock().unwrap();
+                    store.remove_from_album(&album_id, &media_ids)?
+                };
+                self.emit(Event::LibraryChanged);
+                Ok(json!({ "removed": removed }))
+            }
+
+            // ---------------------------------------------------------------
+            // Face Recognition & People Clustering
+            // ---------------------------------------------------------------
+            "faces.model_status" => {
+                Ok(serde_json::to_value(shibapix_faces::model_status(&self.data_dir))?)
+            }
+            "faces.download_models" => {
+                let core = Arc::clone(self);
+                let data_dir = self.data_dir.clone();
+                let status = shibapix_faces::download_models(&data_dir, |model, got, total| {
+                    core.emit(Event::ModelDownloadProgress {
+                        model: model.to_string(),
+                        downloaded: got,
+                        total,
+                    });
+                })
+                .await
+                .map_err(|e| CoreError::Internal(e.to_string()))?;
+                // Reset cached session so new models load cleanly
+                *self.face_session.lock().unwrap() = None;
+                self.emit(Event::LibraryChanged);
+                Ok(serde_json::to_value(status)?)
+            }
+            "faces.import_model" => {
+                let kind = req_str(&params, "kind")?;
+                let path = req_str(&params, "path")?;
+                let status = shibapix_faces::import_model_file(
+                    &self.data_dir,
+                    &kind,
+                    std::path::Path::new(&path),
+                )
+                .map_err(|e| CoreError::Internal(e.to_string()))?;
+                *self.face_session.lock().unwrap() = None;
+                Ok(serde_json::to_value(status)?)
+            }
+            "faces.scan_library" => {
+                let rescan_all = params
+                    .get("rescan_all")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if rescan_all {
+                    let store = self.store.lock().unwrap();
+                    store.reset_faces_scanned()?;
+                }
+                let core = Arc::clone(self);
+                tokio::spawn(async move {
+                    if let Err(e) = core.scan_faces_background().await {
+                        tracing::warn!("Face scan failed: {e}");
+                        core.emit(Event::FaceScanProgress {
+                            processed: 0,
+                            total: 0,
+                            faces_found: 0,
+                            done: true,
+                            error: Some(e.to_string()),
+                        });
+                    }
+                });
+                Ok(json!({ "started": true }))
+            }
+            "faces.recluster" => {
+                let threshold = params
+                    .get("threshold")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.58) as f32;
+                let assigned = self.cluster_faces(threshold)?;
+                self.emit(Event::LibraryChanged);
+                Ok(json!({ "assigned": assigned }))
+            }
+            "faces.persons" => {
+                let include_hidden = params
+                    .get("include_hidden")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let store = self.store.lock().unwrap();
+                Ok(serde_json::to_value(store.list_persons(include_hidden)?)?)
+            }
+            "faces.create_person" => {
+                let name = req_str(&params, "name")?;
+                let face_id = params.get("face_id").and_then(|v| v.as_str());
+                let person = {
+                    let store = self.store.lock().unwrap();
+                    let p = store.create_person(&name, face_id)?;
+                    if let Some(fid) = face_id {
+                        store.assign_face_to_person(fid, Some(&p.id))?;
+                    }
+                    store.get_person(&p.id)?
+                };
+                self.emit(Event::LibraryChanged);
+                Ok(serde_json::to_value(person)?)
+            }
+            "faces.rename_person" => {
+                let id = req_str(&params, "id")?;
+                let name = req_str(&params, "name")?;
+                let p = {
+                    let store = self.store.lock().unwrap();
+                    store.rename_person(&id, &name)?
+                };
+                self.emit(Event::LibraryChanged);
+                Ok(serde_json::to_value(p)?)
+            }
+            "faces.merge_persons" => {
+                let target_id = req_str(&params, "target_id")?;
+                let source_ids = req_str_vec(&params, "source_ids")?;
+                let merged = {
+                    let store = self.store.lock().unwrap();
+                    store.merge_persons(&target_id, &source_ids)?
+                };
+                self.emit(Event::LibraryChanged);
+                Ok(serde_json::to_value(merged)?)
+            }
+            "faces.assign_face" => {
+                let face_id = req_str(&params, "face_id")?;
+                let person_id = params.get("person_id").and_then(|v| v.as_str());
+                {
+                    let store = self.store.lock().unwrap();
+                    store.assign_face_to_person(&face_id, person_id)?;
+                    let _ = store.cleanup_empty_persons();
+                }
+                self.emit(Event::LibraryChanged);
+                Ok(json!({ "ok": true }))
+            }
+
+            // ---------------------------------------------------------------
+            // Smart Compression & Transcoding
+            // ---------------------------------------------------------------
+            "compress.enqueue" => {
+                let media_ids = req_str_vec(&params, "media_ids")?;
+                let img_opts: ImageCompressOptions = params
+                    .get("image_options")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default();
+                let vid_opts: VideoTranscodeOptions = params
+                    .get("video_options")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default();
+
+                let mut jobs = Vec::new();
+                {
+                    let store = self.store.lock().unwrap();
+                    for mid in media_ids {
+                        if let Ok(item) = store.get_media(&mid) {
+                            let (kind, job_params) = if item.media_type == "video" {
+                                ("transcode_video", serde_json::to_value(&vid_opts)?)
+                            } else {
+                                ("compress_image", serde_json::to_value(&img_opts)?)
+                            };
+                            let j = store.create_job(
+                                kind,
+                                Some(&item.id),
+                                Some(&item.storage_id),
+                                None,
+                                &job_params,
+                                item.size_bytes,
+                            )?;
+                            jobs.push(j);
+                        }
+                    }
+                }
+                self.queue_notify.notify_one();
+                self.emit(Event::LibraryChanged);
+                Ok(serde_json::to_value(jobs)?)
+            }
+            "compress.confirm_clean_original" => {
+                let media_id = req_str(&params, "media_id")?;
+                let job_id = params.get("job_id").and_then(|v| v.as_str());
+                let updated = {
+                    let store = self.store.lock().unwrap();
+                    file_ops::confirm_clean_original(&store, &media_id, job_id)?
+                };
+                self.emit(Event::LibraryChanged);
+                Ok(serde_json::to_value(updated)?)
+            }
+            "compress.discard_compressed" => {
+                let media_id = req_str(&params, "media_id")?;
+                {
+                    let store = self.store.lock().unwrap();
+                    let item = store.get_media(&media_id)?;
+                    if let Some(p) = &item.compressed_path {
+                        let _ = std::fs::remove_file(p);
+                    }
+                    // Clear compressed fields
+                    let _ = store.mark_media_compressed(&media_id, "", 0);
+                }
+                self.emit(Event::LibraryChanged);
+                Ok(json!({ "ok": true }))
+            }
+
+            // ---------------------------------------------------------------
+            // Cross-storage Transfer (Copy / Migrate / Archive)
+            // ---------------------------------------------------------------
+            "storage.transfer" => {
+                let media_ids = req_str_vec(&params, "media_ids")?;
+                let target_storage_id = req_str(&params, "target_storage_id")?;
+                let action = params
+                    .get("action")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("copy");
+                let kind = match action {
+                    "migrate" => "storage_migrate",
+                    "archive" => "storage_archive",
+                    _ => "storage_copy",
+                };
+                let mut jobs = Vec::new();
+                {
+                    let store = self.store.lock().unwrap();
+                    for mid in media_ids {
+                        if let Ok(item) = store.get_media(&mid) {
+                            let j = store.create_job(
+                                kind,
+                                Some(&item.id),
+                                Some(&item.storage_id),
+                                Some(&target_storage_id),
+                                &json!({ "action": action }),
+                                item.size_bytes,
+                            )?;
+                            jobs.push(j);
+                        }
+                    }
+                }
+                self.queue_notify.notify_one();
+                Ok(serde_json::to_value(jobs)?)
+            }
+
+            // ---------------------------------------------------------------
+            // Task Queue
+            // ---------------------------------------------------------------
+            "jobs.list" => {
+                let limit = params.get("limit").and_then(|v| v.as_i64()).unwrap_or(200);
+                let store = self.store.lock().unwrap();
+                Ok(serde_json::to_value(store.list_jobs(limit)?)?)
+            }
+            "jobs.retry" => {
+                let id = req_str(&params, "id")?;
+                let job = {
+                    let store = self.store.lock().unwrap();
+                    store.retry_job(&id)?
+                };
+                self.queue_notify.notify_one();
+                self.emit(Event::JobUpdated { job_id: job.id.clone() });
+                Ok(serde_json::to_value(job)?)
+            }
+            "jobs.cancel" => {
+                let id = req_str(&params, "id")?;
+                {
+                    let store = self.store.lock().unwrap();
+                    store.update_job_status(&id, "cancelled", 0.0, None, None, None)?;
+                }
+                self.emit(Event::JobUpdated { job_id: id });
+                Ok(json!({ "ok": true }))
+            }
+            "jobs.clear_finished" => {
+                let cleared = {
+                    let store = self.store.lock().unwrap();
+                    store.clear_finished_jobs()?
+                };
+                Ok(json!({ "cleared": cleared }))
+            }
+            "jobs.set_paused" => {
+                let paused = params.get("paused").and_then(|v| v.as_bool()).unwrap_or(false);
+                self.paused.store(paused, Ordering::Relaxed);
+                if !paused {
+                    self.queue_notify.notify_one();
+                }
+                Ok(json!({ "paused": paused }))
+            }
+
+            // ---------------------------------------------------------------
+            // Duplicates & Space Statistics & Cache & Settings
+            // ---------------------------------------------------------------
+            "duplicates.scan" => {
+                let max_hamming = params
+                    .get("max_hamming")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(6) as u32;
+                let items = {
+                    let store = self.store.lock().unwrap();
+                    store.list_media_for_dedup()?
+                };
+                let groups = tokio::task::spawn_blocking(move || {
+                    shibapix_media::dedup::find_duplicates(&items, max_hamming)
+                })
+                .await
+                .map_err(|e| CoreError::Internal(e.to_string()))?;
+                Ok(serde_json::to_value(groups)?)
+            }
+            "stats.space" => {
+                let cache_bytes = shibapix_media::thumbs::dir_size_bytes(&self.cache_dir());
+                let store = self.store.lock().unwrap();
+                Ok(serde_json::to_value(store.space_stats(cache_bytes)?)?)
+            }
+            "cache.clear_thumbs" => {
+                self.thumb_cache.clear_ram();
+                let freed = shibapix_media::thumbs::clear_thumb_cache(&self.cache_dir())
+                    .map_err(|e| CoreError::Internal(e.to_string()))?;
+                Ok(json!({ "freed_bytes": freed }))
+            }
+            "cache.stats" => {
+                let disk_bytes = shibapix_media::thumbs::dir_size_bytes(&self.cache_dir());
+                let unthumbed = {
+                    let store = self.store.lock().unwrap();
+                    store.list_unthumbed_media(100_000)?.len() as i64
+                };
+                Ok(serde_json::to_value(self.thumb_cache.stats(disk_bytes, unthumbed))?)
+            }
+            "cache.prewarm_thumbs" => {
+                let core = Arc::clone(self);
+                tokio::spawn(async move {
+                    let _ = core.prewarm_thumbnails_background().await;
+                });
+                Ok(json!({ "started": true }))
+            }
+            "settings.get" => {
+                let store = self.store.lock().unwrap();
+                Ok(serde_json::to_value(store.get_settings()?)?)
+            }
+            "settings.set" => {
+                let key = req_str(&params, "key")?;
+                let value = params.get("value").cloned().unwrap_or(Value::Null);
+                {
+                    let store = self.store.lock().unwrap();
+                    store.set_setting(&key, &value)?;
+                }
+                Ok(json!({ "ok": true }))
+            }
+
+            _ => Err(CoreError::BadRequest(format!("Unknown RPC method: {method}"))),
+        }
+    }
+
+    fn fetch_items(&self, ids: &[String]) -> Result<Vec<shibapix_store::MediaItem>> {
+        let store = self.store.lock().unwrap();
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Ok(item) = store.get_media(id) {
+                out.push(item);
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn req_str(params: &Value, key: &str) -> Result<String> {
+    params
+        .get(key)
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| CoreError::BadRequest(format!("Missing required string parameter '{key}'")))
+}
+
+fn req_str_vec(params: &Value, key: &str) -> Result<Vec<String>> {
+    let arr = params
+        .get(key)
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| CoreError::BadRequest(format!("Missing array parameter '{key}'")))?;
+    Ok(arr
+        .iter()
+        .filter_map(|v| v.as_str().map(String::from))
+        .collect())
+}

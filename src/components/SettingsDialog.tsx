@@ -1,0 +1,527 @@
+import {
+  Check,
+  Download,
+  Film,
+  FolderOpen,
+  HardDrive,
+  Info,
+  Languages,
+  Palette,
+  RefreshCw,
+  ScanFace,
+  Trash2,
+  Upload,
+} from "lucide-react";
+import { type ChangeEvent, useEffect, useRef, useState } from "react";
+import CHANGELOG from "../../CHANGELOG.md?raw";
+import { ACCENT_PRESETS, accentKind, parseHex } from "../lib/accent";
+import { api, type AppStatus, type CacheStats } from "../lib/api";
+import { builtinMessages, type MessageKey, useT } from "../lib/i18n";
+import { exportFile, importFile, LangFileError, type LangPack, packCodeOf, packPref } from "../lib/langPack";
+import { useLangPacks } from "../lib/langPacks";
+import { formatSize, pickFile, revealInDir, saveTextFile } from "../lib/platform";
+import { type LangPref, type SettingsTab, type ThemePref, useUi } from "../lib/store";
+import { checkForUpdate, useUpdater } from "../lib/updater";
+import { toast } from "./Toast";
+import {
+  Badge,
+  Button,
+  cx,
+  Menu,
+  MenuItem,
+  MenuSeparator,
+  Modal,
+  Segmented,
+  Select,
+  SettingRow,
+  Switch,
+  TextInput,
+} from "./ui";
+
+const TOTAL_STRINGS = Object.keys(builtinMessages("en")).length;
+
+interface SettingsDialogProps {
+  status: AppStatus | null;
+  onRefreshStatus: () => void;
+}
+
+export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps) {
+  const t = useT();
+  const open = useUi((s) => s.settingsOpen);
+  const tab = useUi((s) => s.settingsTab);
+  const openSettings = useUi((s) => s.openSettings);
+
+  const theme = useUi((s) => s.theme);
+  const setTheme = useUi((s) => s.setTheme);
+  const paperGrain = useUi((s) => s.paperGrain);
+  const setPaperGrain = useUi((s) => s.setPaperGrain);
+  const accent = useUi((s) => s.accent);
+  const setAccent = useUi((s) => s.setAccent);
+  const lang = useUi((s) => s.lang);
+  const setLang = useUi((s) => s.setLang);
+
+  const packs = useLangPacks((s) => s.packs);
+  const addPack = useLangPacks((s) => s.add);
+  const removePack = useLangPacks((s) => s.remove);
+  const updater = useUpdater();
+
+  const [customHex, setCustomHex] = useState(accentKind(accent) === "custom" ? accent : "#5e6ad2");
+  const [ffmpegPath, setFfmpegPath] = useState("");
+  const [cacheStats, setCacheStats] = useState<CacheStats | null>(null);
+  const [prewarming, setPrewarming] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    void api
+      .getSettings()
+      .then((s) => {
+        if (typeof s.ffmpeg_path === "string") setFfmpegPath(s.ffmpeg_path);
+      })
+      .catch(() => {});
+    void api.cacheStats().then(setCacheStats).catch(() => {});
+  }, [open, tab]);
+
+  const navItems: { id: SettingsTab; label: string; icon: typeof Palette }[] = [
+    { id: "appearance", label: t("settings.appearance"), icon: Palette },
+    { id: "language", label: t("settings.language"), icon: Languages },
+    { id: "media", label: t("settings.media"), icon: Film },
+    { id: "faces", label: t("settings.faces"), icon: ScanFace },
+    { id: "cache", label: t("settings.cache"), icon: HardDrive },
+    { id: "about", label: t("settings.about"), icon: Info },
+  ];
+
+  const selectedLang: LangPref =
+    packCodeOf(lang) && !packs.some((p) => packPref(p.code) === lang) ? "system" : lang;
+
+  const exportLang = async (meta: Omit<LangPack, "messages">, messages: Record<string, string>) => {
+    const saved = await saveTextFile(
+      `shibapix-language-${meta.code}.json`,
+      exportFile(meta, messages, status?.version),
+      { name: "JSON", extensions: ["json"] },
+    );
+    if (saved) toast(t("langFile.exported"));
+  };
+
+  const onImportLangFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.currentTarget.files?.[0];
+    e.currentTarget.value = "";
+    if (!file) return;
+    try {
+      const report = importFile(await file.text(), builtinMessages("en"));
+      addPack(report.pack);
+      setLang(packPref(report.pack.code));
+      toast(
+        t("langFile.imported", {
+          name: report.pack.name,
+          used: report.used,
+          total: report.total,
+        }),
+      );
+    } catch (err) {
+      const reason = err instanceof LangFileError ? err.reason : "format";
+      toast(t(`langFile.error.${reason}` as MessageKey), "error");
+    }
+  };
+
+  const saveFfmpeg = async (val: string) => {
+    setFfmpegPath(val);
+    await api.setSetting("ffmpeg_path", val.trim());
+    onRefreshStatus();
+    toast(t("common.done"));
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={() => openSettings(false)}
+      title={t("settings.title")}
+      width="max-w-3xl"
+    >
+      <div className="flex min-h-[420px] gap-5">
+        {/* Left tabs */}
+        <nav className="flex w-44 shrink-0 flex-col gap-0.5 border-r border-line pr-3">
+          {navItems.map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => openSettings(true, id)}
+              className={cx(
+                "flex h-8 items-center gap-2 rounded-md px-2.5 text-[13px] font-medium transition-colors",
+                tab === id
+                  ? "bg-accent-soft text-accent"
+                  : "text-fg-2 hover:bg-hover hover:text-fg",
+              )}
+            >
+              <Icon size={15} />
+              <span className="truncate">{label}</span>
+            </button>
+          ))}
+        </nav>
+
+        {/* Right content */}
+        <div className="min-w-0 flex-1">
+          {tab === "appearance" && (
+            <div>
+              <SettingRow label={t("settings.theme")}>
+                <Segmented<ThemePref>
+                  value={theme}
+                  onChange={setTheme}
+                  options={[
+                    { value: "system", label: t("settings.themeSystem") },
+                    { value: "dark", label: t("settings.themeDark") },
+                    { value: "light", label: t("settings.themeLight") },
+                    { value: "paper", label: t("settings.themePaper") },
+                  ]}
+                />
+              </SettingRow>
+
+              {theme === "paper" && (
+                <SettingRow label={t("settings.paperGrain")} hint={t("settings.paperGrainHint")}>
+                  <Switch
+                    label={t("settings.paperGrain")}
+                    checked={paperGrain}
+                    onChange={setPaperGrain}
+                  />
+                </SettingRow>
+              )}
+
+              <SettingRow label={t("settings.accent")} hint={t("settings.accentCustom")}>
+                <div className="flex flex-col items-end gap-2.5">
+                  <div className="flex flex-wrap justify-end gap-1.5">
+                    {ACCENT_PRESETS.map((p) => {
+                      const active = accentKind(accent) === p.id;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          title={p.id}
+                          onClick={() => setAccent(p.id)}
+                          style={{ background: p.dark }}
+                          className={cx(
+                            "flex size-6 items-center justify-center rounded-full text-white transition-transform hover:scale-110",
+                            active && "ring-2 ring-fg ring-offset-2 ring-offset-surface",
+                          )}
+                        >
+                          {active && <Check size={12} strokeWidth={3} />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="color"
+                      value={parseHex(customHex) ? customHex : "#5e6ad2"}
+                      onChange={(e) => {
+                        setCustomHex(e.target.value);
+                        setAccent(e.target.value);
+                      }}
+                      className="size-7 cursor-pointer rounded border border-line-strong bg-transparent p-0.5"
+                    />
+                    <TextInput
+                      className="h-7 w-24 font-mono text-[12px]"
+                      value={customHex}
+                      onChange={(e) => {
+                        setCustomHex(e.target.value);
+                        if (parseHex(e.target.value)) setAccent(e.target.value);
+                      }}
+                    />
+                  </div>
+                </div>
+              </SettingRow>
+            </div>
+          )}
+
+          {tab === "language" && (
+            <div>
+              <SettingRow label={t("settings.lang")}>
+                <Select
+                  className="w-44"
+                  value={selectedLang}
+                  onChange={(e) => setLang(e.target.value as LangPref)}
+                >
+                  <option value="system">{t("settings.langSystem")}</option>
+                  <option value="zh">中文</option>
+                  <option value="en">English</option>
+                  {packs.map((p) => (
+                    <option key={p.code} value={packPref(p.code)}>
+                      {p.name}
+                    </option>
+                  ))}
+                </Select>
+              </SettingRow>
+
+              <SettingRow label={t("langFile.title")} hint={t("langFile.hint")}>
+                <div className="flex gap-2">
+                  <Menu
+                    align="end"
+                    trigger={
+                      <Button>
+                        <Download size={14} /> {t("langFile.export")}
+                      </Button>
+                    }
+                  >
+                    <MenuItem
+                      onSelect={() =>
+                        void exportLang({ code: "xx", name: t("langFile.newName"), base: "zh" }, builtinMessages("zh"))
+                      }
+                    >
+                      {t("langFile.exportFrom", { name: "中文" })}
+                    </MenuItem>
+                    <MenuItem
+                      onSelect={() =>
+                        void exportLang({ code: "xx", name: t("langFile.newName"), base: "en" }, builtinMessages("en"))
+                      }
+                    >
+                      {t("langFile.exportFrom", { name: "English" })}
+                    </MenuItem>
+                    {packs.length > 0 && <MenuSeparator />}
+                    {packs.map((p) => (
+                      <MenuItem
+                        key={p.code}
+                        onSelect={() =>
+                          void exportLang(p, { ...builtinMessages(p.base), ...p.messages })
+                        }
+                      >
+                        {t("langFile.exportFrom", { name: p.name })}
+                      </MenuItem>
+                    ))}
+                  </Menu>
+                  <Button onClick={() => fileInput.current?.click()}>
+                    <Upload size={14} /> {t("langFile.import")}
+                  </Button>
+                  <input
+                    ref={fileInput}
+                    type="file"
+                    accept=".json,application/json"
+                    className="hidden"
+                    onChange={(e) => void onImportLangFile(e)}
+                  />
+                </div>
+              </SettingRow>
+
+              {packs.length > 0 && (
+                <ul className="mt-2 space-y-1">
+                  {packs.map((p) => {
+                    const used = Object.keys(p.messages).length;
+                    return (
+                      <li
+                        key={p.code}
+                        className="flex items-center justify-between rounded-md px-2.5 py-1.5 text-[12.5px] hover:bg-hover"
+                      >
+                        <span>
+                          {p.name} <span className="text-fg-3">· {p.code}</span>
+                        </span>
+                        <div className="flex items-center gap-3">
+                          <span className="tabular text-[11.5px] text-fg-3">
+                            {t("langFile.coverage", {
+                              used,
+                              total: TOTAL_STRINGS,
+                              percent: Math.round((used / TOTAL_STRINGS) * 100),
+                            })}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => removePack(p.code)}
+                            className="text-fg-3 hover:text-danger"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          )}
+
+          {tab === "media" && (
+            <div className="space-y-2">
+              <SettingRow label="MozJPEG & oxipng">
+                <Badge tone="success">Built-in (Rust Native)</Badge>
+              </SettingRow>
+              <SettingRow label="ImageMagick (HEIC / RAW)">
+                <Badge tone={status?.tools.magick_path ? "success" : "neutral"}>
+                  {status?.tools.magick_path ? "Detected" : "Optional"}
+                </Badge>
+              </SettingRow>
+              <SettingRow
+                label={t("settings.ffmpegPath")}
+                hint={status?.tools.ffmpeg_version || t("settings.ffmpegHint")}
+              >
+                <div className="flex items-center gap-1.5">
+                  <TextInput
+                    className="w-48 font-mono text-[12px]"
+                    value={ffmpegPath}
+                    onChange={(e) => setFfmpegPath(e.target.value)}
+                    placeholder="ffmpeg"
+                  />
+                  <Button
+                    size="sm"
+                    onClick={async () => {
+                      const picked = await pickFile();
+                      if (picked) void saveFfmpeg(picked);
+                    }}
+                  >
+                    <FolderOpen size={13} />
+                  </Button>
+                  <Button size="sm" variant="primary" onClick={() => void saveFfmpeg(ffmpegPath)}>
+                    {t("common.save")}
+                  </Button>
+                </div>
+              </SettingRow>
+            </div>
+          )}
+
+          {tab === "faces" && (
+            <div className="space-y-2">
+              <SettingRow
+                label="UltraFace-RFB-320 (Detector)"
+                hint={status?.face_models.models_dir}
+              >
+                <Badge tone={status?.face_models.detector_ready ? "success" : "warning"}>
+                  {status?.face_models.detector_ready
+                    ? formatSize(status.face_models.detector_bytes)
+                    : "Not installed"}
+                </Badge>
+              </SettingRow>
+              <SettingRow label="MobileFaceNet (Embedding)">
+                <Badge tone={status?.face_models.embedder_ready ? "success" : "neutral"}>
+                  {status?.face_models.embedder_ready
+                    ? formatSize(status.face_models.embedder_bytes)
+                    : "Optional"}
+                </Badge>
+              </SettingRow>
+              <div className="flex flex-wrap gap-2 pt-3">
+                <Button
+                  variant="primary"
+                  onClick={async () => {
+                    try {
+                      await api.downloadFaceModels();
+                      onRefreshStatus();
+                      toast(t("people.modelsReady"));
+                    } catch (err) {
+                      toast(String(err), "error");
+                    }
+                  }}
+                >
+                  <Download size={14} /> {t("people.downloadModels")}
+                </Button>
+                {status?.face_models.models_dir && (
+                  <Button onClick={() => void revealInDir(status.face_models.models_dir)}>
+                    <FolderOpen size={14} /> {t("settings.openDir")}
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {tab === "cache" && (
+            <div>
+              <SettingRow
+                label={t("settings.ramCache")}
+                hint={
+                  cacheStats
+                    ? t("settings.ramCacheHint", {
+                        used: formatSize(cacheStats.ram_bytes),
+                        budget: formatSize(cacheStats.ram_budget_bytes),
+                        entries: cacheStats.ram_entries,
+                        ramHits: cacheStats.ram_hits,
+                        diskHits: cacheStats.disk_hits,
+                        misses: cacheStats.misses,
+                      })
+                    : undefined
+                }
+              >
+                <Badge tone="success">L1 RAM + L2 SSD</Badge>
+              </SettingRow>
+              <SettingRow
+                label={t("settings.prewarm")}
+                hint={t("settings.prewarmHint", { pending: cacheStats?.unthumbed_count ?? 0 })}
+              >
+                <Button
+                  size="sm"
+                  variant="primary"
+                  busy={prewarming}
+                  onClick={async () => {
+                    setPrewarming(true);
+                    try {
+                      await api.prewarmThumbs();
+                      toast(t("settings.prewarming"));
+                      setTimeout(() => void api.cacheStats().then(setCacheStats), 1500);
+                    } finally {
+                      setPrewarming(false);
+                    }
+                  }}
+                >
+                  {t("settings.prewarm")}
+                </Button>
+              </SettingRow>
+              <SettingRow label={t("settings.dataDir")} hint={status?.data_dir}>
+                {status?.data_dir && (
+                  <Button size="sm" onClick={() => void revealInDir(status.data_dir)}>
+                    <FolderOpen size={13} /> {t("settings.openDir")}
+                  </Button>
+                )}
+              </SettingRow>
+              <SettingRow
+                label={t("settings.cacheDir")}
+                hint={`${status?.cache_dir ?? ""} (${formatSize(cacheStats?.disk_cache_bytes ?? status?.cache_bytes ?? 0)})`}
+              >
+                <div className="flex gap-2">
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    onClick={async () => {
+                      const r = await api.clearThumbCache();
+                      toast(`Freed ${formatSize(r.freed_bytes)}`);
+                      onRefreshStatus();
+                      void api.cacheStats().then(setCacheStats);
+                    }}
+                  >
+                    {t("storage.clearCache")}
+                  </Button>
+                </div>
+              </SettingRow>
+            </div>
+          )}
+
+          {tab === "about" && (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between rounded-xl border border-line bg-bg p-4">
+                <div>
+                  <div className="text-[15px] font-semibold text-fg">
+                    ShibaPix · 小柴相册{" "}
+                    <span className="tabular text-[12px] font-normal text-fg-3">
+                      v{status?.version ?? "0.1.0"}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 text-[12.5px] text-fg-3">{t("app.slogan")}</div>
+                </div>
+                <Button
+                  variant="primary"
+                  busy={updater.phase === "checking"}
+                  onClick={() => void checkForUpdate(true)}
+                >
+                  <RefreshCw size={14} /> {t("update.check")}
+                </Button>
+              </div>
+              {updater.phase === "latest" && (
+                <p className="text-[12px] text-success">{t("update.latest")}</p>
+              )}
+              {updater.phase === "error" && updater.error && (
+                <p className="text-[12px] text-danger">
+                  {t("update.error", { error: updater.error })}
+                </p>
+              )}
+              <div className="max-h-[240px] overflow-y-auto whitespace-pre-wrap rounded-lg border border-line bg-bg p-3 text-[12px] leading-relaxed text-fg-2">
+                {CHANGELOG}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </Modal>
+  );
+}

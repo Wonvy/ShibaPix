@@ -1,0 +1,278 @@
+import { useState } from "react";
+import { type Album, api, type MediaItem, type StorageLocation } from "../lib/api";
+import { previewRename } from "../lib/format";
+import { useT } from "../lib/i18n";
+import { toast } from "./Toast";
+import { Button, Field, Modal, Select, TextInput } from "./ui";
+
+export type BatchModalState =
+  | { kind: "album"; ids: string[] }
+  | { kind: "rename"; ids: string[] }
+  | { kind: "transfer"; ids: string[] }
+  | { kind: "delete"; ids: string[] }
+  | null;
+
+interface BatchDialogsProps {
+  modal: BatchModalState;
+  items: MediaItem[];
+  albums: Album[];
+  storages: StorageLocation[];
+  onClose: () => void;
+  onDone: () => void;
+}
+
+export function BatchDialogs({
+  modal,
+  items,
+  albums,
+  storages,
+  onClose,
+  onDone,
+}: BatchDialogsProps) {
+  const t = useT();
+  const [albumId, setAlbumId] = useState(albums[0]?.id ?? "__new__");
+  const [newAlbumName, setNewAlbumName] = useState("");
+  const [renamePattern, setRenamePattern] = useState("{date}_{index}");
+  const [targetStorageId, setTargetStorageId] = useState(storages[0]?.id ?? "");
+  const [transferAction, setTransferAction] = useState<"copy" | "archive" | "migrate">("copy");
+  const [deleteMode, setDeleteMode] = useState<"trash" | "index_only" | "permanent">("trash");
+  const [busy, setBusy] = useState(false);
+
+  if (!modal) return null;
+
+  const targetItems = items.filter((m) => modal.ids.includes(m.id));
+
+  const submitAlbum = async () => {
+    setBusy(true);
+    try {
+      let target = albumId;
+      if (target === "__new__" || !target) {
+        if (!newAlbumName.trim()) return;
+        const created = await api.createAlbum(newAlbumName.trim());
+        target = created.id;
+      }
+      await api.addToAlbum(target, modal.ids);
+      toast(t("common.done"));
+      onDone();
+      onClose();
+    } catch (err) {
+      toast(String(err), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submitRename = async () => {
+    if (!renamePattern.trim()) return;
+    setBusy(true);
+    try {
+      const res = await api.batchRename(modal.ids, renamePattern.trim());
+      toast(`Renamed ${res.succeeded}${res.failed.length ? `, failed ${res.failed.length}` : ""}`);
+      onDone();
+      onClose();
+    } catch (err) {
+      toast(String(err), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submitTransfer = async () => {
+    const dest = targetStorageId || storages[0]?.id;
+    if (!dest) return;
+    setBusy(true);
+    try {
+      await api.transferStorage(modal.ids, dest, transferAction);
+      toast(`${modal.ids.length} transfer tasks queued`);
+      onDone();
+      onClose();
+    } catch (err) {
+      toast(String(err), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submitDelete = async () => {
+    setBusy(true);
+    try {
+      const res = await api.batchDelete(modal.ids, deleteMode);
+      toast(`Deleted ${res.succeeded}`);
+      onDone();
+      onClose();
+    } catch (err) {
+      toast(String(err), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (modal.kind === "album") {
+    return (
+      <Modal
+        open
+        onClose={onClose}
+        title={t("batch.addToAlbum")}
+        width="max-w-sm"
+        footer={
+          <>
+            <Button variant="ghost" onClick={onClose}>
+              {t("common.cancel")}
+            </Button>
+            <Button variant="primary" busy={busy} onClick={() => void submitAlbum()}>
+              {t("common.confirm")}
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <Select value={albumId} onChange={(e) => setAlbumId(e.target.value)}>
+            {albums.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.name} ({a.item_count})
+              </option>
+            ))}
+            <option value="__new__">+ {t("albums.create")}</option>
+          </Select>
+          {(albumId === "__new__" || albums.length === 0) && (
+            <TextInput
+              autoFocus
+              value={newAlbumName}
+              onChange={(e) => setNewAlbumName(e.target.value)}
+              placeholder={t("albums.name")}
+            />
+          )}
+        </div>
+      </Modal>
+    );
+  }
+
+  if (modal.kind === "rename") {
+    return (
+      <Modal
+        open
+        onClose={onClose}
+        title={t("rename.title")}
+        width="max-w-md"
+        footer={
+          <>
+            <Button variant="ghost" onClick={onClose}>
+              {t("common.cancel")}
+            </Button>
+            <Button variant="primary" busy={busy} onClick={() => void submitRename()}>
+              {t("common.apply")}
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <Field label={t("rename.pattern")} hint={t("rename.hint")}>
+            <TextInput value={renamePattern} onChange={(e) => setRenamePattern(e.target.value)} />
+          </Field>
+          <div>
+            <div className="mb-1.5 text-[12px] font-medium text-fg-2">{t("rename.preview")}</div>
+            <div className="space-y-1 rounded-lg border border-line bg-bg p-2.5 font-mono text-[11.5px]">
+              {targetItems.slice(0, 5).map((item, idx) => (
+                <div key={item.id} className="flex items-center gap-2 truncate">
+                  <span className="truncate text-fg-3">{item.file_name}</span>
+                  <span className="text-fg-4">→</span>
+                  <span className="truncate text-accent">
+                    {previewRename(item, renamePattern, idx)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </Modal>
+    );
+  }
+
+  if (modal.kind === "transfer") {
+    return (
+      <Modal
+        open
+        onClose={onClose}
+        title={t("storage.transferTitle")}
+        width="max-w-md"
+        footer={
+          <>
+            <Button variant="ghost" onClick={onClose}>
+              {t("common.cancel")}
+            </Button>
+            <Button variant="primary" busy={busy} onClick={() => void submitTransfer()}>
+              {t("common.confirm")}
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <Field label={t("storage.transferTarget")}>
+            <Select
+              value={targetStorageId || storages[0]?.id || ""}
+              onChange={(e) => setTargetStorageId(e.target.value)}
+            >
+              {storages.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name} ({s.kind.toUpperCase()})
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field label={t("storage.transferMode")}>
+            <Select
+              value={transferAction}
+              onChange={(e) => setTransferAction(e.target.value as "copy" | "archive" | "migrate")}
+            >
+              <option value="copy">{t("storage.modeCopy")}</option>
+              <option value="archive">{t("storage.modeArchive")}</option>
+              <option value="migrate">{t("storage.modeMigrate")}</option>
+            </Select>
+          </Field>
+        </div>
+      </Modal>
+    );
+  }
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={t("delete.title", { n: modal.ids.length })}
+      width="max-w-md"
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            {t("common.cancel")}
+          </Button>
+          <Button variant="danger" busy={busy} onClick={() => void submitDelete()}>
+            {t("common.delete")}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-2.5">
+        {(
+          [
+            ["trash", t("delete.modeTrash")],
+            ["index_only", t("delete.modeIndex")],
+            ["permanent", t("delete.modePermanent")],
+          ] as const
+        ).map(([val, label]) => (
+          <label
+            key={val}
+            className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-line bg-bg px-3 py-2.5 text-[13px] hover:border-line-strong"
+          >
+            <input
+              type="radio"
+              name="delete-mode"
+              checked={deleteMode === val}
+              onChange={() => setDeleteMode(val)}
+            />
+            <span className={val === "permanent" ? "text-danger" : "text-fg"}>{label}</span>
+          </label>
+        ))}
+      </div>
+    </Modal>
+  );
+}

@@ -1,0 +1,1477 @@
+pub mod models;
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use chrono::Utc;
+pub use models::*;
+use rusqlite::{Connection, OptionalExtension, params};
+use thiserror::Error;
+use uuid::Uuid;
+
+#[derive(Debug, Error)]
+pub enum StoreError {
+    #[error("sqlite error: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("json error: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("not found: {0}")]
+    NotFound(String),
+}
+
+pub type Result<T> = std::result::Result<T, StoreError>;
+
+pub struct Store {
+    conn: Connection,
+}
+
+impl Store {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        if let Some(parent) = path.as_ref().parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let conn = Connection::open(path)?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "cache_size", -32000)?;
+        let store = Self { conn };
+        store.migrate()?;
+        Ok(store)
+    }
+
+    pub fn open_in_memory() -> Result<Self> {
+        let conn = Connection::open_in_memory()?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        let store = Self { conn };
+        store.migrate()?;
+        Ok(store)
+    }
+
+    fn migrate(&self) -> Result<()> {
+        self.conn.execute_batch(
+            r#"
+            CREATE TABLE IF NOT EXISTS storages (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                mode TEXT NOT NULL DEFAULT 'reference',
+                root_path TEXT NOT NULL,
+                config_json TEXT NOT NULL DEFAULT '{}',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                last_scanned_at INTEGER,
+                created_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS media_items (
+                id TEXT PRIMARY KEY,
+                storage_id TEXT NOT NULL REFERENCES storages(id) ON DELETE CASCADE,
+                rel_path TEXT NOT NULL,
+                abs_path TEXT NOT NULL,
+                file_name TEXT NOT NULL,
+                media_type TEXT NOT NULL,
+                format TEXT NOT NULL,
+                mime_type TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                width INTEGER NOT NULL DEFAULT 0,
+                height INTEGER NOT NULL DEFAULT 0,
+                duration_ms INTEGER,
+                taken_at INTEGER NOT NULL,
+                modified_at INTEGER NOT NULL,
+                created_at INTEGER NOT NULL,
+                camera_make TEXT,
+                camera_model TEXT,
+                lens_model TEXT,
+                iso INTEGER,
+                aperture TEXT,
+                shutter_speed TEXT,
+                focal_length TEXT,
+                gps_lat REAL,
+                gps_lon REAL,
+                video_codec TEXT,
+                audio_codec TEXT,
+                bitrate INTEGER,
+                sha256 TEXT,
+                dhash TEXT,
+                is_favorite INTEGER NOT NULL DEFAULT 0,
+                rating INTEGER NOT NULL DEFAULT 0,
+                thumb_ready INTEGER NOT NULL DEFAULT 0,
+                faces_scanned INTEGER NOT NULL DEFAULT 0,
+                compressed_path TEXT,
+                compressed_size INTEGER,
+                original_cleaned INTEGER NOT NULL DEFAULT 0,
+                deleted INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(storage_id, rel_path)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_media_taken ON media_items(deleted, taken_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_media_storage ON media_items(storage_id, deleted);
+            CREATE INDEX IF NOT EXISTS idx_media_sha256 ON media_items(sha256);
+            CREATE INDEX IF NOT EXISTS idx_media_dhash ON media_items(dhash);
+            CREATE INDEX IF NOT EXISTS idx_media_fav ON media_items(deleted, is_favorite);
+            CREATE INDEX IF NOT EXISTS idx_media_type ON media_items(deleted, media_type);
+            CREATE INDEX IF NOT EXISTS idx_media_faces_scanned ON media_items(deleted, media_type, faces_scanned);
+            CREATE INDEX IF NOT EXISTS idx_media_gps ON media_items(deleted, gps_lat, gps_lon);
+
+            CREATE TABLE IF NOT EXISTS albums (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                cover_media_id TEXT REFERENCES media_items(id) ON DELETE SET NULL,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS album_media (
+                album_id TEXT NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
+                media_id TEXT NOT NULL REFERENCES media_items(id) ON DELETE CASCADE,
+                added_at INTEGER NOT NULL,
+                PRIMARY KEY (album_id, media_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS persons (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                cover_face_id TEXT,
+                is_hidden INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS faces (
+                id TEXT PRIMARY KEY,
+                media_id TEXT NOT NULL REFERENCES media_items(id) ON DELETE CASCADE,
+                person_id TEXT REFERENCES persons(id) ON DELETE SET NULL,
+                bbox_x REAL NOT NULL,
+                bbox_y REAL NOT NULL,
+                bbox_w REAL NOT NULL,
+                bbox_h REAL NOT NULL,
+                confidence REAL NOT NULL,
+                embedding BLOB NOT NULL,
+                crop_path TEXT,
+                created_at INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_faces_media ON faces(media_id);
+            CREATE INDEX IF NOT EXISTS idx_faces_person ON faces(person_id);
+
+            CREATE TABLE IF NOT EXISTS jobs (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                status TEXT NOT NULL,
+                media_id TEXT REFERENCES media_items(id) ON DELETE SET NULL,
+                storage_id TEXT,
+                target_storage_id TEXT,
+                params_json TEXT NOT NULL DEFAULT '{}',
+                progress REAL NOT NULL DEFAULT 0,
+                input_bytes INTEGER NOT NULL DEFAULT 0,
+                output_bytes INTEGER NOT NULL DEFAULT 0,
+                output_path TEXT,
+                original_retained INTEGER NOT NULL DEFAULT 1,
+                retries INTEGER NOT NULL DEFAULT 0,
+                error TEXT,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value_json TEXT NOT NULL
+            );
+            "#,
+        )?;
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // Storages
+    // -----------------------------------------------------------------------
+
+    pub fn add_storage(&self, input: NewStorage) -> Result<StorageLocation> {
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().timestamp();
+        let cfg = serde_json::to_string(&input.config)?;
+        self.conn.execute(
+            "INSERT INTO storages (id, name, kind, mode, root_path, config_json, enabled, created_at)
+             VALUES (?1, ?2, ?3, 'reference', ?4, ?5, 1, ?6)",
+            params![id, input.name, input.kind.as_str(), input.root_path, cfg, now],
+        )?;
+        self.get_storage(&id)
+    }
+
+    pub fn get_storage(&self, id: &str) -> Result<StorageLocation> {
+        self.conn
+            .query_row(
+                r#"
+                SELECT s.id, s.name, s.kind, s.mode, s.root_path, s.config_json,
+                       s.enabled, s.last_scanned_at, s.created_at,
+                       COUNT(m.id) AS item_count,
+                       COALESCE(SUM(m.size_bytes), 0) AS total_bytes
+                FROM storages s
+                LEFT JOIN media_items m ON m.storage_id = s.id AND m.deleted = 0
+                WHERE s.id = ?1
+                GROUP BY s.id
+                "#,
+                params![id],
+                row_to_storage,
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(format!("storage {id}")))
+    }
+
+    pub fn list_storages(&self) -> Result<Vec<StorageLocation>> {
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT s.id, s.name, s.kind, s.mode, s.root_path, s.config_json,
+                   s.enabled, s.last_scanned_at, s.created_at,
+                   COUNT(m.id) AS item_count,
+                   COALESCE(SUM(m.size_bytes), 0) AS total_bytes
+            FROM storages s
+            LEFT JOIN media_items m ON m.storage_id = s.id AND m.deleted = 0
+            GROUP BY s.id
+            ORDER BY s.created_at ASC
+            "#,
+        )?;
+        let rows = stmt.query_map([], row_to_storage)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn update_storage_scanned(&self, id: &str) -> Result<()> {
+        let now = Utc::now().timestamp();
+        self.conn.execute(
+            "UPDATE storages SET last_scanned_at = ?1 WHERE id = ?2",
+            params![now, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_storage(&self, id: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM storages WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // Media Items
+    // -----------------------------------------------------------------------
+
+    pub fn upsert_media(&self, item: &MediaItem) -> Result<String> {
+        let existing: Option<(String, i64, i64)> = self
+            .conn
+            .query_row(
+                "SELECT id, size_bytes, modified_at FROM media_items WHERE storage_id = ?1 AND rel_path = ?2",
+                params![item.storage_id, item.rel_path],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+
+        if let Some((existing_id, old_size, old_mtime)) = existing {
+            if old_size == item.size_bytes && old_mtime == item.modified_at {
+                // Ensure not marked deleted if re-discovered
+                self.conn.execute(
+                    "UPDATE media_items SET deleted = 0, abs_path = ?1 WHERE id = ?2",
+                    params![item.abs_path, existing_id],
+                )?;
+                return Ok(existing_id);
+            }
+            self.conn.execute(
+                r#"
+                UPDATE media_items SET
+                    abs_path = ?1, file_name = ?2, media_type = ?3, format = ?4, mime_type = ?5,
+                    size_bytes = ?6, width = ?7, height = ?8, duration_ms = ?9,
+                    taken_at = ?10, modified_at = ?11,
+                    camera_make = ?12, camera_model = ?13, lens_model = ?14,
+                    iso = ?15, aperture = ?16, shutter_speed = ?17, focal_length = ?18,
+                    gps_lat = ?19, gps_lon = ?20,
+                    video_codec = ?21, audio_codec = ?22, bitrate = ?23,
+                    sha256 = COALESCE(?24, sha256), dhash = COALESCE(?25, dhash),
+                    deleted = 0
+                WHERE id = ?26
+                "#,
+                params![
+                    item.abs_path,
+                    item.file_name,
+                    item.media_type,
+                    item.format,
+                    item.mime_type,
+                    item.size_bytes,
+                    item.width,
+                    item.height,
+                    item.duration_ms,
+                    item.taken_at,
+                    item.modified_at,
+                    item.camera_make,
+                    item.camera_model,
+                    item.lens_model,
+                    item.iso,
+                    item.aperture,
+                    item.shutter_speed,
+                    item.focal_length,
+                    item.gps_lat,
+                    item.gps_lon,
+                    item.video_codec,
+                    item.audio_codec,
+                    item.bitrate,
+                    item.sha256,
+                    item.dhash,
+                    existing_id,
+                ],
+            )?;
+            return Ok(existing_id);
+        }
+
+        self.conn.execute(
+            r#"
+            INSERT INTO media_items (
+                id, storage_id, rel_path, abs_path, file_name, media_type, format, mime_type,
+                size_bytes, width, height, duration_ms, taken_at, modified_at, created_at,
+                camera_make, camera_model, lens_model, iso, aperture, shutter_speed, focal_length,
+                gps_lat, gps_lon, video_codec, audio_codec, bitrate, sha256, dhash,
+                is_favorite, rating, thumb_ready, faces_scanned
+            ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
+                ?9, ?10, ?11, ?12, ?13, ?14, ?15,
+                ?16, ?17, ?18, ?19, ?20, ?21, ?22,
+                ?23, ?24, ?25, ?26, ?27, ?28, ?29,
+                ?30, ?31, ?32, ?33
+            )
+            "#,
+            params![
+                item.id,
+                item.storage_id,
+                item.rel_path,
+                item.abs_path,
+                item.file_name,
+                item.media_type,
+                item.format,
+                item.mime_type,
+                item.size_bytes,
+                item.width,
+                item.height,
+                item.duration_ms,
+                item.taken_at,
+                item.modified_at,
+                item.created_at,
+                item.camera_make,
+                item.camera_model,
+                item.lens_model,
+                item.iso,
+                item.aperture,
+                item.shutter_speed,
+                item.focal_length,
+                item.gps_lat,
+                item.gps_lon,
+                item.video_codec,
+                item.audio_codec,
+                item.bitrate,
+                item.sha256,
+                item.dhash,
+                item.is_favorite as i32,
+                item.rating,
+                item.thumb_ready as i32,
+                item.faces_scanned as i32,
+            ],
+        )?;
+        Ok(item.id.clone())
+    }
+
+    pub fn get_media(&self, id: &str) -> Result<MediaItem> {
+        self.conn
+            .query_row(
+                &format!("SELECT {MEDIA_COLS} FROM media_items m WHERE m.id = ?1"),
+                params![id],
+                row_to_media,
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(format!("media {id}")))
+    }
+
+    pub fn list_media(&self, filter: &MediaFilter) -> Result<Vec<MediaItem>> {
+        let mut sql = format!("SELECT {MEDIA_COLS} FROM media_items m");
+        let mut joins = Vec::new();
+        let mut conds = vec!["m.deleted = 0".to_string()];
+        let mut values: Vec<rusqlite::types::Value> = Vec::new();
+
+        if let Some(album_id) = &filter.album_id {
+            joins.push("JOIN album_media am ON am.media_id = m.id".to_string());
+            conds.push("am.album_id = ?".to_string());
+            values.push(album_id.clone().into());
+        }
+        if let Some(person_id) = &filter.person_id {
+            joins.push("JOIN (SELECT DISTINCT media_id FROM faces WHERE person_id = ?) pf ON pf.media_id = m.id".to_string());
+            values.push(person_id.clone().into());
+        }
+        if let Some(storage_id) = &filter.storage_id {
+            conds.push("m.storage_id = ?".to_string());
+            values.push(storage_id.clone().into());
+        }
+        if let Some(media_type) = &filter.media_type {
+            if !media_type.is_empty() && media_type != "all" {
+                conds.push("m.media_type = ?".to_string());
+                values.push(media_type.clone().into());
+            }
+        }
+        if let Some(format) = &filter.format {
+            if !format.is_empty() && format != "all" {
+                conds.push("m.format = ?".to_string());
+                values.push(format.to_lowercase().into());
+            }
+        }
+        if filter.favorites_only == Some(true) {
+            conds.push("m.is_favorite = 1".to_string());
+        }
+        if let Some(q) = &filter.query {
+            let trimmed = q.trim();
+            if !trimmed.is_empty() {
+                let pattern = format!("%{trimmed}%");
+                conds.push(
+                    "(m.file_name LIKE ? OR m.rel_path LIKE ? OR COALESCE(m.camera_model,'') LIKE ? OR COALESCE(m.camera_make,'') LIKE ? OR EXISTS (SELECT 1 FROM faces f JOIN persons p ON p.id = f.person_id WHERE f.media_id = m.id AND p.name LIKE ?))"
+                        .to_string(),
+                );
+                for _ in 0..5 {
+                    values.push(pattern.clone().into());
+                }
+            }
+        }
+        if let Some(year) = filter.year {
+            conds.push("CAST(strftime('%Y', m.taken_at, 'unixepoch', 'localtime') AS INTEGER) = ?".to_string());
+            values.push((year as i64).into());
+        }
+        if let Some(month) = filter.month {
+            conds.push("CAST(strftime('%m', m.taken_at, 'unixepoch', 'localtime') AS INTEGER) = ?".to_string());
+            values.push((month as i64).into());
+        }
+
+        if !joins.is_empty() {
+            sql.push(' ');
+            sql.push_str(&joins.join(" "));
+        }
+        sql.push_str(" WHERE ");
+        sql.push_str(&conds.join(" AND "));
+
+        let order = match filter.sort.as_deref() {
+            Some("taken_asc") => "m.taken_at ASC, m.file_name ASC",
+            Some("size_desc") => "m.size_bytes DESC, m.taken_at DESC",
+            Some("name_asc") => "m.file_name ASC",
+            _ => "m.taken_at DESC, m.created_at DESC",
+        };
+        sql.push_str(" ORDER BY ");
+        sql.push_str(order);
+
+        let limit = filter.limit.unwrap_or(5000).clamp(1, 50_000);
+        let offset = filter.offset.unwrap_or(0).max(0);
+        sql.push_str(&format!(" LIMIT {limit} OFFSET {offset}"));
+
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(values), row_to_media)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn timeline_buckets(&self) -> Result<Vec<TimelineBucket>> {
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT
+                CAST(strftime('%Y', taken_at, 'unixepoch', 'localtime') AS INTEGER) AS y,
+                CAST(strftime('%m', taken_at, 'unixepoch', 'localtime') AS INTEGER) AS m,
+                COUNT(*) AS cnt
+            FROM media_items
+            WHERE deleted = 0
+            GROUP BY y, m
+            ORDER BY y DESC, m DESC
+            "#,
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(TimelineBucket {
+                year: r.get(0)?,
+                month: r.get(1)?,
+                count: r.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Return all geotagged media items with lightweight fields for fast Map View rendering.
+    pub fn list_geo_points(&self, storage_id: Option<&str>) -> Result<Vec<GeoMediaPoint>> {
+        let (sql, params_vec): (&str, Vec<rusqlite::types::Value>) = match storage_id {
+            Some(sid) => (
+                "SELECT id, file_name, media_type, taken_at, gps_lat, gps_lon, width, height, is_favorite
+                 FROM media_items
+                 WHERE deleted = 0 AND storage_id = ?1 AND gps_lat IS NOT NULL AND gps_lon IS NOT NULL
+                   AND gps_lat BETWEEN -90.0 AND 90.0 AND gps_lon BETWEEN -180.0 AND 180.0
+                 ORDER BY taken_at DESC",
+                vec![sid.to_string().into()],
+            ),
+            None => (
+                "SELECT id, file_name, media_type, taken_at, gps_lat, gps_lon, width, height, is_favorite
+                 FROM media_items
+                 WHERE deleted = 0 AND gps_lat IS NOT NULL AND gps_lon IS NOT NULL
+                   AND gps_lat BETWEEN -90.0 AND 90.0 AND gps_lon BETWEEN -180.0 AND 180.0
+                 ORDER BY taken_at DESC",
+                vec![],
+            ),
+        };
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(params_vec), |r| {
+            Ok(GeoMediaPoint {
+                id: r.get(0)?,
+                file_name: r.get(1)?,
+                media_type: r.get(2)?,
+                taken_at: r.get(3)?,
+                gps_lat: r.get(4)?,
+                gps_lon: r.get(5)?,
+                width: r.get(6)?,
+                height: r.get(7)?,
+                is_favorite: r.get::<_, i32>(8)? != 0,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Manually assign or update GPS coordinates for a media item (e.g. from Map View or Inspector).
+    pub fn set_media_gps(&self, ids: &[String], lat: Option<f64>, lon: Option<f64>) -> Result<usize> {
+        let mut changed = 0;
+        for id in ids {
+            changed += self.conn.execute(
+                "UPDATE media_items SET gps_lat = ?1, gps_lon = ?2 WHERE id = ?3",
+                params![lat, lon, id],
+            )?;
+        }
+        Ok(changed)
+    }
+
+    /// Snapshot of existing (rel_path -> (id, size_bytes, modified_at, thumb_ready)) in a storage
+    /// so incremental re-scans can skip unchanged files without re-reading them from HDD / NAS!
+    pub fn storage_file_index(&self, storage_id: &str) -> Result<HashMap<String, (String, i64, i64, bool)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT rel_path, id, size_bytes, modified_at, thumb_ready FROM media_items WHERE storage_id = ?1 AND deleted = 0",
+        )?;
+        let mut map = HashMap::new();
+        let rows = stmt.query_map(params![storage_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, i32>(4)? != 0,
+            ))
+        })?;
+        for row in rows {
+            let (rel, id, size, mtime, thumb_ready) = row?;
+            map.insert(rel, (id, size, mtime, thumb_ready));
+        }
+        Ok(map)
+    }
+
+    /// List items whose small thumbnail has not been generated yet (for background pre-warming).
+    pub fn list_unthumbed_media(&self, limit: i64) -> Result<Vec<MediaItem>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {MEDIA_COLS} FROM media_items m WHERE m.deleted = 0 AND m.thumb_ready = 0 ORDER BY m.taken_at DESC LIMIT ?1"
+        ))?;
+        let rows = stmt.query_map(params![limit], row_to_media)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn set_favorite(&self, ids: &[String], favorite: bool) -> Result<usize> {
+        let mut changed = 0;
+        for id in ids {
+            changed += self.conn.execute(
+                "UPDATE media_items SET is_favorite = ?1 WHERE id = ?2",
+                params![favorite as i32, id],
+            )?;
+        }
+        Ok(changed)
+    }
+
+    pub fn mark_thumb_ready(&self, id: &str, ready: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE media_items SET thumb_ready = ?1 WHERE id = ?2",
+            params![ready as i32, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_media_path(&self, id: &str, storage_id: &str, rel_path: &str, abs_path: &str, file_name: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE media_items SET storage_id = ?1, rel_path = ?2, abs_path = ?3, file_name = ?4 WHERE id = ?5",
+            params![storage_id, rel_path, abs_path, file_name, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn mark_media_compressed(&self, id: &str, compressed_path: &str, compressed_size: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE media_items SET compressed_path = ?1, compressed_size = ?2, original_cleaned = 0 WHERE id = ?3",
+            params![compressed_path, compressed_size, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn mark_original_cleaned(&self, id: &str, new_abs_path: &str, new_rel_path: &str, new_file_name: &str, new_size: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE media_items SET abs_path = ?1, rel_path = ?2, file_name = ?3, size_bytes = ?4, original_cleaned = 1, compressed_path = NULL WHERE id = ?5",
+            params![new_abs_path, new_rel_path, new_file_name, new_size, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn mark_media_deleted(&self, ids: &[String]) -> Result<usize> {
+        let mut count = 0;
+        for id in ids {
+            count += self.conn.execute(
+                "DELETE FROM media_items WHERE id = ?1",
+                params![id],
+            )?;
+        }
+        Ok(count)
+    }
+
+    pub fn prune_missing_in_storage(&self, storage_id: &str, seen_rel_paths: &std::collections::HashSet<String>) -> Result<usize> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, rel_path FROM media_items WHERE storage_id = ?1 AND deleted = 0",
+        )?;
+        let existing: Vec<(String, String)> = stmt
+            .query_map(params![storage_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut removed = 0;
+        for (id, rel) in existing {
+            if !seen_rel_paths.contains(&rel) {
+                self.conn.execute("UPDATE media_items SET deleted = 1 WHERE id = ?1", params![id])?;
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
+    pub fn list_unscanned_for_faces(&self, limit: i64) -> Result<Vec<MediaItem>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {MEDIA_COLS} FROM media_items m WHERE m.deleted = 0 AND m.media_type = 'image' AND m.faces_scanned = 0 ORDER BY m.taken_at DESC LIMIT ?1"
+        ))?;
+        let rows = stmt.query_map(params![limit], row_to_media)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn mark_faces_scanned(&self, media_id: &str, scanned: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE media_items SET faces_scanned = ?1 WHERE id = ?2",
+            params![scanned as i32, media_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn reset_faces_scanned(&self) -> Result<()> {
+        self.conn.execute("UPDATE media_items SET faces_scanned = 0", [])?;
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // Albums
+    // -----------------------------------------------------------------------
+
+    pub fn create_album(&self, name: &str, description: &str) -> Result<Album> {
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().timestamp();
+        self.conn.execute(
+            "INSERT INTO albums (id, name, description, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, name, description, now, now],
+        )?;
+        self.get_album(&id)
+    }
+
+    pub fn get_album(&self, id: &str) -> Result<Album> {
+        self.conn
+            .query_row(
+                r#"
+                SELECT a.id, a.name, a.description,
+                       COALESCE(a.cover_media_id, (
+                           SELECT am2.media_id FROM album_media am2
+                           JOIN media_items m2 ON m2.id = am2.media_id AND m2.deleted = 0
+                           WHERE am2.album_id = a.id ORDER BY am2.added_at DESC LIMIT 1
+                       )) AS cover_id,
+                       COUNT(m.id) AS item_count,
+                       a.created_at, a.updated_at
+                FROM albums a
+                LEFT JOIN album_media am ON am.album_id = a.id
+                LEFT JOIN media_items m ON m.id = am.media_id AND m.deleted = 0
+                WHERE a.id = ?1
+                GROUP BY a.id
+                "#,
+                params![id],
+                row_to_album,
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(format!("album {id}")))
+    }
+
+    pub fn list_albums(&self) -> Result<Vec<Album>> {
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT a.id, a.name, a.description,
+                   COALESCE(a.cover_media_id, (
+                       SELECT am2.media_id FROM album_media am2
+                       JOIN media_items m2 ON m2.id = am2.media_id AND m2.deleted = 0
+                       WHERE am2.album_id = a.id ORDER BY am2.added_at DESC LIMIT 1
+                   )) AS cover_id,
+                   COUNT(m.id) AS item_count,
+                   a.created_at, a.updated_at
+            FROM albums a
+            LEFT JOIN album_media am ON am.album_id = a.id
+            LEFT JOIN media_items m ON m.id = am.media_id AND m.deleted = 0
+            GROUP BY a.id
+            ORDER BY a.updated_at DESC
+            "#,
+        )?;
+        let rows = stmt.query_map([], row_to_album)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn rename_album(&self, id: &str, name: &str, description: Option<&str>) -> Result<Album> {
+        let now = Utc::now().timestamp();
+        if let Some(desc) = description {
+            self.conn.execute(
+                "UPDATE albums SET name = ?1, description = ?2, updated_at = ?3 WHERE id = ?4",
+                params![name, desc, now, id],
+            )?;
+        } else {
+            self.conn.execute(
+                "UPDATE albums SET name = ?1, updated_at = ?2 WHERE id = ?3",
+                params![name, now, id],
+            )?;
+        }
+        self.get_album(id)
+    }
+
+    pub fn delete_album(&self, id: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM albums WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn add_to_album(&self, album_id: &str, media_ids: &[String]) -> Result<usize> {
+        let now = Utc::now().timestamp();
+        let mut added = 0;
+        for mid in media_ids {
+            added += self.conn.execute(
+                "INSERT OR IGNORE INTO album_media (album_id, media_id, added_at) VALUES (?1, ?2, ?3)",
+                params![album_id, mid, now],
+            )?;
+        }
+        self.conn.execute(
+            "UPDATE albums SET updated_at = ?1 WHERE id = ?2",
+            params![now, album_id],
+        )?;
+        Ok(added)
+    }
+
+    pub fn remove_from_album(&self, album_id: &str, media_ids: &[String]) -> Result<usize> {
+        let now = Utc::now().timestamp();
+        let mut removed = 0;
+        for mid in media_ids {
+            removed += self.conn.execute(
+                "DELETE FROM album_media WHERE album_id = ?1 AND media_id = ?2",
+                params![album_id, mid],
+            )?;
+        }
+        self.conn.execute(
+            "UPDATE albums SET updated_at = ?1 WHERE id = ?2",
+            params![now, album_id],
+        )?;
+        Ok(removed)
+    }
+
+    pub fn albums_for_media(&self, media_id: &str) -> Result<Vec<Album>> {
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT a.id, a.name, a.description, a.cover_media_id,
+                   (SELECT COUNT(*) FROM album_media am2 WHERE am2.album_id = a.id) AS item_count,
+                   a.created_at, a.updated_at
+            FROM albums a
+            JOIN album_media am ON am.album_id = a.id
+            WHERE am.media_id = ?1
+            ORDER BY a.name ASC
+            "#,
+        )?;
+        let rows = stmt.query_map(params![media_id], row_to_album)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    // -----------------------------------------------------------------------
+    // Faces & Persons
+    // -----------------------------------------------------------------------
+
+    pub fn insert_face(
+        &self,
+        id: &str,
+        media_id: &str,
+        person_id: Option<&str>,
+        bbox: [f32; 4],
+        confidence: f32,
+        embedding: &[f32],
+        crop_path: Option<&str>,
+    ) -> Result<()> {
+        let now = Utc::now().timestamp();
+        let blob = floats_to_bytes(embedding);
+        self.conn.execute(
+            r#"
+            INSERT INTO faces (id, media_id, person_id, bbox_x, bbox_y, bbox_w, bbox_h, confidence, embedding, crop_path, created_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+            "#,
+            params![
+                id,
+                media_id,
+                person_id,
+                bbox[0],
+                bbox[1],
+                bbox[2],
+                bbox[3],
+                confidence,
+                blob,
+                crop_path,
+                now
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_faces_for_media(&self, media_id: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM faces WHERE media_id = ?1", params![media_id])?;
+        Ok(())
+    }
+
+    pub fn get_face_crop_path(&self, face_id: &str) -> Result<Option<String>> {
+        let path: Option<Option<String>> = self
+            .conn
+            .query_row("SELECT crop_path FROM faces WHERE id = ?1", params![face_id], |r| r.get(0))
+            .optional()?;
+        Ok(path.flatten())
+    }
+
+    pub fn list_faces_for_media(&self, media_id: &str) -> Result<Vec<FaceDetection>> {
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT f.id, f.media_id, f.person_id, p.name,
+                   f.bbox_x, f.bbox_y, f.bbox_w, f.bbox_h, f.confidence, f.crop_path, f.created_at
+            FROM faces f
+            LEFT JOIN persons p ON p.id = f.person_id
+            WHERE f.media_id = ?1
+            ORDER BY f.bbox_x ASC
+            "#,
+        )?;
+        let rows = stmt.query_map(params![media_id], |r| {
+            Ok(FaceDetection {
+                id: r.get(0)?,
+                media_id: r.get(1)?,
+                person_id: r.get(2)?,
+                person_name: r.get(3)?,
+                bbox_x: r.get(4)?,
+                bbox_y: r.get(5)?,
+                bbox_w: r.get(6)?,
+                bbox_h: r.get(7)?,
+                confidence: r.get(8)?,
+                crop_path: r.get(9)?,
+                created_at: r.get(10)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn list_all_face_embeddings(&self) -> Result<Vec<FaceEmbeddingRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT f.id, f.media_id, f.person_id, f.embedding FROM faces f JOIN media_items m ON m.id = f.media_id AND m.deleted = 0",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let blob: Vec<u8> = r.get(3)?;
+            Ok(FaceEmbeddingRow {
+                face_id: r.get(0)?,
+                media_id: r.get(1)?,
+                person_id: r.get(2)?,
+                embedding: bytes_to_floats(&blob),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn create_person(&self, name: &str, cover_face_id: Option<&str>) -> Result<Person> {
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().timestamp();
+        self.conn.execute(
+            "INSERT INTO persons (id, name, cover_face_id, is_hidden, created_at, updated_at) VALUES (?1, ?2, ?3, 0, ?4, ?5)",
+            params![id, name, cover_face_id, now, now],
+        )?;
+        self.get_person(&id)
+    }
+
+    pub fn get_person(&self, id: &str) -> Result<Person> {
+        self.conn
+            .query_row(
+                r#"
+                SELECT p.id, p.name,
+                       COALESCE(p.cover_face_id, (SELECT f2.id FROM faces f2 WHERE f2.person_id = p.id ORDER BY f2.confidence DESC LIMIT 1)) AS cover_id,
+                       COUNT(f.id) AS face_count,
+                       COUNT(DISTINCT f.media_id) AS media_count,
+                       p.is_hidden, p.created_at, p.updated_at
+                FROM persons p
+                LEFT JOIN faces f ON f.person_id = p.id
+                WHERE p.id = ?1
+                GROUP BY p.id
+                "#,
+                params![id],
+                row_to_person,
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(format!("person {id}")))
+    }
+
+    pub fn list_persons(&self, include_hidden: bool) -> Result<Vec<Person>> {
+        let where_clause = if include_hidden {
+            ""
+        } else {
+            "WHERE p.is_hidden = 0"
+        };
+        let mut stmt = self.conn.prepare(&format!(
+            r#"
+            SELECT p.id, p.name,
+                   COALESCE(p.cover_face_id, (SELECT f2.id FROM faces f2 WHERE f2.person_id = p.id ORDER BY f2.confidence DESC LIMIT 1)) AS cover_id,
+                   COUNT(f.id) AS face_count,
+                   COUNT(DISTINCT f.media_id) AS media_count,
+                   p.is_hidden, p.created_at, p.updated_at
+            FROM persons p
+            LEFT JOIN faces f ON f.person_id = p.id
+            {where_clause}
+            GROUP BY p.id
+            HAVING face_count > 0
+            ORDER BY media_count DESC, p.updated_at DESC
+            "#
+        ))?;
+        let rows = stmt.query_map([], row_to_person)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn rename_person(&self, id: &str, name: &str) -> Result<Person> {
+        let now = Utc::now().timestamp();
+        self.conn.execute(
+            "UPDATE persons SET name = ?1, updated_at = ?2 WHERE id = ?3",
+            params![name, now, id],
+        )?;
+        self.get_person(id)
+    }
+
+    pub fn assign_face_to_person(&self, face_id: &str, person_id: Option<&str>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE faces SET person_id = ?1 WHERE id = ?2",
+            params![person_id, face_id],
+        )?;
+        if let Some(pid) = person_id {
+            let now = Utc::now().timestamp();
+            self.conn.execute(
+                "UPDATE persons SET updated_at = ?1, cover_face_id = COALESCE(cover_face_id, ?2) WHERE id = ?3",
+                params![now, face_id, pid],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn merge_persons(&self, target_id: &str, source_ids: &[String]) -> Result<Person> {
+        let now = Utc::now().timestamp();
+        for src in source_ids {
+            if src == target_id {
+                continue;
+            }
+            self.conn.execute(
+                "UPDATE faces SET person_id = ?1 WHERE person_id = ?2",
+                params![target_id, src],
+            )?;
+            self.conn.execute("DELETE FROM persons WHERE id = ?1", params![src])?;
+        }
+        self.conn.execute(
+            "UPDATE persons SET updated_at = ?1 WHERE id = ?2",
+            params![now, target_id],
+        )?;
+        self.get_person(target_id)
+    }
+
+    pub fn cleanup_empty_persons(&self) -> Result<usize> {
+        Ok(self.conn.execute(
+            "DELETE FROM persons WHERE id NOT IN (SELECT DISTINCT person_id FROM faces WHERE person_id IS NOT NULL)",
+            [],
+        )?)
+    }
+
+    // -----------------------------------------------------------------------
+    // Jobs (Task Queue)
+    // -----------------------------------------------------------------------
+
+    pub fn create_job(
+        &self,
+        kind: &str,
+        media_id: Option<&str>,
+        storage_id: Option<&str>,
+        target_storage_id: Option<&str>,
+        params: &serde_json::Value,
+        input_bytes: i64,
+    ) -> Result<Job> {
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().timestamp();
+        let params_json = serde_json::to_string(params)?;
+        self.conn.execute(
+            r#"
+            INSERT INTO jobs (
+                id, kind, status, media_id, storage_id, target_storage_id,
+                params_json, progress, input_bytes, output_bytes, original_retained, retries, created_at, updated_at
+            ) VALUES (?1, ?2, 'pending', ?3, ?4, ?5, ?6, 0, ?7, 0, 1, 0, ?8, ?9)
+            "#,
+            params![id, kind, media_id, storage_id, target_storage_id, params_json, input_bytes, now, now],
+        )?;
+        self.get_job(&id)
+    }
+
+    pub fn get_job(&self, id: &str) -> Result<Job> {
+        self.conn
+            .query_row(
+                r#"
+                SELECT j.id, j.kind, j.status, j.media_id, m.file_name,
+                       j.storage_id, j.target_storage_id, j.params_json,
+                       j.progress, j.input_bytes, j.output_bytes, j.output_path,
+                       j.original_retained, j.retries, j.error, j.created_at, j.updated_at
+                FROM jobs j
+                LEFT JOIN media_items m ON m.id = j.media_id
+                WHERE j.id = ?1
+                "#,
+                params![id],
+                row_to_job,
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(format!("job {id}")))
+    }
+
+    pub fn list_jobs(&self, limit: i64) -> Result<Vec<Job>> {
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT j.id, j.kind, j.status, j.media_id, m.file_name,
+                   j.storage_id, j.target_storage_id, j.params_json,
+                   j.progress, j.input_bytes, j.output_bytes, j.output_path,
+                   j.original_retained, j.retries, j.error, j.created_at, j.updated_at
+            FROM jobs j
+            LEFT JOIN media_items m ON m.id = j.media_id
+            ORDER BY j.created_at DESC
+            LIMIT ?1
+            "#,
+        )?;
+        let rows = stmt.query_map(params![limit], row_to_job)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn next_pending_job(&self) -> Result<Option<Job>> {
+        self.conn
+            .query_row(
+                r#"
+                SELECT j.id, j.kind, j.status, j.media_id, m.file_name,
+                       j.storage_id, j.target_storage_id, j.params_json,
+                       j.progress, j.input_bytes, j.output_bytes, j.output_path,
+                       j.original_retained, j.retries, j.error, j.created_at, j.updated_at
+                FROM jobs j
+                LEFT JOIN media_items m ON m.id = j.media_id
+                WHERE j.status = 'pending'
+                ORDER BY j.created_at ASC
+                LIMIT 1
+                "#,
+                [],
+                row_to_job,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn recover_interrupted_jobs(&self) -> Result<usize> {
+        let now = Utc::now().timestamp();
+        Ok(self.conn.execute(
+            "UPDATE jobs SET status = 'pending', updated_at = ?1 WHERE status = 'running'",
+            params![now],
+        )?)
+    }
+
+    pub fn update_job_status(
+        &self,
+        id: &str,
+        status: &str,
+        progress: f32,
+        output_bytes: Option<i64>,
+        output_path: Option<&str>,
+        error: Option<&str>,
+    ) -> Result<()> {
+        let now = Utc::now().timestamp();
+        self.conn.execute(
+            r#"
+            UPDATE jobs SET
+                status = ?1,
+                progress = ?2,
+                output_bytes = COALESCE(?3, output_bytes),
+                output_path = COALESCE(?4, output_path),
+                error = ?5,
+                updated_at = ?6
+            WHERE id = ?7
+            "#,
+            params![status, progress, output_bytes, output_path, error, now, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn retry_job(&self, id: &str) -> Result<Job> {
+        let now = Utc::now().timestamp();
+        self.conn.execute(
+            "UPDATE jobs SET status = 'pending', progress = 0, error = NULL, retries = retries + 1, updated_at = ?1 WHERE id = ?2",
+            params![now, id],
+        )?;
+        self.get_job(id)
+    }
+
+    pub fn mark_job_original_cleaned(&self, id: &str) -> Result<()> {
+        let now = Utc::now().timestamp();
+        self.conn.execute(
+            "UPDATE jobs SET original_retained = 0, updated_at = ?1 WHERE id = ?2",
+            params![now, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_finished_jobs(&self) -> Result<usize> {
+        Ok(self.conn.execute(
+            "DELETE FROM jobs WHERE status IN ('completed', 'cancelled')",
+            [],
+        )?)
+    }
+
+    // -----------------------------------------------------------------------
+    // Duplicates & Space Statistics
+    // -----------------------------------------------------------------------
+
+    pub fn list_media_for_dedup(&self) -> Result<Vec<MediaItem>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {MEDIA_COLS} FROM media_items m WHERE m.deleted = 0 ORDER BY m.taken_at ASC"
+        ))?;
+        let rows = stmt.query_map([], row_to_media)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn space_stats(&self, cache_bytes: i64) -> Result<SpaceStats> {
+        let (total_items, image_count, video_count, favorite_count, total_bytes): (i64, i64, i64, i64, i64) =
+            self.conn.query_row(
+                r#"
+                SELECT
+                    COUNT(*),
+                    COALESCE(SUM(CASE WHEN media_type = 'image' THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN media_type = 'video' THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN is_favorite = 1 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(size_bytes), 0)
+                FROM media_items WHERE deleted = 0
+                "#,
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )?;
+
+        let album_count: i64 = self.conn.query_row("SELECT COUNT(*) FROM albums", [], |r| r.get(0))?;
+        let person_count: i64 = self.conn.query_row(
+            "SELECT COUNT(DISTINCT person_id) FROM faces WHERE person_id IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )?;
+        let face_count: i64 = self.conn.query_row("SELECT COUNT(*) FROM faces", [], |r| r.get(0))?;
+
+        let (compressed_items, saved_bytes): (i64, i64) = self.conn.query_row(
+            r#"
+            SELECT
+                COUNT(*),
+                COALESCE(SUM(CASE WHEN input_bytes > output_bytes AND output_bytes > 0 THEN input_bytes - output_bytes ELSE 0 END), 0)
+            FROM jobs
+            WHERE kind IN ('compress_image', 'transcode_video') AND status = 'completed'
+            "#,
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT format, media_type, COUNT(*), COALESCE(SUM(size_bytes), 0)
+            FROM media_items
+            WHERE deleted = 0
+            GROUP BY format, media_type
+            ORDER BY SUM(size_bytes) DESC
+            "#,
+        )?;
+        let by_format = stmt
+            .query_map([], |r| {
+                Ok(FormatBreakdown {
+                    format: r.get(0)?,
+                    media_type: r.get(1)?,
+                    count: r.get(2)?,
+                    bytes: r.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        let storages = self.list_storages()?;
+
+        Ok(SpaceStats {
+            total_items,
+            image_count,
+            video_count,
+            favorite_count,
+            album_count,
+            person_count,
+            face_count,
+            total_bytes,
+            compressed_items,
+            saved_bytes,
+            cache_bytes,
+            by_format,
+            storages,
+        })
+    }
+
+    // -----------------------------------------------------------------------
+    // Key-Value Settings
+    // -----------------------------------------------------------------------
+
+    pub fn get_settings(&self) -> Result<HashMap<String, serde_json::Value>> {
+        let mut stmt = self.conn.prepare("SELECT key, value_json FROM settings")?;
+        let mut map = HashMap::new();
+        let rows = stmt.query_map([], |r| {
+            let k: String = r.get(0)?;
+            let v: String = r.get(1)?;
+            Ok((k, v))
+        })?;
+        for row in rows {
+            let (k, v) = row?;
+            if let Ok(parsed) = serde_json::from_str(&v) {
+                map.insert(k, parsed);
+            }
+        }
+        Ok(map)
+    }
+
+    pub fn set_setting(&self, key: &str, value: &serde_json::Value) -> Result<()> {
+        let json = serde_json::to_string(value)?;
+        self.conn.execute(
+            "INSERT INTO settings (key, value_json) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+            params![key, json],
+        )?;
+        Ok(())
+    }
+}
+
+const MEDIA_COLS: &str = r#"
+    m.id, m.storage_id, m.rel_path, m.abs_path, m.file_name, m.media_type, m.format, m.mime_type,
+    m.size_bytes, m.width, m.height, m.duration_ms, m.taken_at, m.modified_at, m.created_at,
+    m.camera_make, m.camera_model, m.lens_model, m.iso, m.aperture, m.shutter_speed, m.focal_length,
+    m.gps_lat, m.gps_lon, m.video_codec, m.audio_codec, m.bitrate, m.sha256, m.dhash,
+    m.is_favorite, m.rating, m.thumb_ready, m.faces_scanned,
+    m.compressed_path, m.compressed_size, m.original_cleaned
+"#;
+
+fn row_to_storage(r: &rusqlite::Row<'_>) -> rusqlite::Result<StorageLocation> {
+    let kind_str: String = r.get(2)?;
+    let cfg_str: String = r.get(5)?;
+    let enabled: i32 = r.get(6)?;
+    Ok(StorageLocation {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        kind: StorageKind::from_str(&kind_str),
+        mode: r.get(3)?,
+        root_path: r.get(4)?,
+        config: serde_json::from_str(&cfg_str).unwrap_or(serde_json::json!({})),
+        enabled: enabled != 0,
+        last_scanned_at: r.get(7)?,
+        created_at: r.get(8)?,
+        item_count: r.get(9)?,
+        total_bytes: r.get(10)?,
+    })
+}
+
+fn row_to_media(r: &rusqlite::Row<'_>) -> rusqlite::Result<MediaItem> {
+    Ok(MediaItem {
+        id: r.get(0)?,
+        storage_id: r.get(1)?,
+        rel_path: r.get(2)?,
+        abs_path: r.get(3)?,
+        file_name: r.get(4)?,
+        media_type: r.get(5)?,
+        format: r.get(6)?,
+        mime_type: r.get(7)?,
+        size_bytes: r.get(8)?,
+        width: r.get(9)?,
+        height: r.get(10)?,
+        duration_ms: r.get(11)?,
+        taken_at: r.get(12)?,
+        modified_at: r.get(13)?,
+        created_at: r.get(14)?,
+        camera_make: r.get(15)?,
+        camera_model: r.get(16)?,
+        lens_model: r.get(17)?,
+        iso: r.get(18)?,
+        aperture: r.get(19)?,
+        shutter_speed: r.get(20)?,
+        focal_length: r.get(21)?,
+        gps_lat: r.get(22)?,
+        gps_lon: r.get(23)?,
+        video_codec: r.get(24)?,
+        audio_codec: r.get(25)?,
+        bitrate: r.get(26)?,
+        sha256: r.get(27)?,
+        dhash: r.get(28)?,
+        is_favorite: r.get::<_, i32>(29)? != 0,
+        rating: r.get(30)?,
+        thumb_ready: r.get::<_, i32>(31)? != 0,
+        faces_scanned: r.get::<_, i32>(32)? != 0,
+        compressed_path: r.get(33)?,
+        compressed_size: r.get(34)?,
+        original_cleaned: r.get::<_, i32>(35)? != 0,
+    })
+}
+
+fn row_to_album(r: &rusqlite::Row<'_>) -> rusqlite::Result<Album> {
+    Ok(Album {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        description: r.get(2)?,
+        cover_media_id: r.get(3)?,
+        item_count: r.get(4)?,
+        created_at: r.get(5)?,
+        updated_at: r.get(6)?,
+    })
+}
+
+fn row_to_person(r: &rusqlite::Row<'_>) -> rusqlite::Result<Person> {
+    Ok(Person {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        cover_face_id: r.get(2)?,
+        face_count: r.get(3)?,
+        media_count: r.get(4)?,
+        is_hidden: r.get::<_, i32>(5)? != 0,
+        created_at: r.get(6)?,
+        updated_at: r.get(7)?,
+    })
+}
+
+fn row_to_job(r: &rusqlite::Row<'_>) -> rusqlite::Result<Job> {
+    let params_str: String = r.get(7)?;
+    Ok(Job {
+        id: r.get(0)?,
+        kind: r.get(1)?,
+        status: r.get(2)?,
+        media_id: r.get(3)?,
+        file_name: r.get(4)?,
+        storage_id: r.get(5)?,
+        target_storage_id: r.get(6)?,
+        params: serde_json::from_str(&params_str).unwrap_or(serde_json::json!({})),
+        progress: r.get(8)?,
+        input_bytes: r.get(9)?,
+        output_bytes: r.get(10)?,
+        output_path: r.get(11)?,
+        original_retained: r.get::<_, i32>(12)? != 0,
+        retries: r.get(13)?,
+        error: r.get(14)?,
+        created_at: r.get(15)?,
+        updated_at: r.get(16)?,
+    })
+}
+
+fn floats_to_bytes(v: &[f32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(v.len() * 4);
+    for &f in v {
+        out.extend_from_slice(&f.to_le_bytes());
+    }
+    out
+}
+
+fn bytes_to_floats(b: &[u8]) -> Vec<f32> {
+    b.chunks_exact(4)
+        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crud_storages_media_albums_persons_jobs() {
+        let store = Store::open_in_memory().unwrap();
+        let st = store
+            .add_storage(NewStorage {
+                name: "Pictures".into(),
+                kind: StorageKind::Local,
+                root_path: "/tmp/pics".into(),
+                config: serde_json::json!({}),
+            })
+            .unwrap();
+        assert_eq!(st.mode, "reference");
+
+        let now = Utc::now().timestamp();
+        let media = MediaItem {
+            id: "m1".into(),
+            storage_id: st.id.clone(),
+            rel_path: "2026/a.jpg".into(),
+            abs_path: "/tmp/pics/2026/a.jpg".into(),
+            file_name: "a.jpg".into(),
+            media_type: "image".into(),
+            format: "jpeg".into(),
+            mime_type: "image/jpeg".into(),
+            size_bytes: 2_500_000,
+            width: 4000,
+            height: 3000,
+            duration_ms: None,
+            taken_at: now,
+            modified_at: now,
+            created_at: now,
+            camera_make: Some("Fujifilm".into()),
+            camera_model: Some("X-T5".into()),
+            lens_model: None,
+            iso: Some(200),
+            aperture: Some("f/2.0".into()),
+            shutter_speed: Some("1/500s".into()),
+            focal_length: Some("35mm".into()),
+            gps_lat: None,
+            gps_lon: None,
+            video_codec: None,
+            audio_codec: None,
+            bitrate: None,
+            sha256: Some("abc".into()),
+            dhash: Some("00ff00ff00ff00ff".into()),
+            is_favorite: false,
+            rating: 0,
+            thumb_ready: false,
+            faces_scanned: false,
+            compressed_path: None,
+            compressed_size: None,
+            original_cleaned: false,
+        };
+        store.upsert_media(&media).unwrap();
+        store.set_favorite(&["m1".into()], true).unwrap();
+
+        let album = store.create_album("Trip", "Japan").unwrap();
+        store.add_to_album(&album.id, &["m1".into()]).unwrap();
+        assert_eq!(store.get_album(&album.id).unwrap().item_count, 1);
+
+        let p1 = store.create_person("Alice", None).unwrap();
+        let p2 = store.create_person("Unknown", None).unwrap();
+        store
+            .insert_face("f1", "m1", Some(&p1.id), [0.1, 0.1, 0.2, 0.2], 0.95, &[0.5, 0.5], None)
+            .unwrap();
+        store
+            .insert_face("f2", "m1", Some(&p2.id), [0.4, 0.1, 0.2, 0.2], 0.9, &[0.5, 0.5], None)
+            .unwrap();
+        let merged = store.merge_persons(&p1.id, &[p2.id]).unwrap();
+        assert_eq!(merged.face_count, 2);
+
+        let job = store
+            .create_job("compress_image", Some("m1"), Some(&st.id), None, &serde_json::json!({"quality": 92}), 2_500_000)
+            .unwrap();
+        store
+            .update_job_status(&job.id, "completed", 1.0, Some(900_000), Some("/tmp/out.jpg"), None)
+            .unwrap();
+        let stats = store.space_stats(1024).unwrap();
+        assert_eq!(stats.total_items, 1);
+        assert_eq!(stats.saved_bytes, 1_600_000);
+    }
+}

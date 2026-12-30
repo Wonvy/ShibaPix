@@ -1,0 +1,140 @@
+import type { Update } from "@tauri-apps/plugin-updater";
+import { create } from "zustand";
+import { isTauri } from "./platform";
+
+const FIRST_CHECK_DELAY = 5_000;
+const CHECK_INTERVAL = 6 * 60 * 60 * 1000;
+const SEEN_KEY = "shibapix.updateSeen";
+
+export const RELEASES_URL = "https://github.com/Wonvy/ShibaPix/releases";
+
+export type UpdatePhase =
+  | "idle"
+  | "checking"
+  | "latest"
+  | "available"
+  | "downloading"
+  | "installing"
+  | "error";
+
+interface UpdaterState {
+  supported: boolean;
+  needsPassword: boolean;
+  phase: UpdatePhase;
+  version: string | null;
+  notes: string | null;
+  downloaded: number;
+  total: number | null;
+  error: string | null;
+  dialogOpen: boolean;
+  seen: string | null;
+  setDialogOpen: (open: boolean) => void;
+  markSeen: () => void;
+}
+
+function readSeen(): string | null {
+  try {
+    return localStorage.getItem(SEEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export const useUpdater = create<UpdaterState>()((set) => ({
+  supported: false,
+  needsPassword: false,
+  phase: "idle",
+  version: null,
+  notes: null,
+  downloaded: 0,
+  total: null,
+  error: null,
+  dialogOpen: false,
+  seen: readSeen(),
+  setDialogOpen: (dialogOpen) => {
+    set({ dialogOpen });
+    if (dialogOpen) useUpdater.getState().markSeen();
+  },
+  markSeen: () => {
+    const { version } = useUpdater.getState();
+    if (!version) return;
+    try {
+      localStorage.setItem(SEEN_KEY, version);
+    } catch {}
+    set({ seen: version });
+  },
+}));
+
+let pending: Update | null = null;
+let started = false;
+
+export async function initUpdater(): Promise<void> {
+  if (!isTauri || started) return;
+  started = true;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const [supported, needsPassword] = await Promise.all([
+      invoke<boolean>("updater_supported").catch(() => false),
+      invoke<boolean>("update_needs_password").catch(() => false),
+    ]);
+    useUpdater.setState({ supported, needsPassword });
+  } catch {}
+
+  setTimeout(() => void checkForUpdate(false), FIRST_CHECK_DELAY);
+  setInterval(() => void checkForUpdate(false), CHECK_INTERVAL);
+}
+
+export async function checkForUpdate(manual = false): Promise<void> {
+  if (!isTauri) {
+    if (manual) useUpdater.setState({ phase: "latest" });
+    return;
+  }
+  const { phase } = useUpdater.getState();
+  if (phase === "checking" || phase === "downloading" || phase === "installing") return;
+  useUpdater.setState({ phase: "checking", error: null });
+  try {
+    const { check } = await import("@tauri-apps/plugin-updater");
+    const update = await check({ timeout: 25_000 });
+    if (update) {
+      pending = update;
+      useUpdater.setState({
+        phase: "available",
+        version: update.version,
+        notes: update.body?.trim() || null,
+        ...(manual ? { dialogOpen: true } : {}),
+      });
+    } else {
+      useUpdater.setState({ phase: "latest" });
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    useUpdater.setState(
+      manual ? { phase: "error", error: msg } : { phase: pending ? "available" : "idle" },
+    );
+  }
+}
+
+export async function installUpdate(): Promise<void> {
+  if (!pending) return;
+  useUpdater.setState({ phase: "downloading", downloaded: 0, total: null, error: null });
+  try {
+    let downloaded = 0;
+    await pending.downloadAndInstall((event) => {
+      if (event.event === "Started") {
+        useUpdater.setState({ total: event.data.contentLength ?? null });
+      } else if (event.event === "Progress") {
+        downloaded += event.data.chunkLength;
+        useUpdater.setState({ downloaded });
+      } else if (event.event === "Finished") {
+        useUpdater.setState({ phase: "installing" });
+      }
+    });
+    const { relaunch } = await import("@tauri-apps/plugin-process");
+    await relaunch();
+  } catch (err) {
+    useUpdater.setState({
+      phase: "error",
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}

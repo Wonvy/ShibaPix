@@ -1,0 +1,20 @@
+[package]
+name = "shibapix-faces"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+shibapix-store = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+image = { workspace = true }
+reqwest = { workspace = true }
+tracing = { workspace = true }
+futures-util = "0.3"
+tract-onnx = "0.21"
+
+[dev-dependencies]
+tempfile = "3"

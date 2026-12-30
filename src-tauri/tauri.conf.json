@@ -1,0 +1,76 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "productName": "ShibaPix",
+  "version": "../package.json",
+  "identifier": "app.shibapix.desktop",
+  "build": {
+    "frontendDist": "../dist",
+    "devUrl": "http://localhost:1421",
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "ShibaPix",
+        "width": 1340,
+        "height": 860,
+        "minWidth": 960,
+        "minHeight": 600,
+        "center": true,
+        "resizable": true,
+        "fullscreen": false,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "dragDropEnabled": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self' 'unsafe-inline'; img-src 'self' shibapix: http://shibapix.localhost https://shibapix.localhost asset: http://asset.localhost data: blob: https: http:; media-src 'self' shibapix: http://shibapix.localhost https://shibapix.localhost asset: http://asset.localhost blob: data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost shibapix: http://shibapix.localhost https://shibapix.localhost",
+      "assetProtocol": {
+        "enable": true,
+        "scope": ["$APPLOCALDATA/**"]
+      }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "publisher": "Wonvy",
+    "copyright": "© 2026 Wonvy",
+    "homepage": "https://github.com/Wonvy/ShibaPix",
+    "category": "Photography",
+    "shortDescription": "Your Photos, Your Memories.",
+    "longDescription": "ShibaPix (小柴相册) — A cross-platform personal media center for local folders, NAS, and Cloudflare R2 with smart compression, duplicate detection, and offline face recognition.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ],
+    "macOS": {
+      "signingIdentity": "-",
+      "minimumSystemVersion": "11.0"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["SimpChinese", "English"],
+        "displayLanguageSelector": false
+      }
+    },
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEM0NDFERjIwNzQzNEU4MzcKUldRMzZEUjBJTjlCeE9iMlBsQkNMVHRKOTQ5WlpuTytJY2Rib1hMQVRsYW5BcHJ4YkVaTzhRRzgK",
+      "endpoints": [
+        "https://github.com/Wonvy/ShibaPix/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}

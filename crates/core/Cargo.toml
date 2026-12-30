@@ -1,0 +1,22 @@
+[package]
+name = "shibapix-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+shibapix-store = { workspace = true }
+shibapix-media = { workspace = true }
+shibapix-faces = { workspace = true }
+shibapix-storage = { workspace = true }
+
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }
+rayon = "1"
+trash = "5"

@@ -1,0 +1,180 @@
+use std::collections::HashMap;
+use shibapix_store::FaceEmbeddingRow;
+
+pub fn l2_normalize(v: &mut [f32]) {
+    let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if norm > 1e-8 {
+        for x in v.iter_mut() {
+            *x /= norm;
+        }
+    }
+}
+
+pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
+    if a.len() != b.len() || a.is_empty() {
+        return 0.0;
+    }
+    let mut dot = 0.0f32;
+    let mut na = 0.0f32;
+    let mut nb = 0.0f32;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        dot += x * y;
+        na += x * x;
+        nb += y * y;
+    }
+    let denom = (na * nb).sqrt();
+    if denom > 1e-8 { dot / denom } else { 0.0 }
+}
+
+#[derive(Debug, Clone)]
+pub struct ClusterAssignment {
+    pub face_id: String,
+    /// Existing person_id if matched to a known person
+    pub existing_person_id: Option<String>,
+    /// New cluster index if grouped into a new person
+    pub new_cluster_idx: Option<usize>,
+}
+
+/// Assign unassigned faces to existing persons (by centroid similarity) or cluster them into new persons.
+pub fn cluster_unassigned_faces(
+    rows: &[FaceEmbeddingRow],
+    threshold: f32,
+) -> Vec<ClusterAssignment> {
+    // 1. Compute mean normalized centroids for existing persons
+    let mut person_vecs: HashMap<String, Vec<&[f32]>> = HashMap::new();
+    for r in rows {
+        if let Some(pid) = &r.person_id {
+            if !r.embedding.is_empty() {
+                person_vecs.entry(pid.clone()).or_default().push(&r.embedding);
+            }
+        }
+    }
+
+    let mut centroids: Vec<(String, Vec<f32>)> = person_vecs
+        .into_iter()
+        .map(|(pid, vecs)| {
+            let dim = vecs[0].len();
+            let mut mean = vec![0.0f32; dim];
+            for v in &vecs {
+                if v.len() == dim {
+                    for (m, &x) in mean.iter_mut().zip(v.iter()) {
+                        *m += x;
+                    }
+                }
+            }
+            l2_normalize(&mut mean);
+            (pid, mean)
+        })
+        .collect();
+
+    let mut assignments = Vec::new();
+    let mut new_clusters: Vec<(Vec<f32>, usize)> = Vec::new(); // (centroid_sum, count)
+
+    for r in rows {
+        if r.person_id.is_some() || r.embedding.is_empty() {
+            continue;
+        }
+
+        // First match against known persons
+        let mut best_existing: Option<(String, f32)> = None;
+        for (pid, cent) in &centroids {
+            let sim = cosine_similarity(&r.embedding, cent);
+            if sim >= threshold && best_existing.as_ref().map(|b| sim > b.1).unwrap_or(true) {
+                best_existing = Some((pid.clone(), sim));
+            }
+        }
+        if let Some((pid, _)) = best_existing {
+            // Incrementally nudge centroid
+            if let Some((_, cent)) = centroids.iter_mut().find(|(id, _)| id == &pid) {
+                if cent.len() == r.embedding.len() {
+                    for (c, &x) in cent.iter_mut().zip(r.embedding.iter()) {
+                        *c = *c * 0.85 + x * 0.15;
+                    }
+                    l2_normalize(cent);
+                }
+            }
+            assignments.push(ClusterAssignment {
+                face_id: r.face_id.clone(),
+                existing_person_id: Some(pid),
+                new_cluster_idx: None,
+            });
+            continue;
+        }
+
+        // Otherwise match against new clusters created in this pass
+        let mut best_new: Option<(usize, f32)> = None;
+        for (idx, (cent, _)) in new_clusters.iter().enumerate() {
+            let sim = cosine_similarity(&r.embedding, cent);
+            if sim >= threshold && best_new.as_ref().map(|b| sim > b.1).unwrap_or(true) {
+                best_new = Some((idx, sim));
+            }
+        }
+
+        let cluster_idx = if let Some((idx, _)) = best_new {
+            let (cent, count) = &mut new_clusters[idx];
+            if cent.len() == r.embedding.len() {
+                let w = *count as f32;
+                for (c, &x) in cent.iter_mut().zip(r.embedding.iter()) {
+                    *c = (*c * w + x) / (w + 1.0);
+                }
+                l2_normalize(cent);
+            }
+            *count += 1;
+            idx
+        } else {
+            let mut v = r.embedding.clone();
+            l2_normalize(&mut v);
+            let idx = new_clusters.len();
+            new_clusters.push((v, 1));
+            idx
+        };
+
+        assignments.push(ClusterAssignment {
+            face_id: r.face_id.clone(),
+            existing_person_id: None,
+            new_cluster_idx: Some(cluster_idx),
+        });
+    }
+
+    assignments
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clusters_similar_faces_and_matches_existing() {
+        let rows = vec![
+            FaceEmbeddingRow {
+                face_id: "f0".into(),
+                media_id: "m0".into(),
+                person_id: Some("p_alice".into()),
+                embedding: vec![1.0, 0.0, 0.0],
+            },
+            FaceEmbeddingRow {
+                face_id: "f1".into(),
+                media_id: "m1".into(),
+                person_id: None,
+                embedding: vec![0.96, 0.28, 0.0],
+            },
+            FaceEmbeddingRow {
+                face_id: "f2".into(),
+                media_id: "m2".into(),
+                person_id: None,
+                embedding: vec![0.0, 1.0, 0.0],
+            },
+            FaceEmbeddingRow {
+                face_id: "f3".into(),
+                media_id: "m3".into(),
+                person_id: None,
+                embedding: vec![0.05, 0.99, 0.0],
+            },
+        ];
+        let out = cluster_unassigned_faces(&rows, 0.75);
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0].existing_person_id.as_deref(), Some("p_alice"));
+        assert!(out[1].new_cluster_idx.is_some());
+        assert_eq!(out[1].new_cluster_idx, out[2].new_cluster_idx);
+    }
+}

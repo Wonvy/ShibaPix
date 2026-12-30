@@ -1,0 +1,379 @@
+@import "tailwindcss";
+
+@custom-variant touch (@media (pointer: coarse));
+
+/*
+ * ShibaPix design tokens — inherited from ShibaPost visual language (Dark / Light / Paper + Grain + Accent).
+ * Layout is completely redesigned for a photo-first gallery experience.
+ */
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1012;
+  --bg-sidebar: #0b0c0d;
+  --surface: #17181b;
+  --hover: rgb(255 255 255 / 0.045);
+  --active: rgb(255 255 255 / 0.08);
+  --line: rgb(255 255 255 / 0.07);
+  --line-strong: rgb(255 255 255 / 0.12);
+  --fg: #ededef;
+  --fg-2: #a3a6ad;
+  --fg-3: #6f737b;
+  --fg-4: #4a4d54;
+  --accent: #5e6ad2;
+  --accent-strong: #4b57c8;
+  --accent-soft: rgb(94 106 210 / 0.16);
+  --danger: #e5646a;
+  --warning: #d9a03f;
+  --success: #34c77b;
+  --overlay: rgb(0 0 0 / 0.6);
+  --overlay-lightbox: rgb(8 9 11 / 0.94);
+  --shadow-pop: 0 0 0 1px rgb(255 255 255 / 0.06), 0 10px 34px rgb(0 0 0 / 0.55);
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #ffffff;
+  --bg-sidebar: #f7f7f8;
+  --surface: #ffffff;
+  --hover: rgb(0 0 0 / 0.04);
+  --active: rgb(0 0 0 / 0.07);
+  --line: rgb(0 0 0 / 0.08);
+  --line-strong: rgb(0 0 0 / 0.14);
+  --fg: #1b1c1f;
+  --fg-2: #5d6068;
+  --fg-3: #8b8e96;
+  --fg-4: #b9bbc1;
+  --accent: #5e6ad2;
+  --accent-strong: #4b57c8;
+  --accent-soft: rgb(94 106 210 / 0.1);
+  --danger: #c93f46;
+  --warning: #b07a16;
+  --success: #1b9b58;
+  --overlay: rgb(0 0 0 / 0.34);
+  --overlay-lightbox: rgb(14 15 18 / 0.94);
+  --shadow-pop: 0 0 0 1px rgb(0 0 0 / 0.08), 0 10px 34px rgb(0 0 0 / 0.14);
+}
+
+/* Warm Archival Paper theme (from ShibaPost / ShibaPlan) */
+[data-theme="paper"] {
+  color-scheme: light;
+  --bg: #f1ece2;
+  --bg-sidebar: #eae3d7;
+  --surface: #faf7f0;
+  --hover: rgb(78 58 38 / 0.055);
+  --active: rgb(78 58 38 / 0.1);
+  --line: rgb(78 58 38 / 0.12);
+  --line-strong: rgb(78 58 38 / 0.2);
+  --fg: #2c241e;
+  --fg-2: #5d5146;
+  --fg-3: #837669;
+  --fg-4: #afa396;
+  --accent: #0284c7;
+  --accent-strong: #026fa7;
+  --accent-soft: rgb(2 132 199 / 0.11);
+  --danger: #b83b3b;
+  --warning: #9e6a14;
+  --success: #248a54;
+  --overlay: rgb(44 36 30 / 0.38);
+  --overlay-lightbox: rgb(22 19 16 / 0.95);
+  --shadow-pop: 0 0 0 1px rgb(94 72 48 / 0.14), 0 10px 34px rgb(62 46 30 / 0.18);
+}
+
+@theme inline {
+  --font-sans:
+    "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+
+  --color-bg: var(--bg);
+  --color-sidebar: var(--bg-sidebar);
+  --color-surface: var(--surface);
+  --color-hover: var(--hover);
+  --color-active: var(--active);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-fg: var(--fg);
+  --color-fg-2: var(--fg-2);
+  --color-fg-3: var(--fg-3);
+  --color-fg-4: var(--fg-4);
+  --color-accent: var(--accent);
+  --color-accent-strong: var(--accent-strong);
+  --color-accent-soft: var(--accent-soft);
+  --color-danger: var(--danger);
+  --color-warning: var(--warning);
+  --color-success: var(--success);
+  --color-overlay: var(--overlay);
+  --color-overlay-lightbox: var(--overlay-lightbox);
+
+  --shadow-pop: var(--shadow-pop);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    margin: 0;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.45;
+    letter-spacing: -0.006em;
+    font-feature-settings: "calt", "cv11", "ss03";
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    user-select: none;
+    -webkit-user-select: none;
+    cursor: default;
+  }
+
+  ::selection {
+    background: var(--accent-soft);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -1px;
+  }
+
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+    letter-spacing: inherit;
+    color: inherit;
+  }
+
+  button {
+    cursor: default;
+  }
+
+  select {
+    appearance: none;
+    -webkit-appearance: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 8px center;
+    background-size: 12px 12px;
+  }
+
+  input,
+  textarea {
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--line-strong) transparent;
+  }
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--line-strong);
+    border: 3px solid transparent;
+    border-radius: 999px;
+    background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+}
+
+/* Optional paper grain fiber overlay (exact ShibaPost texture) */
+[data-theme="paper"][data-grain="on"] body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 9999;
+  opacity: 0.3;
+  mix-blend-mode: multiply;
+  background-size: 180px 180px;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 180 180' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='1.15' numOctaves='4' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)' opacity='0.55'/%3E%3C/svg%3E");
+}
+
+@utility tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px) scale(0.985);
+  }
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+.anim-pop {
+  animation: pop-in 0.14s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.anim-fade {
+  animation: fade-in 0.14s ease-out;
+}
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Custom range slider (ShibaPost polish) */
+.slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 16px;
+  background: transparent;
+  cursor: pointer;
+}
+.slider:focus-visible {
+  outline: none;
+}
+.slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(to right, var(--accent) var(--fill, 0%), var(--line-strong) var(--fill, 0%));
+}
+.slider::-moz-range-track {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--line-strong);
+}
+.slider::-moz-range-progress {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--accent);
+}
+.slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 13px;
+  height: 13px;
+  margin-top: -4.5px;
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.18), 0 1px 3px rgb(0 0 0 / 0.28);
+  transition: transform 0.1s;
+}
+.slider::-moz-range-thumb {
+  width: 13px;
+  height: 13px;
+  border: none;
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.18), 0 1px 3px rgb(0 0 0 / 0.28);
+}
+.slider:active::-webkit-slider-thumb {
+  transform: scale(1.14);
+}
+
+/* Subtle glass panel for floating gallery toolbars */
+.glass-bar {
+  background: color-mix(in srgb, var(--surface) 84%, transparent);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+}
+
+/* Map View Photo Pin Markers (Leaflet divIcon) */
+.shiba-map-icon {
+  background: transparent;
+  border: 0;
+}
+.shiba-map-pin {
+  position: relative;
+  width: 52px;
+  height: 56px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  transition: transform 0.16s cubic-bezier(0.2, 0.8, 0.2, 1);
+  cursor: pointer;
+}
+.shiba-map-pin:hover,
+.shiba-map-pin.is-active {
+  transform: scale(1.12) translateY(-2px);
+  z-index: 1000;
+}
+.shiba-map-pin-frame {
+  width: 48px;
+  height: 48px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 2.5px solid #ffffff;
+  background: var(--surface);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.42), 0 0 0 1px rgb(0 0 0 / 0.16);
+}
+.shiba-map-pin.is-active .shiba-map-pin-frame {
+  border-color: var(--accent);
+  box-shadow: 0 6px 20px color-mix(in srgb, var(--accent) 45%, black);
+}
+.shiba-map-pin-frame img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.shiba-map-pin-badge {
+  position: absolute;
+  top: -6px;
+  right: -4px;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 2px 6px rgb(0 0 0 / 0.35);
+}
+.shiba-map-pin-tip {
+  width: 0;
+  height: 0;
+  margin-top: -1px;
+  border-left: 6px solid transparent;
+  border-right: 6px solid transparent;
+  border-top: 7px solid #ffffff;
+  filter: drop-shadow(0 2px 2px rgb(0 0 0 / 0.25));
+}
+.shiba-map-pin.is-active .shiba-map-pin-tip {
+  border-top-color: var(--accent);
+}
+
+/* Make Leaflet attribution subtle and theme-matched */
+.leaflet-container {
+  background: var(--bg) !important;
+  font-family: var(--font-sans) !important;
+}
+.leaflet-control-attribution {
+  background: color-mix(in srgb, var(--surface) 72%, transparent) !important;
+  color: var(--fg-3) !important;
+  font-size: 10px !important;
+  border-top-left-radius: 6px;
+}
+.leaflet-control-attribution a {
+  color: var(--fg-2) !important;
+}
+
+/* GPU-friendly containment for large virtualized photo timelines */
+.photo-tile {
+  contain: layout paint style;
+  will-change: transform;
+}
+

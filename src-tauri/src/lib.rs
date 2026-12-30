@@ -1,0 +1,154 @@
+mod media_protocol;
+
+use std::sync::Arc;
+
+use serde_json::Value;
+use shibapix_core::{Core, CoreError, Event};
+use tauri::utils::config::BundleType;
+use tauri::{Emitter, Manager};
+use tokio::sync::broadcast::error::RecvError;
+
+const EVENT_NAME: &str = "shibapix:event";
+const SCREEN_SHARE: f64 = 0.94;
+
+struct AppState {
+    core: Arc<Core>,
+}
+
+fn center_on_screen<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
+    if let (Ok(Some(monitor)), Ok(size)) = (window.current_monitor(), window.outer_size()) {
+        let area = monitor.work_area().size;
+        let max_w = (f64::from(area.width) * SCREEN_SHARE) as u32;
+        let max_h = (f64::from(area.height) * SCREEN_SHARE) as u32;
+        if max_w > 0 && max_h > 0 && (size.width > max_w || size.height > max_h) {
+            let _ = window.set_size(tauri::PhysicalSize::new(
+                size.width.min(max_w),
+                size.height.min(max_h),
+            ));
+        }
+    }
+    let _ = window.center();
+}
+
+#[tauri::command]
+async fn rpc(
+    state: tauri::State<'_, AppState>,
+    method: String,
+    params: Option<Value>,
+) -> Result<Value, CoreError> {
+    tracing::debug!(%method, "rpc");
+    let res = state
+        .core
+        .rpc(&method, params.unwrap_or(Value::Null))
+        .await;
+    if let Err(e) = &res {
+        tracing::warn!(%method, "rpc error: {e}");
+    }
+    res
+}
+
+#[tauri::command]
+async fn save_text_file(path: String, contents: String) -> Result<(), String> {
+    std::fs::write(&path, contents).map_err(|e| e.to_string())
+}
+
+fn linux_package() -> Option<BundleType> {
+    if cfg!(target_os = "linux") {
+        tauri::utils::platform::bundle_type()
+    } else {
+        None
+    }
+}
+
+#[tauri::command]
+fn updater_supported() -> bool {
+    if cfg!(target_os = "linux") {
+        std::env::var_os("APPIMAGE").is_some()
+            || matches!(
+                linux_package(),
+                Some(BundleType::AppImage | BundleType::Deb | BundleType::Rpm)
+            )
+    } else {
+        true
+    }
+}
+
+#[tauri::command]
+fn update_needs_password() -> bool {
+    matches!(linux_package(), Some(BundleType::Deb | BundleType::Rpm))
+}
+
+pub fn run() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .try_init();
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.unminimize();
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
+        .register_asynchronous_uri_scheme_protocol("shibapix", |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let resp = if let Some(state) = app.try_state::<AppState>() {
+                    media_protocol::handle_media_request(&state.core, request)
+                } else {
+                    tauri::http::Response::builder()
+                        .status(tauri::http::StatusCode::SERVICE_UNAVAILABLE)
+                        .body(b"Core initializing".to_vec())
+                        .unwrap()
+                };
+                responder.respond(resp);
+            });
+        })
+        .setup(|app| {
+            // Frameless custom titlebar on Windows (matching ShibaPost WindowControls)
+            #[cfg(target_os = "windows")]
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_decorations(false);
+            }
+            if let Some(window) = app.get_webview_window("main") {
+                center_on_screen(&window);
+            }
+
+            let local_dir = app.path().app_local_data_dir()?;
+            let core = Core::open(local_dir).map_err(|e| e.to_string())?;
+            tracing::info!("ShibaPix core initialized");
+
+            let handle = app.handle().clone();
+            let mut events = core.subscribe();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    let event = match events.recv().await {
+                        Ok(ev) => ev,
+                        Err(RecvError::Lagged(_)) => Event::LibraryChanged,
+                        Err(RecvError::Closed) => break,
+                    };
+                    let _ = handle.emit(EVENT_NAME, &event);
+                }
+            });
+
+            app.manage(AppState { core });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            rpc,
+            save_text_file,
+            updater_supported,
+            update_needs_password
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running ShibaPix");
+}

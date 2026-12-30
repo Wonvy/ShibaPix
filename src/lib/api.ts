@@ -1,0 +1,429 @@
+import { isTauri, isWindows } from "./platform";
+
+export type StorageKind = "local" | "nas" | "r2";
+
+export interface StorageLocation {
+  id: string;
+  name: string;
+  kind: StorageKind;
+  mode: string;
+  root_path: string;
+  config: Record<string, unknown>;
+  enabled: boolean;
+  last_scanned_at: number | null;
+  created_at: number;
+  item_count: number;
+  total_bytes: number;
+}
+
+export interface MediaItem {
+  id: string;
+  storage_id: string;
+  rel_path: string;
+  abs_path: string;
+  file_name: string;
+  media_type: "image" | "video";
+  format: string;
+  mime_type: string;
+  size_bytes: number;
+  width: number;
+  height: number;
+  duration_ms: number | null;
+  taken_at: number;
+  modified_at: number;
+  created_at: number;
+  camera_make: string | null;
+  camera_model: string | null;
+  lens_model: string | null;
+  iso: number | null;
+  aperture: string | null;
+  shutter_speed: string | null;
+  focal_length: string | null;
+  gps_lat: number | null;
+  gps_lon: number | null;
+  video_codec: string | null;
+  audio_codec: string | null;
+  bitrate: number | null;
+  sha256: string | null;
+  dhash: string | null;
+  is_favorite: boolean;
+  rating: number;
+  thumb_ready: boolean;
+  faces_scanned: boolean;
+  compressed_path: string | null;
+  compressed_size: number | null;
+  original_cleaned: boolean;
+}
+
+export interface MediaFilter {
+  storage_id?: string | null;
+  album_id?: string | null;
+  person_id?: string | null;
+  media_type?: string | null;
+  format?: string | null;
+  favorites_only?: boolean;
+  query?: string;
+  year?: number;
+  month?: number;
+  sort?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface TimelineBucket {
+  year: number;
+  month: number;
+  count: number;
+}
+
+export interface GeoMediaPoint {
+  id: string;
+  file_name: string;
+  media_type: "image" | "video";
+  taken_at: number;
+  gps_lat: number;
+  gps_lon: number;
+  width: number;
+  height: number;
+  is_favorite: boolean;
+}
+
+export interface CacheStats {
+  ram_entries: number;
+  ram_bytes: number;
+  ram_budget_bytes: number;
+  ram_hits: number;
+  disk_hits: number;
+  misses: number;
+  disk_cache_bytes: number;
+  unthumbed_count: number;
+}
+
+export interface Album {
+  id: string;
+  name: string;
+  description: string;
+  cover_media_id: string | null;
+  item_count: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface Person {
+  id: string;
+  name: string;
+  cover_face_id: string | null;
+  face_count: number;
+  media_count: number;
+  is_hidden: boolean;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface FaceDetection {
+  id: string;
+  media_id: string;
+  person_id: string | null;
+  person_name: string | null;
+  bbox_x: number;
+  bbox_y: number;
+  bbox_w: number;
+  bbox_h: number;
+  confidence: number;
+  crop_path: string | null;
+  created_at: number;
+}
+
+export interface Job {
+  id: string;
+  kind: string;
+  status: "pending" | "running" | "paused" | "completed" | "failed" | "cancelled";
+  media_id: string | null;
+  file_name: string | null;
+  storage_id: string | null;
+  target_storage_id: string | null;
+  params: Record<string, unknown>;
+  progress: number;
+  input_bytes: number;
+  output_bytes: number;
+  output_path: string | null;
+  original_retained: boolean;
+  retries: number;
+  error: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface DuplicateGroup {
+  group_key: string;
+  match_type: "exact" | "similar";
+  similarity: number;
+  items: MediaItem[];
+  reclaimable_bytes: number;
+}
+
+export interface FormatBreakdown {
+  format: string;
+  media_type: string;
+  count: number;
+  bytes: number;
+}
+
+export interface SpaceStats {
+  total_items: number;
+  image_count: number;
+  video_count: number;
+  favorite_count: number;
+  album_count: number;
+  person_count: number;
+  face_count: number;
+  total_bytes: number;
+  compressed_items: number;
+  saved_bytes: number;
+  cache_bytes: number;
+  by_format: FormatBreakdown[];
+  storages: StorageLocation[];
+}
+
+export interface ToolStatus {
+  ffmpeg_path: string | null;
+  ffmpeg_version: string | null;
+  ffprobe_path: string | null;
+  magick_path: string | null;
+  mozjpeg_builtin: boolean;
+  oxipng_builtin: boolean;
+}
+
+export interface FaceModelStatus {
+  models_dir: string;
+  detector_ready: boolean;
+  detector_bytes: number;
+  embedder_ready: boolean;
+  embedder_bytes: number;
+  ready: boolean;
+}
+
+export interface AppStatus {
+  version: string;
+  data_dir: string;
+  cache_dir: string;
+  cache_bytes: number;
+  queue_paused: boolean;
+  tools: ToolStatus;
+  face_models: FaceModelStatus;
+}
+
+export interface ImageCompressOptions {
+  jpeg_quality: number;
+  convert_heic_to_jpeg: boolean;
+  png_lossless: boolean;
+  max_dimension: number;
+}
+
+export interface VideoTranscodeOptions {
+  codec: "h265" | "h264";
+  max_height: number;
+  crf: number;
+  audio_bitrate_kbps: number;
+}
+
+export type CoreEvent =
+  | { type: "library_changed" }
+  | { type: "job_updated"; job_id: string }
+  | { type: "scan_progress"; storage_id: string; scanned: number; total: number; done: boolean }
+  | { type: "face_scan_progress"; processed: number; total: number; faces_found: number; done: boolean; error: string | null }
+  | { type: "model_download_progress"; model: string; downloaded: number; total: number | null }
+  | { type: "thumb_warm_progress"; processed: number; total: number; done: boolean };
+
+/** Build cross-platform Tauri custom URI scheme URL for `shibapix://`. */
+function schemeOrigin(): string {
+  // Windows WebView2 serves custom protocols at http://<scheme>.localhost; macOS/Linux WebKit uses <scheme>://localhost
+  return isWindows ? "http://shibapix.localhost" : "shibapix://localhost";
+}
+
+export function thumbUrl(mediaId: string, size: "sm" | "md" | "lg" = "sm"): string {
+  if (!isTauri) return `https://picsum.photos/seed/${encodeURIComponent(mediaId)}/480/360`;
+  return `${schemeOrigin()}/thumb/${encodeURIComponent(mediaId)}?size=${size}`;
+}
+
+export function mediaUrl(mediaId: string): string {
+  if (!isTauri) return `https://picsum.photos/seed/${encodeURIComponent(mediaId)}/1600/1080`;
+  return `${schemeOrigin()}/media/${encodeURIComponent(mediaId)}`;
+}
+
+export function compressedUrl(mediaId: string): string {
+  if (!isTauri) return `https://picsum.photos/seed/${encodeURIComponent(mediaId)}/1600/1080?blur=1`;
+  return `${schemeOrigin()}/compressed/${encodeURIComponent(mediaId)}`;
+}
+
+export function faceUrl(faceId: string): string {
+  if (!isTauri) return `https://picsum.photos/seed/${encodeURIComponent(faceId)}/200/200`;
+  return `${schemeOrigin()}/face/${encodeURIComponent(faceId)}`;
+}
+
+async function rpc<T>(method: string, params?: Record<string, unknown>): Promise<T> {
+  if (!isTauri) {
+    return browserMockRpc(method, params) as T;
+  }
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<T>("rpc", { method, params: params ?? null });
+}
+
+export async function subscribeEvents(handler: (ev: CoreEvent) => void): Promise<() => void> {
+  if (!isTauri) return () => {};
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<CoreEvent>("shibapix:event", (e) => handler(e.payload));
+}
+
+export const api = {
+  status: () => rpc<AppStatus>("status"),
+
+  listStorages: () => rpc<StorageLocation[]>("storages.list"),
+  addStorage: (input: { name: string; kind: StorageKind; root_path: string; config?: Record<string, unknown> }) =>
+    rpc<StorageLocation>("storages.add", input),
+  removeStorage: (id: string) => rpc<{ ok: boolean }>("storages.remove", { id }),
+  testStorage: (input: { id?: string; name?: string; kind?: StorageKind; root_path?: string; config?: Record<string, unknown> }) =>
+    rpc<{ ok: boolean; message: string; writable: boolean }>("storages.test", input),
+  scanStorage: (id: string) => rpc<{ started: boolean }>("storages.scan", { id }),
+  scanAllStorages: () => rpc<{ started: boolean }>("storages.scan_all"),
+
+  listMedia: (filter: MediaFilter) => rpc<MediaItem[]>("media.list", filter as Record<string, unknown>),
+  getMediaDetail: (id: string) =>
+    rpc<{ item: MediaItem; albums: Album[]; faces: FaceDetection[] }>("media.get", { id }),
+  timelineBuckets: () => rpc<TimelineBucket[]>("media.timeline_buckets"),
+  listGeoPoints: (storage_id?: string | null) =>
+    rpc<GeoMediaPoint[]>("media.geo_points", storage_id ? { storage_id } : undefined),
+  setMediaGps: (ids: string[], lat: number | null, lon: number | null) =>
+    rpc<{ changed: number }>("media.set_gps", { ids, lat, lon }),
+  setFavorite: (ids: string[], favorite: boolean) =>
+    rpc<{ changed: number }>("media.set_favorite", { ids, favorite }),
+  batchCopy: (ids: string[], target_dir: string) =>
+    rpc<{ succeeded: number; failed: string[] }>("media.batch_copy", { ids, target_dir }),
+  batchMove: (ids: string[], target_dir: string) =>
+    rpc<{ succeeded: number; failed: string[] }>("media.batch_move", { ids, target_dir }),
+  batchRename: (ids: string[], pattern: string) =>
+    rpc<{ succeeded: number; failed: string[] }>("media.batch_rename", { ids, pattern }),
+  batchDelete: (ids: string[], mode: "trash" | "index_only" | "permanent") =>
+    rpc<{ succeeded: number; failed: string[] }>("media.batch_delete", { ids, mode }),
+
+  listAlbums: () => rpc<Album[]>("albums.list"),
+  createAlbum: (name: string, description = "") => rpc<Album>("albums.create", { name, description }),
+  renameAlbum: (id: string, name: string, description?: string) =>
+    rpc<Album>("albums.rename", { id, name, description }),
+  deleteAlbum: (id: string) => rpc<{ ok: boolean }>("albums.delete", { id }),
+  addToAlbum: (album_id: string, media_ids: string[]) =>
+    rpc<{ added: number }>("albums.add_media", { album_id, media_ids }),
+  removeFromAlbum: (album_id: string, media_ids: string[]) =>
+    rpc<{ removed: number }>("albums.remove_media", { album_id, media_ids }),
+
+  faceModelStatus: () => rpc<FaceModelStatus>("faces.model_status"),
+  downloadFaceModels: () => rpc<FaceModelStatus>("faces.download_models"),
+  importFaceModel: (kind: "detector" | "embedder", path: string) =>
+    rpc<FaceModelStatus>("faces.import_model", { kind, path }),
+  scanFaces: (rescan_all = false) => rpc<{ started: boolean }>("faces.scan_library", { rescan_all }),
+  reclusterFaces: (threshold = 0.58) => rpc<{ assigned: number }>("faces.recluster", { threshold }),
+  listPersons: () => rpc<Person[]>("faces.persons"),
+  createPerson: (name: string, face_id?: string) => rpc<Person>("faces.create_person", { name, face_id }),
+  renamePerson: (id: string, name: string) => rpc<Person>("faces.rename_person", { id, name }),
+  mergePersons: (target_id: string, source_ids: string[]) =>
+    rpc<Person>("faces.merge_persons", { target_id, source_ids }),
+  assignFace: (face_id: string, person_id: string | null) =>
+    rpc<{ ok: boolean }>("faces.assign_face", { face_id, person_id }),
+
+  enqueueCompress: (
+    media_ids: string[],
+    image_options: ImageCompressOptions,
+    video_options: VideoTranscodeOptions,
+  ) => rpc<Job[]>("compress.enqueue", { media_ids, image_options, video_options }),
+  confirmCleanOriginal: (media_id: string, job_id?: string) =>
+    rpc<MediaItem>("compress.confirm_clean_original", { media_id, job_id }),
+  discardCompressed: (media_id: string) =>
+    rpc<{ ok: boolean }>("compress.discard_compressed", { media_id }),
+
+  transferStorage: (media_ids: string[], target_storage_id: string, action: "copy" | "migrate" | "archive") =>
+    rpc<Job[]>("storage.transfer", { media_ids, target_storage_id, action }),
+
+  listJobs: (limit = 200) => rpc<Job[]>("jobs.list", { limit }),
+  retryJob: (id: string) => rpc<Job>("jobs.retry", { id }),
+  cancelJob: (id: string) => rpc<{ ok: boolean }>("jobs.cancel", { id }),
+  clearFinishedJobs: () => rpc<{ cleared: number }>("jobs.clear_finished"),
+  setQueuePaused: (paused: boolean) => rpc<{ paused: boolean }>("jobs.set_paused", { paused }),
+
+  scanDuplicates: (max_hamming = 6) => rpc<DuplicateGroup[]>("duplicates.scan", { max_hamming }),
+  spaceStats: () => rpc<SpaceStats>("stats.space"),
+  clearThumbCache: () => rpc<{ freed_bytes: number }>("cache.clear_thumbs"),
+  cacheStats: () => rpc<CacheStats>("cache.stats"),
+  prewarmThumbs: () => rpc<{ started: boolean }>("cache.prewarm_thumbs"),
+
+  getSettings: () => rpc<Record<string, unknown>>("settings.get"),
+  setSetting: (key: string, value: unknown) => rpc<{ ok: boolean }>("settings.set", { key, value }),
+};
+
+// Lightweight fallback for browser-only Vite dev preview
+function browserMockRpc(method: string, _params?: Record<string, unknown>): unknown {
+  if (method === "status") {
+    return {
+      version: "0.1.0",
+      data_dir: "Browser Preview Mode",
+      cache_dir: "Browser Cache",
+      cache_bytes: 0,
+      queue_paused: false,
+      tools: {
+        ffmpeg_path: null,
+        ffmpeg_version: null,
+        ffprobe_path: null,
+        magick_path: null,
+        mozjpeg_builtin: true,
+        oxipng_builtin: true,
+      },
+      face_models: {
+        models_dir: "models/faces",
+        detector_ready: false,
+        detector_bytes: 0,
+        embedder_ready: false,
+        embedder_bytes: 0,
+        ready: false,
+      },
+    };
+  }
+  if (method === "stats.space") {
+    return {
+      total_items: 0,
+      image_count: 0,
+      video_count: 0,
+      favorite_count: 0,
+      album_count: 0,
+      person_count: 0,
+      face_count: 0,
+      total_bytes: 0,
+      compressed_items: 0,
+      saved_bytes: 0,
+      cache_bytes: 0,
+      by_format: [],
+      storages: [],
+    };
+  }
+  if (method === "cache.stats") {
+    return {
+      ram_entries: 0,
+      ram_bytes: 0,
+      ram_budget_bytes: 67108864,
+      ram_hits: 0,
+      disk_hits: 0,
+      misses: 0,
+      disk_cache_bytes: 0,
+      unthumbed_count: 0,
+    };
+  }
+  if (method === "settings.get") return {};
+  if (
+    method.endsWith(".list") ||
+    method === "faces.persons" ||
+    method === "duplicates.scan" ||
+    method === "media.timeline_buckets" ||
+    method === "media.geo_points"
+  ) {
+    return [];
+  }
+  return { ok: true };
+}
