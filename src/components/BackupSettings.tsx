@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, type BackupContents, type BackupStatus } from "../lib/api";
 import { useLang, useT } from "../lib/i18n";
 import { formatSize, pickDirectory, pickFile, revealInDir } from "../lib/platform";
+import { FolderDataSettings } from "./FolderDataSettings";
 import { toast } from "./Toast";
 import { Button, Modal, SettingRow } from "./ui";
 
@@ -48,6 +49,7 @@ export function BackupSettings() {
 
   return (
     <div>
+      <FolderDataSettings />
       <p className="mb-2 text-[12.5px] leading-relaxed text-fg-3">{t("backup.intro")}</p>
       <SettingRow
         label={t("backup.auto")}

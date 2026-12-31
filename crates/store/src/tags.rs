@@ -19,7 +19,7 @@ pub struct Facets {
 }
 
 /// One line, no surrounding or repeated blanks, no `#`, at most 60 characters.
-fn clean_tag(tag: &str) -> Option<String> {
+pub(crate) fn clean_tag(tag: &str) -> Option<String> {
     let words: Vec<&str> = tag.trim().trim_start_matches(['#', '＃']).split_whitespace().collect();
     let tag: String = words.join(" ").chars().take(60).collect();
     (!tag.is_empty()).then_some(tag)

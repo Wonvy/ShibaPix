@@ -96,7 +96,7 @@ fn tidy(dir: &Path, own_id: &str) {
 }
 
 /// Copies under a temporary name first, so a half-written backup never looks like a good one.
-fn copy_whole(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn copy_whole(from: &Path, to: &Path) -> std::io::Result<()> {
     let part = to.with_extension("part");
     let result = std::fs::copy(from, &part)
         .and_then(|_| std::fs::File::options().write(true).open(&part)?.sync_all())
@@ -136,7 +136,7 @@ pub(crate) fn open_or_recover(data_dir: &Path) -> Result<(Store, Option<bool>)> 
 
 impl Core {
     /// Tells backups of several computers in one folder apart.
-    fn library_id(&self) -> Result<String> {
+    pub(crate) fn library_id(&self) -> Result<String> {
         let store = self.store.lock().unwrap();
         if let Some(id) = store.get_settings()?.get(ID_KEY).and_then(|v| v.as_str()) {
             return Ok(id.to_string());
@@ -240,10 +240,10 @@ impl Core {
     }
 
     /// A private copy to read from: the original may be on a slow or read-only share.
-    fn fetch_backup(&self, path: &str) -> Result<FetchedBackup> {
+    fn fetch_backup(&self, path: &str) -> Result<TempCopy> {
         let dir = local_dir(&self.data_dir);
         std::fs::create_dir_all(&dir)?;
-        let copy = FetchedBackup(dir.join(format!("{}.tmp", uuid::Uuid::new_v4().simple())));
+        let copy = TempCopy(dir.join(format!("{}.tmp", uuid::Uuid::new_v4().simple())));
         std::fs::copy(path, &copy.0)?;
         Ok(copy)
     }
@@ -268,10 +268,12 @@ impl Core {
             }
         }
         {
+            let _folders = self.folder_lock.lock().unwrap();
             let _files = self.trash_lock.lock().unwrap();
             let mut store = self.store.lock().unwrap();
             let _reader = self.reader.lock().unwrap();
             store.restore_backup(&copy.0)?;
+            self.prefer_mine_in_folders(&store)?;
             // On another computer there are no thumbnails yet.
             let sample = store.sample_thumbed(50)?;
             let cache = self.cache_dir();
@@ -306,9 +308,10 @@ impl Core {
     }
 }
 
-struct FetchedBackup(PathBuf);
+/// A file for a moment, removed when done.
+pub(crate) struct TempCopy(pub(crate) PathBuf);
 
-impl Drop for FetchedBackup {
+impl Drop for TempCopy {
     fn drop(&mut self) {
         for suffix in ["", "-wal", "-shm", "-journal"] {
             let mut path = self.0.clone().into_os_string();

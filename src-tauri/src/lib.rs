@@ -111,6 +111,48 @@ fn update_needs_password() -> bool {
     matches!(linux_package(), Some(BundleType::Deb | BundleType::Rpm))
 }
 
+/// The data folder, or another one to try things out without touching the real library.
+fn data_dir_override() -> Option<std::path::PathBuf> {
+    std::env::var_os("SHIBAPIX_DATA_DIR").filter(|v| !v.is_empty()).map(Into::into)
+}
+
+fn context() -> tauri::Context {
+    tauri::generate_context!()
+}
+
+/// Connects an AI assistant, which starts this program in the background, with the app. No window.
+pub fn run_mcp() -> i32 {
+    let app_id = context().config().identifier.clone();
+    let Some(dir) = data_dir_override().or_else(|| shibapix_core::mcp::default_data_dir(&app_id)) else {
+        eprintln!("no data folder");
+        return 1;
+    };
+    // Standard output belongs to the protocol, so nothing is logged there.
+    let served = tokio::runtime::Runtime::new()
+        .map_err(Into::into)
+        .and_then(|rt| {
+            let result = rt.block_on(shibapix_core::mcp::serve_stdio(&dir));
+            // A read from standard input that is still waiting must not keep the program alive.
+            rt.shutdown_background();
+            result
+        });
+    match served {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
+fn bring_to_front(app: &tauri::AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+}
+
 pub fn run() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
@@ -121,11 +163,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(win) = app.get_webview_window("main") {
-                let _ = win.unminimize();
-                let _ = win.show();
-                let _ = win.set_focus();
-            }
+            bring_to_front(app);
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -156,7 +194,10 @@ pub fn run() {
                 center_on_screen(&window);
             }
 
-            let local_dir = app.path().app_local_data_dir()?;
+            let local_dir = match data_dir_override() {
+                Some(dir) => dir,
+                None => app.path().app_local_data_dir()?,
+            };
             // Enter Tauri's Tokio runtime so background task queue worker can spawn cleanly
             let core = tauri::async_runtime::block_on(async { Core::open(local_dir) })
                 .map_err(|e| e.to_string())?;
@@ -172,6 +213,9 @@ pub fn run() {
                         Err(RecvError::Closed) => break,
                     };
                     let _ = handle.emit(EVENT_NAME, &event);
+                    if matches!(event, Event::ShowPhotos { .. }) {
+                        bring_to_front(&handle);
+                    }
                 }
             });
 
@@ -185,6 +229,6 @@ pub fn run() {
             updater_supported,
             update_needs_password
         ])
-        .run(tauri::generate_context!())
+        .run(context())
         .expect("error while running ShibaPix");
 }

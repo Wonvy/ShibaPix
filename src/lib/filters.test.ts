@@ -7,6 +7,8 @@ const base: FilterState = {
   activeStorageId: null,
   activeAlbumId: "a",
   activePersonId: null,
+  activePetId: null,
+  activeSpecies: null,
   mediaTypeFilter: "all",
   formatFilter: "all",
   categoryFilter: "all",
@@ -16,6 +18,8 @@ const base: FilterState = {
 };
 
 test("only what is set ends up in the filter", () => {
+  assert.deepEqual(currentFilter({ ...base, activePetId: "p" }), {}, "only on the pets page");
+  assert.deepEqual(currentFilter({ ...base, activeView: "pets", activeSpecies: "cat" }), { species: "cat" });
   assert.deepEqual(currentFilter(base), {});
   assert.deepEqual(currentFilter({ ...base, activeView: "albums", moreFilters: { tag: "trip" } }), { album_id: "a", tag: "trip" });
   assert.deepEqual(currentFilter({ ...base, activeView: "videos", ratingFilter: 3 }), { media_type: "video", min_rating: 3 });

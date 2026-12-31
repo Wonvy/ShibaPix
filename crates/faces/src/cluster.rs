@@ -1,4 +1,5 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+
 use shibapix_store::FaceEmbeddingRow;
 
 pub fn l2_normalize(v: &mut [f32]) {
@@ -139,6 +140,39 @@ pub fn cluster_unassigned_faces(
     assignments
 }
 
+/// Somebody seen in one picture of a video.
+pub struct Seen<T> {
+    pub at_ms: i64,
+    /// How good the view is: the best one is kept.
+    pub quality: f32,
+    pub look: Vec<f32>,
+    pub what: T,
+}
+
+/// The same face or animal is in many pictures of a video: keep one view of each. Two in the same
+/// picture are never the same.
+pub fn keep_distinct<T>(seen: Vec<Seen<T>>, same: f32) -> Vec<Seen<T>> {
+    let mut groups: Vec<(HashSet<i64>, Seen<T>)> = Vec::new();
+    for s in seen {
+        let alike = groups
+            .iter_mut()
+            .filter(|(times, _)| !times.contains(&s.at_ms))
+            .map(|group| (cosine_similarity(&group.1.look, &s.look), group))
+            .filter(|(score, _)| *score >= same)
+            .max_by(|a, b| a.0.total_cmp(&b.0));
+        match alike {
+            Some((_, (times, best))) => {
+                times.insert(s.at_ms);
+                if s.quality > best.quality {
+                    *best = s;
+                }
+            }
+            None => groups.push((HashSet::from([s.at_ms]), s)),
+        }
+    }
+    groups.into_iter().map(|(_, best)| best).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,5 +210,21 @@ mod tests {
         assert_eq!(out[0].existing_person_id.as_deref(), Some("p_alice"));
         assert!(out[1].new_cluster_idx.is_some());
         assert_eq!(out[1].new_cluster_idx, out[2].new_cluster_idx);
+    }
+
+    #[test]
+    fn keeps_one_view_of_everybody_in_a_video() {
+        let seen = |at_ms, quality, look: [f32; 2], what| Seen { at_ms, quality, look: look.to_vec(), what };
+        let kept = keep_distinct(
+            vec![
+                seen(0, 0.5, [1.0, 0.0], "rex, far away"),
+                seen(5, 0.9, [1.0, 0.1], "rex"),
+                seen(5, 0.4, [1.0, 0.2], "his twin beside him"),
+                seen(9, 0.7, [0.0, 1.0], "a cat"),
+            ],
+            0.75,
+        );
+        assert_eq!(kept.iter().map(|s| s.what).collect::<Vec<_>>(), ["rex", "his twin beside him", "a cat"]);
+        assert_eq!(kept[0].at_ms, 5);
     }
 }

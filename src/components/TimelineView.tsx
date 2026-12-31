@@ -95,6 +95,7 @@ export function TimelineView({
     more.on_day && t("memories.onDay", { day: more.on_day.replace("-", "/") }),
     (more.taken_from !== undefined || more.taken_to !== undefined) &&
       `${dayValue(more.taken_from)} – ${dayValue(more.taken_to, -1)}`,
+    more.ids && t("ai.choice"),
     more.min_size && t("filter.larger", { size: formatSize(more.min_size) }),
   ].filter(Boolean);
   const filtered = filterNames.length > 0;

@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { useUi } from "../lib/store";
 
 interface ToastItem {
   id: number;
@@ -33,10 +34,14 @@ export function toast(text: string, tone: "normal" | "error" = "normal") {
 export function ToastHost() {
   const items = useToast((s) => s.items);
   const dismiss = useToast((s) => s.dismiss);
+  // Not over the bar with the actions for selected photos.
+  const raised = useUi((s) => s.selectedIds.length > 0);
   if (items.length === 0) return null;
 
   return (
-    <div className="pointer-events-none fixed bottom-5 left-1/2 z-[90] flex -translate-x-1/2 flex-col items-center gap-2">
+    <div
+      className={`pointer-events-none fixed left-1/2 z-[90] flex -translate-x-1/2 flex-col items-center gap-2 ${raised ? "bottom-20" : "bottom-5"}`}
+    >
       {items.map((item) => (
         <div
           key={item.id}

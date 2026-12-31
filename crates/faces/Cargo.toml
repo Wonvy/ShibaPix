@@ -13,6 +13,8 @@ thiserror = { workspace = true }
 image = { workspace = true }
 reqwest = { workspace = true }
 tracing = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
 futures-util = "0.3"
 tract-onnx = "0.21"
 

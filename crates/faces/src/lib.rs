@@ -1,13 +1,15 @@
 pub mod cluster;
 pub mod onnx;
+pub mod pets;
 
 use std::path::{Path, PathBuf};
 
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-pub use cluster::{ClusterAssignment, cluster_unassigned_faces, cosine_similarity};
+pub use cluster::{ClusterAssignment, Seen, cluster_unassigned_faces, cosine_similarity, keep_distinct};
 pub use onnx::{DetectedFace, OnnxFaceSession};
 
 #[derive(Debug, Error)]
@@ -94,6 +96,7 @@ pub fn import_model_file(app_data_dir: &Path, kind: &str, src: &Path) -> Result<
 async fn download_with_mirrors(
     urls: &[&str],
     dest: &Path,
+    sha256: Option<&str>,
     mut on_progress: impl FnMut(u64, Option<u64>),
 ) -> Result<()> {
     if let Some(parent) = dest.parent() {
@@ -106,7 +109,7 @@ async fn download_with_mirrors(
 
     let mut last_err: Option<FaceError> = None;
     for url in urls {
-        tracing::info!("Downloading face model from {url}");
+        tracing::info!("Downloading model from {url}");
         let resp = match client.get(*url).send().await {
             Ok(r) if r.status().is_success() => r,
             Ok(r) => {
@@ -123,12 +126,14 @@ async fn download_with_mirrors(
         let mut downloaded = 0u64;
         let mut file = std::fs::File::create(&part)?;
         let mut stream = resp.bytes_stream();
+        let mut hash = Sha256::new();
         let mut ok = true;
         while let Some(chunk) = stream.next().await {
             match chunk {
                 Ok(bytes) => {
                     use std::io::Write;
                     file.write_all(&bytes)?;
+                    hash.update(&bytes);
                     downloaded += bytes.len() as u64;
                     on_progress(downloaded, total);
                 }
@@ -138,6 +143,10 @@ async fn download_with_mirrors(
                     break;
                 }
             }
+        }
+        if ok && sha256.is_some_and(|wanted| hex::encode(hash.finalize()) != wanted) {
+            last_err = Some(FaceError::Onnx(format!("The file from {url} is not the expected one")));
+            ok = false;
         }
         if ok && downloaded > 100_000 {
             drop(file);
@@ -157,7 +166,7 @@ where
 {
     let dp = detector_path(app_data_dir);
     if !dp.is_file() || std::fs::metadata(&dp).map(|m| m.len()).unwrap_or(0) < 100_000 {
-        download_with_mirrors(DETECTOR_URLS, &dp, |got, total| {
+        download_with_mirrors(DETECTOR_URLS, &dp, None, |got, total| {
             on_progress("detector", got, total);
         })
         .await?;
@@ -165,7 +174,7 @@ where
 
     let ep = embedder_path(app_data_dir);
     if !ep.is_file() || std::fs::metadata(&ep).map(|m| m.len()).unwrap_or(0) < 100_000 {
-        if let Err(e) = download_with_mirrors(EMBEDDER_URLS, &ep, |got, total| {
+        if let Err(e) = download_with_mirrors(EMBEDDER_URLS, &ep, None, |got, total| {
             on_progress("embedder", got, total);
         })
         .await

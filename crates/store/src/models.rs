@@ -99,6 +99,9 @@ pub struct MediaFilter {
     pub storage_id: Option<String>,
     pub album_id: Option<String>,
     pub person_id: Option<String>,
+    pub pet_id: Option<String>,
+    /// "cat" | "dog"
+    pub species: Option<String>,
     pub media_type: Option<String>,
     pub format: Option<String>,
     pub favorites_only: Option<bool>,
@@ -118,6 +121,14 @@ pub struct MediaFilter {
     pub taken_to: Option<i64>,
     /// "MM-DD" of any year.
     pub on_day: Option<String>,
+    /// Only these.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ids: Option<Vec<String>>,
+    /// Part of the path inside the storage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_screenshots: Option<bool>,
     /// "taken_desc" | "taken_asc" | "size_desc" | "name_asc"
     pub sort: Option<String>,
     pub limit: Option<i64>,
@@ -183,6 +194,18 @@ pub struct FaceDetection {
     pub confidence: f32,
     pub crop_path: Option<String>,
     pub created_at: i64,
+}
+
+/// A face just found, before anybody knows whose it is.
+#[derive(Debug, Clone)]
+pub struct NewFace {
+    pub id: String,
+    pub bbox: [f32; 4],
+    pub confidence: f32,
+    pub embedding: Vec<f32>,
+    pub crop_path: Option<String>,
+    /// Where in a video, in milliseconds.
+    pub at_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone)]

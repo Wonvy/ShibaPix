@@ -1,3 +1,4 @@
+import type { Species } from "./api";
 import type { MoreFilters } from "./filters";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
@@ -9,6 +10,7 @@ export type ActiveView =
   | "timeline"
   | "albums"
   | "people"
+  | "pets"
   | "map"
   | "favorites"
   | "videos"
@@ -21,7 +23,7 @@ export type GridMode = "justified" | "square";
 export type MediaSort = "taken_desc" | "taken_asc" | "size_desc" | "name_asc";
 /** Where a picture came from, as guessed by the indexer. */
 export type CategoryFilter = "all" | "screenshot" | "chat_screenshot" | "chat_media";
-export type SettingsTab = "appearance" | "language" | "media" | "faces" | "backup" | "cache" | "about";
+export type SettingsTab = "appearance" | "language" | "media" | "faces" | "ai" | "backup" | "cache" | "about";
 
 interface UiState {
   theme: ThemePref;
@@ -35,6 +37,8 @@ interface UiState {
   activeStorageId: string | null;
   activeAlbumId: string | null;
   activePersonId: string | null;
+  activePetId: string | null;
+  activeSpecies: Species | null;
   mediaTypeFilter: "all" | "image" | "video";
   formatFilter: "all" | "heic" | "raw" | "jpeg" | "png";
   categoryFilter: CategoryFilter;
@@ -75,7 +79,7 @@ interface UiState {
   toggleSidebar: () => void;
   setGridMode: (mode: GridMode) => void;
   setGridSize: (size: number) => void;
-  navigate: (view: ActiveView, opts?: { storageId?: string | null; albumId?: string | null; personId?: string | null }) => void;
+  navigate: (view: ActiveView, opts?: { storageId?: string | null; albumId?: string | null; personId?: string | null; petId?: string | null; species?: Species | null }) => void;
   setMediaTypeFilter: (f: "all" | "image" | "video") => void;
   setFormatFilter: (f: "all" | "heic" | "raw" | "jpeg" | "png") => void;
   setCategoryFilter: (f: CategoryFilter) => void;
@@ -83,6 +87,8 @@ interface UiState {
   /** Changes only the given ones; `undefined` removes one. */
   setMoreFilters: (patch: MoreFilters) => void;
   clearFilters: () => void;
+  /** Shows only these photos, all selected. */
+  showPhotos: (ids: string[]) => void;
   setSort: (sort: MediaSort) => void;
   setSearchQuery: (q: string) => void;
   setSelectedIds: (ids: string[]) => void;
@@ -123,6 +129,8 @@ export const useUi = create<UiState>()(
       activeStorageId: null,
       activeAlbumId: null,
       activePersonId: null,
+      activePetId: null,
+      activeSpecies: null,
       mediaTypeFilter: "all",
       formatFilter: "all",
       categoryFilter: "all",
@@ -164,6 +172,8 @@ export const useUi = create<UiState>()(
           activeStorageId: opts?.storageId ?? null,
           activeAlbumId: opts?.albumId ?? null,
           activePersonId: opts?.personId ?? null,
+          activePetId: opts?.petId ?? null,
+          activeSpecies: opts?.species ?? null,
           selectedIds: [],
         }),
       setMediaTypeFilter: (mediaTypeFilter) => set({ mediaTypeFilter }),
@@ -174,6 +184,28 @@ export const useUi = create<UiState>()(
         set((s) => ({ moreFilters: { ...s.moreFilters, ...patch }, selectedIds: [] })),
       clearFilters: () =>
         set({ searchQuery: "", mediaTypeFilter: "all", formatFilter: "all", categoryFilter: "all", ratingFilter: 0, moreFilters: {} }),
+      showPhotos: (ids) =>
+        set({
+          activeView: "timeline",
+          activeStorageId: null,
+          activeAlbumId: null,
+          activePersonId: null,
+          activePetId: null,
+          activeSpecies: null,
+          searchQuery: "",
+          mediaTypeFilter: "all",
+          formatFilter: "all",
+          categoryFilter: "all",
+          ratingFilter: 0,
+          moreFilters: { ids },
+          selectedIds: ids,
+          // Whatever covers the photos.
+          lightboxMediaId: null,
+          slideshow: null,
+          settingsOpen: false,
+          phoneOpen: false,
+          shortcutsOpen: false,
+        }),
       setSort: (sort) => set({ sort }),
       setSearchQuery: (searchQuery) => set({ searchQuery }),
       setSelectedIds: (selectedIds) => set({ selectedIds }),

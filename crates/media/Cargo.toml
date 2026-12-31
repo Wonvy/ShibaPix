@@ -25,5 +25,14 @@ fast_image_resize = { version = "5", features = ["image"] }
 oxipng = { version = "9", default-features = false, features = ["parallel", "zopfli"] }
 mozjpeg = { version = "0.10", default-features = false }
 
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+] }
+
 [dev-dependencies]
 tempfile = "3"

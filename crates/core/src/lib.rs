@@ -1,6 +1,11 @@
+pub mod ai;
 mod backup;
+mod contact_sheet;
 mod edit;
 pub mod file_ops;
+mod folder_data;
+pub mod mcp;
+mod local_api;
 mod indexer;
 mod lan;
 mod lan_upload;
@@ -8,6 +13,8 @@ pub mod queue;
 pub mod rpc;
 pub mod thumb_cache;
 mod live;
+mod pets;
+mod recognise;
 mod tiles;
 mod trash_bin;
 
@@ -21,11 +28,11 @@ use shibapix_faces::{OnnxFaceSession, cluster_unassigned_faces, detector_path, e
 use shibapix_media::thumbs::{
     ThumbSize, decode_image_any, ensure_preview, ensure_thumbnail, save_face_crop, thumb_path,
 };
+use shibapix_media::video;
 use shibapix_store::{Store, StoreError};
 use thiserror::Error;
 use thumb_cache::{DEFAULT_RAM_BUDGET_BYTES, ThumbCache};
 use tokio::sync::{Notify, broadcast};
-use uuid::Uuid;
 
 #[derive(Debug, Error)]
 pub enum CoreError {
@@ -60,6 +67,10 @@ pub enum ScanPhase {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
     LibraryChanged,
+    /// Another program wants the user to look at these.
+    ShowPhotos {
+        ids: Vec<String>,
+    },
     JobUpdated {
         job_id: String,
     },
@@ -74,6 +85,17 @@ pub enum Event {
     ScanFailed {
         storage_id: String,
         error: String,
+    },
+    /// Neither FFmpeg nor the system could open these, so nobody was looked for in them.
+    VideosUnreadable {
+        count: usize,
+    },
+    PetScanProgress {
+        processed: usize,
+        total: usize,
+        found: usize,
+        done: bool,
+        error: Option<String>,
     },
     FaceScanProgress {
         processed: usize,
@@ -94,6 +116,9 @@ pub enum Event {
     },
 }
 
+/// Large enough for a face across the room.
+pub(crate) const VIDEO_DIM: u32 = 1600;
+
 pub struct Core {
     pub data_dir: PathBuf,
     pub store: Arc<Mutex<Store>>,
@@ -103,6 +128,14 @@ pub struct Core {
     pub queue_notify: Arc<Notify>,
     pub paused: Arc<AtomicBool>,
     pub face_session: Arc<Mutex<Option<Arc<OnnxFaceSession>>>>,
+    pub(crate) pet_session: Mutex<Option<Arc<shibapix_faces::pets::PetSession>>>,
+    pub(crate) pet_scanning: AtomicBool,
+    pub(crate) pet_scan_stop: AtomicBool,
+    pub(crate) face_scanning: AtomicBool,
+    pub(crate) recognising: AtomicBool,
+    pub(crate) recognise_requested: AtomicBool,
+    /// Videos that could not be opened since the start, not to be tried again and again.
+    pub(crate) unplayable: Mutex<HashSet<String>>,
     pub thumb_cache: Arc<ThumbCache>,
     pub(crate) scanning: Mutex<HashSet<String>>,
     pub(crate) warming: AtomicBool,
@@ -111,10 +144,16 @@ pub struct Core {
     cache_bytes: AtomicI64,
     /// Set while phones on the local network may read the library.
     pub(crate) lan: Mutex<Option<lan::LanServer>>,
+    /// Set while other programs on this computer may ask about the library.
+    pub(crate) local_api: Mutex<Option<local_api::LocalServer>>,
     /// Held while files move into or out of the recycle bin, until the index agrees.
     pub(crate) trash_lock: Mutex<()>,
     pub(crate) backup_lock: Mutex<()>,
     pub(crate) backup_error: Mutex<Option<String>>,
+    /// Held while the data next to the photos is read or written.
+    pub(crate) folder_lock: Mutex<()>,
+    pub(crate) folder_states: Mutex<HashMap<String, folder_data::FolderState>>,
+    pub(crate) folder_pace: Mutex<folder_data::Pace>,
     /// Set if the library file was damaged at this start: whether a backup could be restored.
     pub(crate) recovered: Option<bool>,
 }
@@ -136,21 +175,34 @@ impl Core {
             queue_notify: Arc::new(Notify::new()),
             paused: Arc::new(AtomicBool::new(false)),
             face_session: Arc::new(Mutex::new(None)),
+            pet_session: Mutex::new(None),
+            pet_scanning: AtomicBool::new(false),
+            pet_scan_stop: AtomicBool::new(false),
+            face_scanning: AtomicBool::new(false),
+            recognising: AtomicBool::new(false),
+            recognise_requested: AtomicBool::new(false),
+            unplayable: Mutex::new(HashSet::new()),
             thumb_cache: Arc::new(ThumbCache::new(DEFAULT_RAM_BUDGET_BYTES)),
             scanning: Mutex::new(HashSet::new()),
             warming: AtomicBool::new(false),
             warm_requested: AtomicBool::new(false),
             cache_bytes: AtomicI64::new(-1),
             lan: Mutex::new(None),
+            local_api: Mutex::new(None),
             trash_lock: Mutex::new(()),
             backup_lock: Mutex::new(()),
             backup_error: Mutex::new(None),
+            folder_lock: Mutex::new(()),
+            folder_states: Mutex::new(HashMap::new()),
+            folder_pace: Mutex::default(),
             recovered,
         });
 
         queue::spawn_worker(Arc::clone(&core));
         core.resume_indexing();
         core.start_housekeeping();
+        core.start_folder_data();
+        core.resume_local_api();
         Ok(core)
     }
 
@@ -318,20 +370,24 @@ impl Core {
             if let Some(path) = store.get_face_crop_path(face_id)?.map(PathBuf::from).filter(|p| p.is_file()) {
                 return Ok(path);
             }
-            let (media_id, bbox) = store.face_position(face_id)?.ok_or_else(not_found)?;
-            (store.get_media(&media_id)?, bbox, self.custom_ffmpeg_locked(&store))
+            let (media_id, bbox, at_ms) = store.face_position(face_id)?.ok_or_else(not_found)?;
+            (store.get_media(&media_id)?, (bbox, at_ms), self.custom_ffmpeg_locked(&store))
         };
         // After a restore on another computer, or a cleared cache: cut it out again.
         let _slot = self.thumb_cache.acquire_decode_slot();
         let cache = self.cache_dir();
-        let img = decode_image_any(Path::new(&item.abs_path), &item.format, &cache, custom_ffmpeg.as_deref())
-            .map_err(|_| not_found())?;
+        let ((bbox, at_ms), path) = (bbox, Path::new(&item.abs_path));
+        let img = match at_ms {
+            Some(at) => video::frame_at(path, custom_ffmpeg.as_deref(), VIDEO_DIM, at),
+            None => decode_image_any(path, &item.format, &cache, custom_ffmpeg.as_deref()),
+        }
+        .map_err(|_| not_found())?;
         let path = save_face_crop(&cache, face_id, &img, bbox).map_err(|_| not_found())?;
         self.store.lock().unwrap().set_face_crop_path(face_id, &path.to_string_lossy())?;
         Ok(path)
     }
 
-    fn get_or_load_face_session(&self) -> Result<Arc<OnnxFaceSession>> {
+    pub(crate) fn get_or_load_face_session(&self) -> Result<Arc<OnnxFaceSession>> {
         let mut guard = self.face_session.lock().unwrap();
         if let Some(sess) = guard.as_ref() {
             return Ok(Arc::clone(sess));
@@ -350,98 +406,6 @@ impl Core {
         Ok(arc)
     }
 
-    /// Run offline ONNX face detection & embedding on unscanned images, then cluster into Persons.
-    pub async fn scan_faces_background(self: &Arc<Self>) -> Result<()> {
-        let session = self.get_or_load_face_session()?;
-        let (items, custom_ffmpeg) = {
-            let store = self.store.lock().unwrap();
-            let list = store.list_unscanned_for_faces(5000)?;
-            let ff = self.custom_ffmpeg_locked(&store);
-            (list, ff)
-        };
-
-        let total = items.len();
-        if total == 0 {
-            self.emit(Event::FaceScanProgress {
-                processed: 0,
-                total: 0,
-                faces_found: 0,
-                done: true,
-                error: None,
-            });
-            return Ok(());
-        }
-
-        let cache_dir = self.cache_dir();
-        let mut faces_found = 0usize;
-
-        for (idx, item) in items.into_iter().enumerate() {
-            let sess = Arc::clone(&session);
-            let cache = cache_dir.clone();
-            let ff = custom_ffmpeg.clone();
-            let src_path = PathBuf::from(&item.abs_path);
-            let format = item.format.clone();
-
-            let detected = tokio::task::spawn_blocking(move || {
-                let img = decode_image_any(&src_path, &format, &cache, ff.as_deref()).ok()?;
-                let faces = sess.detect_and_embed(&img, 0.72, 0.35).ok()?;
-                let mut saved = Vec::with_capacity(faces.len());
-                for f in faces {
-                    let fid = Uuid::new_v4().to_string();
-                    let crop = save_face_crop(&cache, &fid, &img, f.bbox)
-                        .ok()
-                        .map(|p| p.to_string_lossy().to_string());
-                    saved.push((fid, f, crop));
-                }
-                Some(saved)
-            })
-            .await
-            .ok()
-            .flatten();
-
-            {
-                let store = self.store.lock().unwrap();
-                let _ = store.delete_faces_for_media(&item.id);
-                if let Some(list) = detected {
-                    faces_found += list.len();
-                    for (fid, det, crop) in list {
-                        let _ = store.insert_face(
-                            &fid,
-                            &item.id,
-                            None,
-                            det.bbox,
-                            det.confidence,
-                            &det.embedding,
-                            crop.as_deref(),
-                        );
-                    }
-                }
-                let _ = store.mark_faces_scanned(&item.id, true);
-            }
-
-            if (idx + 1) % 3 == 0 || idx + 1 == total {
-                self.emit(Event::FaceScanProgress {
-                    processed: idx + 1,
-                    total,
-                    faces_found,
-                    done: false,
-                    error: None,
-                });
-            }
-        }
-
-        let _ = self.cluster_faces(0.58);
-        self.emit(Event::FaceScanProgress {
-            processed: total,
-            total,
-            faces_found,
-            done: true,
-            error: None,
-        });
-        self.emit(Event::LibraryChanged);
-        Ok(())
-    }
-
     pub fn cluster_faces(&self, threshold: f32) -> Result<usize> {
         let store = self.store.lock().unwrap();
         let rows = store.list_all_face_embeddings()?;
@@ -453,6 +417,7 @@ impl Core {
         for a in assignments {
             if let Some(pid) = a.existing_person_id {
                 store.assign_face_to_person(&a.face_id, Some(&pid))?;
+                store.note_guess(&a.face_id)?;
                 assigned += 1;
             } else if let Some(cidx) = a.new_cluster_idx {
                 let pid = if let Some(existing) = new_person_ids.get(&cidx) {

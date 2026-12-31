@@ -260,7 +260,7 @@ fn router(shared: Arc<Shared>) -> axum::Router {
         .with_state(shared)
 }
 
-fn same_key(given: &str, key: &str) -> bool {
+pub(crate) fn same_key(given: &str, key: &str) -> bool {
     given.len() == key.len() && given.bytes().zip(key.bytes()).fold(0, |diff, (a, b)| diff | (a ^ b)) == 0
 }
 

@@ -10,6 +10,7 @@ import { Lightbox } from "./components/Lightbox";
 import { MapView } from "./components/MapView";
 import { NavRail } from "./components/NavRail";
 import { PeopleView } from "./components/PeopleView";
+import { type PetScan, PetsView } from "./components/PetsView";
 import { PhoneDialog } from "./components/PhoneDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { ShortcutsDialog } from "./components/ShortcutsDialog";
@@ -76,6 +77,8 @@ export function App() {
   const activeStorageId = useUi((s) => s.activeStorageId);
   const activeAlbumId = useUi((s) => s.activeAlbumId);
   const activePersonId = useUi((s) => s.activePersonId);
+  const activePetId = useUi((s) => s.activePetId);
+  const activeSpecies = useUi((s) => s.activeSpecies);
   const mediaTypeFilter = useUi((s) => s.mediaTypeFilter);
   const formatFilter = useUi((s) => s.formatFilter);
   const categoryFilter = useUi((s) => s.categoryFilter);
@@ -116,6 +119,8 @@ export function App() {
     total: 0,
     facesFound: 0,
   });
+  const [petScan, setPetScan] = useState<PetScan | null>(null);
+  const [libraryVersion, setLibraryVersion] = useState(0);
   const [modelDownload, setModelDownload] = useState({
     active: false,
     model: "",
@@ -181,6 +186,8 @@ export function App() {
       activeStorageId,
       activeAlbumId,
       activePersonId,
+      activePetId,
+      activeSpecies,
       mediaTypeFilter,
       formatFilter,
       categoryFilter,
@@ -193,6 +200,8 @@ export function App() {
       activeStorageId,
       activeAlbumId,
       activePersonId,
+      activePetId,
+      activeSpecies,
       mediaTypeFilter,
       formatFilter,
       categoryFilter,
@@ -227,13 +236,14 @@ export function App() {
     void refreshMedia();
   }, [refreshMetadata, refreshMedia]);
 
-  // Told once at startup, in the language that is set then.
-  const startupText = useRef(t);
+  // For messages from outside of drawing, in the language that is set then.
+  const textRef = useRef(t);
+  textRef.current = t;
   useEffect(() => {
     void api
       .backupStatus()
       .then((s) => {
-        if (s.recovered !== null) toast(startupText.current(s.recovered ? "backup.recovered" : "backup.lost"), "error");
+        if (s.recovered !== null) toast(textRef.current(s.recovered ? "backup.recovered" : "backup.lost"), "error");
       })
       .catch(console.error);
   }, []);
@@ -259,6 +269,7 @@ export function App() {
 
   const onLibraryChanged = useThrottled(() => {
     refreshAll();
+    setLibraryVersion((n) => n + 1);
     if (activeView === "map") refreshGeo();
   }, 400);
   const onJobUpdated = useThrottled(() => {
@@ -276,6 +287,9 @@ export function App() {
     void subscribeEvents((ev) => {
       if (ev.type === "library_changed") {
         onLibraryChanged();
+      } else if (ev.type === "show_photos") {
+        useUi.getState().showPhotos(ev.ids);
+        toast(textRef.current("ai.shown", { n: ev.ids.length }));
       } else if (ev.type === "job_updated") {
         onJobUpdated();
       } else if (ev.type === "scan_progress") {
@@ -294,6 +308,12 @@ export function App() {
           total: ev.total,
           facesFound: ev.faces_found,
         });
+        if (ev.error) toast(ev.error, "error");
+        if (ev.done) onLibraryChanged();
+      } else if (ev.type === "videos_unreadable") {
+        toast(textRef.current("scan.videosUnreadable", { n: ev.count }), "error");
+      } else if (ev.type === "pet_scan_progress") {
+        setPetScan(ev.done ? null : { processed: ev.processed, total: ev.total, found: ev.found });
         if (ev.error) toast(ev.error, "error");
         if (ev.done) onLibraryChanged();
       } else if (ev.type === "model_download_progress") {
@@ -317,7 +337,11 @@ export function App() {
       : t("scan.metadata", { n: scan.scanned, total: scan.total })
     : thumbs && thumbs.total > 0
       ? t("scan.thumbs", { n: thumbs.processed, total: thumbs.total })
-      : null;
+      : faceScan.active && faceScan.total > 0
+        ? t("scan.faces", { n: faceScan.processed, total: faceScan.total })
+        : petScan && petScan.total > 0
+          ? t("scan.pets", { n: petScan.processed, total: petScan.total })
+          : null;
 
   // Quick Add Local Folder (Reference mode — one click!)
   const handleQuickAddLocalFolder = async () => {
@@ -427,7 +451,8 @@ export function App() {
     activeView === "favorites" ||
     activeView === "videos" ||
     (activeView === "albums" && Boolean(activeAlbumId)) ||
-    (activeView === "people" && Boolean(activePersonId));
+    (activeView === "people" && Boolean(activePersonId)) ||
+    (activeView === "pets" && Boolean(activePetId || activeSpecies));
 
   const topTitle = useMemo(() => {
     if (activeStorageId) {
@@ -440,6 +465,8 @@ export function App() {
         return t("nav.albums");
       case "people":
         return t("nav.people");
+      case "pets":
+        return t("nav.pets");
       case "map":
         return t("map.title");
       case "favorites":
@@ -535,6 +562,17 @@ export function App() {
               >
                 {galleryElement}
               </PeopleView>
+            ) : activeView === "pets" ? (
+              <PetsView
+                petId={activePetId}
+                species={activeSpecies}
+                scan={petScan}
+                version={libraryVersion}
+                modelDownload={modelDownload}
+                onNavigate={(to) => navigate("pets", to)}
+              >
+                {galleryElement}
+              </PetsView>
             ) : activeView === "map" ? (
               <MapView
                 points={geoPoints}
@@ -571,6 +609,7 @@ export function App() {
                 onOpenCompare={(id) => openLightbox(id, true)}
                 onConfirmCleanOriginal={(id) => void handleConfirmCleanOriginal(id)}
                 onSelectPerson={(pid) => navigate("people", { personId: pid })}
+                onSelectPet={(petId) => navigate("pets", { petId })}
                 onViewOnMap={(lat, lon, mid) => {
                   setMapFocus({ lat, lon, mediaId: mid });
                   navigate("map");

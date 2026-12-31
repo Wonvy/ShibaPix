@@ -9,14 +9,16 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::{Result, Store, StoreError};
+use crate::pets::read_position;
+use crate::{Position, Result, Store, StoreError};
 
 /// Raised when an older version could no longer read a backup correctly.
 const FORMAT: i64 = 1;
 const SECRET_CONFIG: &str = "secret_access_key";
 const SECRET_SETTINGS: [&str; 1] = ["lan_password"];
 /// Belong to this computer, so a restored library does not change them.
-const LOCAL_SETTINGS: [&str; 4] = ["lan_password", "library_id", "backup_dir", "ffmpeg_path"];
+const LOCAL_SETTINGS: [&str; 6] =
+    ["lan_password", "library_id", "backup_dir", "ffmpeg_path", "folder_data", "auto_recognise"];
 
 #[derive(Debug, Clone, Serialize)]
 pub struct BackupInfo {
@@ -205,14 +207,14 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The photo a face belongs to and where it is in it.
-    pub fn face_position(&self, face_id: &str) -> Result<Option<(String, [f32; 4])>> {
+    /// The photo or video a face belongs to, and where it is in it.
+    pub fn face_position(&self, face_id: &str) -> Result<Option<Position>> {
         Ok(self
             .conn
             .query_row(
-                "SELECT media_id, bbox_x, bbox_y, bbox_w, bbox_h FROM faces WHERE id = ?1",
+                "SELECT media_id, bbox_x, bbox_y, bbox_w, bbox_h, at_ms FROM faces WHERE id = ?1",
                 params![face_id],
-                |r| Ok((r.get(0)?, [r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?])),
+                read_position,
             )
             .optional()?)
     }

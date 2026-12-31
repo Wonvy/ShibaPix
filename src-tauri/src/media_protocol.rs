@@ -83,6 +83,10 @@ pub fn handle_media_request(core: &Arc<Core>, request: Request<Vec<u8>>) -> Resp
             .resolve_face_crop(id)
             .map(|p| (p, "image/jpeg".to_string()))
             .map_err(|e| e.to_string()),
+        "pet" => core
+            .resolve_pet_crop(id)
+            .map(|p| (p, "image/jpeg".to_string()))
+            .map_err(|e| e.to_string()),
         _ => Err("Unknown media route".into()),
     };
 

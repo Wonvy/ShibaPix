@@ -6,6 +6,7 @@ pub mod live;
 mod raw;
 pub mod scanner;
 pub mod thumbs;
+pub mod video;
 
 use std::path::{Path, PathBuf};
 use thiserror::Error;

@@ -1,8 +1,11 @@
 mod backup;
+mod browse;
 mod classify;
+mod folder_data;
 mod index;
 mod live;
 pub mod models;
+mod pets;
 mod tags;
 mod trash;
 
@@ -11,10 +14,13 @@ use std::path::Path;
 
 use chrono::Utc;
 pub use backup::{BackupInfo, read_backup_info, write_backup};
+pub use browse::PeriodCount;
 pub use classify::*;
+pub use folder_data::{Merge, MergeReport, folder_data_digest, write_folder_data};
 pub use index::*;
 pub use live::{LIVE_CLIP, LIVE_EMBEDDED};
 pub use models::*;
+pub use pets::{NewSighting, Pet, PetWork, Position, Sighting, SpeciesCount};
 pub use tags::{Facets, NameCount};
 pub use trash::{TrashItem, Trashed};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -36,6 +42,10 @@ pub enum StoreError {
 pub type Result<T> = std::result::Result<T, StoreError>;
 
 impl StoreError {
+    pub fn is_newer_version(&self) -> bool {
+        matches!(self, Self::InvalidBackup(reason) if reason.contains("newer version"))
+    }
+
     /// The database file itself is broken, as opposed to busy, locked or out of reach.
     pub fn is_damaged_file(&self) -> bool {
         use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
@@ -207,7 +217,9 @@ impl Store {
             "#,
         )?;
         self.migrate_tags()?;
-        self.migrate_index_columns()
+        self.migrate_pets()?;
+        self.migrate_index_columns()?;
+        self.migrate_folder_data()
     }
 
     // -----------------------------------------------------------------------
@@ -488,6 +500,7 @@ impl Store {
                 "UPDATE media_items SET gps_lat = ?1, gps_lon = ?2 WHERE id = ?3",
                 params![lat, lon, id],
             )?;
+            self.note_place(id)?;
         }
         Ok(changed)
     }
@@ -560,7 +573,8 @@ impl Store {
         )?;
         if moved_pixels {
             tx.execute("DELETE FROM faces WHERE media_id = ?1", params![id])?;
-            tx.execute("UPDATE media_items SET faces_scanned = 0 WHERE id = ?1", params![id])?;
+            tx.execute("DELETE FROM pet_sightings WHERE media_id = ?1", params![id])?;
+            tx.execute("UPDATE media_items SET faces_scanned = 0, pets_scanned = 0 WHERE id = ?1", params![id])?;
         }
         tx.commit()?;
         Ok(())
@@ -628,20 +642,44 @@ impl Store {
         Ok(removed)
     }
 
-    pub fn list_unscanned_for_faces(&self, limit: i64) -> Result<Vec<MediaItem>> {
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT {MEDIA_COLS} FROM media_items m WHERE m.deleted = 0 AND m.media_type = 'image' AND m.faces_scanned = 0 ORDER BY m.taken_at DESC LIMIT ?1"
-        ))?;
-        let rows = stmt.query_map(params![limit], row_to_media)?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    /// Newest photos and videos of a storage nobody has looked at for faces, after the given ones.
+    pub fn list_face_work(&self, storage_id: &str, before: (i64, i64), limit: i64) -> Result<Vec<(i64, PetWork)>> {
+        self.work_query("faces_scanned = 0", storage_id, before, limit)
     }
 
-    pub fn mark_faces_scanned(&self, media_id: &str, scanned: bool) -> Result<()> {
-        self.conn.execute(
-            "UPDATE media_items SET faces_scanned = ?1 WHERE id = ?2",
-            params![scanned as i32, media_id],
+    pub fn count_face_work(&self, storage_id: &str) -> Result<i64> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM media_items WHERE deleted = 0 AND live_of IS NULL AND faces_scanned = 0 AND storage_id = ?1",
+            params![storage_id],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// The faces found in a photo or video. Those of people with a name, and those the user took a name
+    /// away from, are kept instead of new ones in the same place. Returns how many were added.
+    pub fn save_faces(&self, media_id: &str, found: &[NewFace]) -> Result<usize> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM faces WHERE media_id = ?1
+                AND id NOT IN (SELECT a FROM edits WHERE kind = 'face')
+                AND NOT EXISTS (SELECT 1 FROM persons p WHERE p.id = faces.person_id AND p.name NOT GLOB 'Person [0-9]*')",
+            params![media_id],
         )?;
-        Ok(())
+        let kept: Vec<([f32; 4], Option<i64>)> = tx
+            .prepare_cached("SELECT bbox_x, bbox_y, bbox_w, bbox_h, at_ms FROM faces WHERE media_id = ?1")?
+            .query_map(params![media_id], |r| Ok(([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?], r.get(4)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut added = 0;
+        for f in found {
+            if kept.iter().any(|(b, at)| *at == f.at_ms && pets::overlap(*b, f.bbox) >= 0.5) {
+                continue;
+            }
+            self.insert_face(&f.id, media_id, None, f.bbox, f.confidence, &f.embedding, f.crop_path.as_deref(), f.at_ms)?;
+            added += 1;
+        }
+        tx.execute("UPDATE media_items SET faces_scanned = 1 WHERE id = ?1", params![media_id])?;
+        tx.commit()?;
+        Ok(added)
     }
 
     pub fn reset_faces_scanned(&self) -> Result<()> {
@@ -799,13 +837,14 @@ impl Store {
         confidence: f32,
         embedding: &[f32],
         crop_path: Option<&str>,
+        at_ms: Option<i64>,
     ) -> Result<()> {
         let now = Utc::now().timestamp();
         let blob = floats_to_bytes(embedding);
         self.conn.execute(
             r#"
-            INSERT INTO faces (id, media_id, person_id, bbox_x, bbox_y, bbox_w, bbox_h, confidence, embedding, crop_path, created_at)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+            INSERT INTO faces (id, media_id, person_id, bbox_x, bbox_y, bbox_w, bbox_h, confidence, embedding, crop_path, created_at, at_ms)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
             "#,
             params![
                 id,
@@ -818,14 +857,10 @@ impl Store {
                 confidence,
                 blob,
                 crop_path,
-                now
+                now,
+                at_ms
             ],
         )?;
-        Ok(())
-    }
-
-    pub fn delete_faces_for_media(&self, media_id: &str) -> Result<()> {
-        self.conn.execute("DELETE FROM faces WHERE media_id = ?1", params![media_id])?;
         Ok(())
     }
 
@@ -868,7 +903,9 @@ impl Store {
 
     pub fn list_all_face_embeddings(&self) -> Result<Vec<FaceEmbeddingRow>> {
         let mut stmt = self.conn.prepare(
-            "SELECT f.id, f.media_id, f.person_id, f.embedding FROM faces f JOIN media_items m ON m.id = f.media_id AND m.deleted = 0",
+            // Not those the user took out of a person: they would go straight back in.
+            "SELECT f.id, f.media_id, f.person_id, f.embedding FROM faces f JOIN media_items m ON m.id = f.media_id AND m.deleted = 0
+             WHERE f.person_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM edits e WHERE e.kind = 'face' AND e.a = f.id)",
         )?;
         let rows = stmt.query_map([], |r| {
             let blob: Vec<u8> = r.get(3)?;
@@ -1291,6 +1328,8 @@ fn add_conditions(filter: &MediaFilter, conds: &mut Vec<String>, values: &mut Ve
         ("m.id IN (SELECT media_id FROM album_media WHERE album_id = ?)", &filter.album_id),
         ("m.id IN (SELECT media_id FROM faces WHERE person_id = ?)", &filter.person_id),
         ("m.id IN (SELECT media_id FROM media_tags WHERE tag = ?)", &filter.tag),
+        ("m.id IN (SELECT media_id FROM pet_sightings WHERE pet_id = ?)", &filter.pet_id),
+        ("m.id IN (SELECT media_id FROM pet_sightings WHERE species = ?)", &filter.species),
         ("m.camera_model = ?", &filter.camera),
         ("m.lens_model = ?", &filter.lens),
         ("strftime('%m-%d', m.taken_at, 'unixepoch', 'localtime') = ?", &filter.on_day),
@@ -1334,6 +1373,17 @@ fn add_conditions(filter: &MediaFilter, conds: &mut Vec<String>, values: &mut Ve
         conds.push("m.size_bytes >= ?".to_string());
         values.push(min.into());
     }
+    if let Some(ids) = &filter.ids {
+        conds.push("m.id IN (SELECT value FROM json_each(?))".to_string());
+        values.push(serde_json::json!(ids).to_string().into());
+    }
+    if let Some(path) = filter.path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+        conds.push("instr(lower(m.rel_path), lower(?)) > 0".to_string());
+        values.push(path.replace('\\', "/").into());
+    }
+    if filter.no_screenshots == Some(true) {
+        conds.push("COALESCE(m.category, '') NOT IN ('screenshot', 'chat_screenshot')".to_string());
+    }
     if filter.favorites_only == Some(true) {
         conds.push("m.is_favorite = 1".to_string());
     }
@@ -1346,10 +1396,10 @@ fn add_conditions(filter: &MediaFilter, conds: &mut Vec<String>, values: &mut Ve
         if !trimmed.is_empty() {
             let pattern = format!("%{trimmed}%");
             conds.push(
-                "(m.file_name LIKE ? OR m.rel_path LIKE ? OR COALESCE(m.camera_model,'') LIKE ? OR COALESCE(m.camera_make,'') LIKE ? OR EXISTS (SELECT 1 FROM faces f JOIN persons p ON p.id = f.person_id WHERE f.media_id = m.id AND p.name LIKE ?) OR m.id IN (SELECT media_id FROM media_tags WHERE tag LIKE ?))"
+                "(m.file_name LIKE ? OR m.rel_path LIKE ? OR COALESCE(m.camera_model,'') LIKE ? OR COALESCE(m.camera_make,'') LIKE ? OR EXISTS (SELECT 1 FROM faces f JOIN persons p ON p.id = f.person_id WHERE f.media_id = m.id AND p.name LIKE ?) OR m.id IN (SELECT media_id FROM media_tags WHERE tag LIKE ?) OR m.id IN (SELECT s.media_id FROM pet_sightings s JOIN pets p ON p.id = s.pet_id WHERE p.name LIKE ?))"
                     .to_string(),
             );
-            for _ in 0..6 {
+            for _ in 0..7 {
                 values.push(pattern.clone().into());
             }
         }
@@ -1562,10 +1612,10 @@ mod tests {
         let p1 = store.create_person("Alice", None).unwrap();
         let p2 = store.create_person("Unknown", None).unwrap();
         store
-            .insert_face("f1", "m1", Some(&p1.id), [0.1, 0.1, 0.2, 0.2], 0.95, &[0.5, 0.5], None)
+            .insert_face("f1", "m1", Some(&p1.id), [0.1, 0.1, 0.2, 0.2], 0.95, &[0.5, 0.5], None, None)
             .unwrap();
         store
-            .insert_face("f2", "m1", Some(&p2.id), [0.4, 0.1, 0.2, 0.2], 0.9, &[0.5, 0.5], None)
+            .insert_face("f2", "m1", Some(&p2.id), [0.4, 0.1, 0.2, 0.2], 0.9, &[0.5, 0.5], None, Some(1_500))
             .unwrap();
         let merged = store.merge_persons(&p1.id, &[p2.id]).unwrap();
         assert_eq!(merged.face_count, 2);

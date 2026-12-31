@@ -1,4 +1,5 @@
 import {
+  Bot,
   Check,
   DatabaseBackup,
   Download,
@@ -23,6 +24,7 @@ import { useLangPacks } from "../lib/langPacks";
 import { formatSize, pickFile, revealInDir, saveTextFile } from "../lib/platform";
 import { type LangPref, type SettingsTab, type ThemePref, useUi } from "../lib/store";
 import { checkForUpdate, useUpdater } from "../lib/updater";
+import { AiSettings } from "./AiSettings";
 import { BackupSettings } from "./BackupSettings";
 import { toast } from "./Toast";
 import {
@@ -69,6 +71,7 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
 
   const [customHex, setCustomHex] = useState(accentKind(accent) === "custom" ? accent : "#e4304d");
   const [ffmpegPath, setFfmpegPath] = useState("");
+  const [autoRecognise, setAutoRecognise] = useState(true);
   const [cacheStats, setCacheStats] = useState<CacheStats | null>(null);
   const [prewarming, setPrewarming] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -79,6 +82,7 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
       .getSettings()
       .then((s) => {
         if (typeof s.ffmpeg_path === "string") setFfmpegPath(s.ffmpeg_path);
+        setAutoRecognise(s.auto_recognise !== false);
       })
       .catch(() => {});
     void api.cacheStats().then(setCacheStats).catch(() => {});
@@ -89,6 +93,7 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
     { id: "language", label: t("settings.language"), icon: Languages },
     { id: "media", label: t("settings.media"), icon: Film },
     { id: "faces", label: t("settings.faces"), icon: ScanFace },
+    { id: "ai", label: t("ai.title"), icon: Bot },
     { id: "backup", label: t("backup.title"), icon: DatabaseBackup },
     { id: "cache", label: t("settings.cache"), icon: HardDrive },
     { id: "about", label: t("settings.about"), icon: Info },
@@ -379,6 +384,16 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
 
           {tab === "faces" && (
             <div className="space-y-2">
+              <SettingRow label={t("recognise.auto")} hint={t("recognise.autoHint")}>
+                <Switch
+                  label={t("recognise.auto")}
+                  checked={autoRecognise}
+                  onChange={(on) => {
+                    setAutoRecognise(on);
+                    void api.setSetting("auto_recognise", on).catch((err) => toast(String(err), "error"));
+                  }}
+                />
+              </SettingRow>
               <SettingRow
                 label="UltraFace-RFB-320 (Detector)"
                 hint={status?.face_models.models_dir}
@@ -419,6 +434,8 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
               </div>
             </div>
           )}
+
+          {tab === "ai" && <AiSettings />}
 
           {tab === "backup" && <BackupSettings />}
 

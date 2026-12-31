@@ -1,4 +1,4 @@
-import { Activity, Cloud, CopyCheck, Film, FolderHeart, FolderPlus, HardDrive, Heart, Images, Keyboard, MapPin, Minimize2, PanelLeftClose, PanelLeftOpen, Server, Settings, Smartphone, Trash2, Users } from "lucide-react";
+import { Activity, Cloud, CopyCheck, Film, FolderHeart, FolderPlus, HardDrive, Heart, Images, Keyboard, MapPin, Minimize2, PanelLeftClose, PanelLeftOpen, PawPrint, Server, Settings, Smartphone, Trash2, Users } from "lucide-react";
 import type { Job, SpaceStats, StorageLocation } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { hasInsetTitlebar } from "../lib/platform";
@@ -41,6 +41,7 @@ export function NavRail({
     { view: "timeline", label: t("nav.photos"), icon: Images, count: stats?.total_items },
     { view: "albums", label: t("nav.albums"), icon: FolderHeart, count: stats?.album_count },
     { view: "people", label: t("nav.people"), icon: Users, count: stats?.person_count },
+    { view: "pets", label: t("nav.pets"), icon: PawPrint },
     { view: "map", label: t("nav.map"), icon: MapPin, count: geoCount },
     { view: "favorites", label: t("nav.favorites"), icon: Heart, count: stats?.favorite_count },
     { view: "videos", label: t("nav.videos"), icon: Film, count: stats?.video_count },

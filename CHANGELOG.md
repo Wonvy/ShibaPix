@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### English
+- AI access: let an AI assistant such as Claude find photos and videos by day, album, tag or pet, look at them and show you its choice in ShibaPix. It can look but not change anything, is off by default, and is set up under Settings > AI access. Scripts on this computer can use it too.
+- Length and size of videos are known without FFmpeg on Windows.
+- Pets: finds the cats and dogs in photos and videos. Name an animal from a few photos, and the app suggests similar ones for you to confirm. Its models (104 MB) are downloaded once, when you ask for it, and everything is recognised on this computer.
+- People are now recognised in videos too. Scan again to include the videos already in the library.
+- Video covers and recognition work without FFmpeg on Windows, for the formats Windows can play.
+- Your work is kept with the photos: stars, favorites, tags, albums, places and the names of people and pets are also saved in a `.shibapix` folder inside each photo folder. Add the same folder on another computer, or again on this one, and everything is there. Several computers can share one NAS: for each mark, the newest change wins. Anyone who can open the folder can read it; switch it off under Settings > Backup.
+- New photos are searched for people and pets by themselves, in the background, once the models have been downloaded. Switch it off under Settings > People & Pets.
+- Looking for faces again keeps the names you gave, no longer stops after 5,000 photos, and no longer skips photos for good when the NAS drops out meanwhile. A face you took out of a person stays out.
+
+### 中文
+- AI 助手：让 Claude 等 AI 助手按日期、相册、标签、宠物查找照片和视频，查看画面，并把选出的内容显示在 ShibaPix 里让你确认。只能查看，不能修改；默认关闭，在“设置 → AI 助手”里开启。本机脚本也能使用。
+- Windows 上不装 FFmpeg 也能读到视频的时长和尺寸。
+- 宠物：自动找出照片和视频里的猫和狗。选几张照片给它起名后，软件会找出相似的让你确认。识别模型（104 MB）在你点击后下载一次，全部在本机识别。
+- 人物识别支持视频。已在库中的视频，再扫描一次即可。
+- Windows 上不装 FFmpeg 也能显示视频封面和识别视频，只要是 Windows 能播放的格式。
+- 整理成果跟着照片走：星级、收藏、标签、相册、位置、人物和宠物的名字，会同时存到每个照片文件夹的 `.shibapix` 里。换电脑或重新添加同一个文件夹，内容都还在。几台电脑可以共用一个 NAS，同一项内容以最后一次修改为准。能打开这个文件夹的人也能看到这些内容，可在“设置 → 备份”里关闭。
+- 有新照片时，自动在后台识别人物和宠物（需要先下载过识别模型），可在“设置 → 人物和宠物识别”里关闭。
+- 重新扫描人脸会保留你起过的名字；一次不再只扫 5000 张；扫描中途 NAS 断开，照片不会再被当成“没有人脸”而永久跳过；从某个人物里移出的脸不会再被自动放回去。
+
 ## 0.3.1 - 2026-12-31
 
 ### English

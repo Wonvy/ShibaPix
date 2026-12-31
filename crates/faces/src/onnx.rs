@@ -6,7 +6,7 @@ use tract_onnx::prelude::*;
 use crate::cluster::l2_normalize;
 use crate::{FaceError, Result};
 
-type RunnableModel = SimplePlan<TypedFact, Box<dyn TypedOp>, Graph<TypedFact, Box<dyn TypedOp>>>;
+pub(crate) type RunnableModel = SimplePlan<TypedFact, Box<dyn TypedOp>, Graph<TypedFact, Box<dyn TypedOp>>>;
 
 #[derive(Debug, Clone)]
 pub struct DetectedFace {
@@ -227,7 +227,7 @@ fn iou(a: [f32; 4], b: [f32; 4]) -> f32 {
     if union > 1e-6 { inter / union } else { 0.0 }
 }
 
-fn nms(mut boxes: Vec<([f32; 4], f32)>, iou_thresh: f32) -> Vec<([f32; 4], f32)> {
+pub(crate) fn nms(mut boxes: Vec<([f32; 4], f32)>, iou_thresh: f32) -> Vec<([f32; 4], f32)> {
     boxes.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
     let mut kept = Vec::new();
     while let Some(current) = boxes.first().cloned() {

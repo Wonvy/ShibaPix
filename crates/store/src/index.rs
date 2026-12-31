@@ -79,6 +79,7 @@ impl Store {
             ("category", "category TEXT"),
             ("trashed_at", "trashed_at INTEGER"),
             ("trashed_from", "trashed_from TEXT"),
+            ("pets_scanned", "pets_scanned INTEGER NOT NULL DEFAULT 0"),
             ("live", "live INTEGER NOT NULL DEFAULT 0"),
             ("live_of", "live_of TEXT"),
             ("thumb_attempts", "thumb_attempts INTEGER NOT NULL DEFAULT 0"),
@@ -86,6 +87,15 @@ impl Store {
             if !cols.contains(name) {
                 self.conn.execute(&format!("ALTER TABLE media_items ADD COLUMN {ddl}"), [])?;
             }
+        }
+        let has_position: bool = self.conn.query_row(
+            "SELECT COUNT(*) > 0 FROM pragma_table_info('faces') WHERE name = 'at_ms'",
+            [],
+            |r| r.get(0),
+        )?;
+        if !has_position {
+            // Where in a video, NULL for photos.
+            self.conn.execute("ALTER TABLE faces ADD COLUMN at_ms INTEGER", [])?;
         }
         // Since version 1, RAW files need no external tools: look again at those from before.
         if self.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? < 1 {
@@ -122,6 +132,7 @@ impl Store {
                     thumb_ready = CASE WHEN {SAME} THEN thumb_ready ELSE 0 END,
                     thumb_attempts = CASE WHEN {SAME} THEN thumb_attempts ELSE 0 END,
                     faces_scanned = CASE WHEN {SAME} THEN faces_scanned ELSE 0 END,
+                    pets_scanned = CASE WHEN {SAME} THEN pets_scanned ELSE 0 END,
                     sha256 = CASE WHEN {SAME} THEN sha256 END,
                     dhash = CASE WHEN {SAME} THEN dhash END,
                     category = CASE WHEN {SAME} THEN category ELSE excluded.category END,

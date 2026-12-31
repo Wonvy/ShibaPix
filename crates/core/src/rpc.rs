@@ -352,6 +352,14 @@ impl Core {
                 .await?;
                 Ok(json!({ "ok": true }))
             }
+            "folder_data.status" => {
+                let status = self.in_background(|core| core.folder_data_status()).await?;
+                Ok(serde_json::to_value(status)?)
+            }
+            "folder_data.sync" => {
+                let ok = self.in_background(|core| core.sync_all_folders(false)).await?;
+                Ok(json!({ "ok": ok }))
+            }
             "backup.inspect" => {
                 let path = req_str(&params, "path")?;
                 let (backup, current) = self.in_background(move |core| core.inspect_backup(&path)).await?;
@@ -473,8 +481,9 @@ impl Core {
                     store.reset_faces_scanned()?;
                 }
                 let core = Arc::clone(self);
-                tokio::spawn(async move {
-                    if let Err(e) = core.scan_faces_background().await {
+                core.unplayable.lock().unwrap().clear();
+                tokio::task::spawn_blocking(move || {
+                    if let Err(e) = core.scan_faces(false) {
                         tracing::warn!("Face scan failed: {e}");
                         core.emit(Event::FaceScanProgress {
                             processed: 0,
@@ -546,6 +555,87 @@ impl Core {
                     store.assign_face_to_person(&face_id, person_id)?;
                     let _ = store.cleanup_empty_persons();
                 }
+                self.emit(Event::LibraryChanged);
+                Ok(json!({ "ok": true }))
+            }
+
+            // ---------------------------------------------------------------
+            // Pets
+            // ---------------------------------------------------------------
+            "pets.status" => Ok(serde_json::to_value(self.pet_status()?)?),
+            "pets.download_models" => {
+                let core = Arc::clone(self);
+                let status = shibapix_faces::pets::download_models(&self.data_dir, |model, got, total| {
+                    core.emit(Event::ModelDownloadProgress { model: model.to_string(), downloaded: got, total });
+                })
+                .await
+                .map_err(|e| CoreError::Internal(e.to_string()))?;
+                Ok(serde_json::to_value(status)?)
+            }
+            "pets.scan" => {
+                self.start_pet_scan()?;
+                Ok(json!({ "ok": true }))
+            }
+            "pets.stop_scan" => {
+                self.stop_pet_scan();
+                Ok(json!({ "ok": true }))
+            }
+            "pets.unnamed" => {
+                let species = req_str(&params, "species")?;
+                let number = |key: &str, default: i64| params.get(key).and_then(Value::as_i64).unwrap_or(default).max(0);
+                let list = self.reader.lock().unwrap().unnamed_sightings(&species, number("limit", 200), number("offset", 0))?;
+                Ok(serde_json::to_value(list)?)
+            }
+            "pets.sightings" => {
+                let pet_id = req_str(&params, "pet_id")?;
+                Ok(serde_json::to_value(self.reader.lock().unwrap().sightings_of_pet(&pet_id)?)?)
+            }
+            "pets.in_photo" => {
+                let media_id = req_str(&params, "media_id")?;
+                Ok(serde_json::to_value(self.reader.lock().unwrap().sightings_in_photo(&media_id)?)?)
+            }
+            "pets.suggestions" => {
+                let pet_id = req_str(&params, "pet_id")?;
+                Ok(serde_json::to_value(self.suggest_for_pet(&pet_id, 60)?)?)
+            }
+            "pets.create" => {
+                let (name, species) = (req_str(&params, "name")?, req_str(&params, "species")?);
+                if !matches!(species.as_str(), "cat" | "dog") {
+                    return Err(CoreError::BadRequest(format!("Unknown species '{species}'")));
+                }
+                let ids = req_str_vec(&params, "sighting_ids")?;
+                let pet = self.store.lock().unwrap().create_pet(name.trim(), &species, &ids)?;
+                self.emit(Event::LibraryChanged);
+                Ok(serde_json::to_value(pet)?)
+            }
+            "pets.rename" => {
+                let (id, name) = (req_str(&params, "id")?, req_str(&params, "name")?);
+                let pet = self.store.lock().unwrap().rename_pet(&id, name.trim())?;
+                self.emit(Event::LibraryChanged);
+                Ok(serde_json::to_value(pet)?)
+            }
+            "pets.delete" => {
+                let id = req_str(&params, "id")?;
+                self.store.lock().unwrap().delete_pet(&id)?;
+                self.emit(Event::LibraryChanged);
+                Ok(json!({ "ok": true }))
+            }
+            "pets.assign" => {
+                let ids = req_str_vec(&params, "sighting_ids")?;
+                let pet_id = params.get("pet_id").and_then(Value::as_str);
+                self.store.lock().unwrap().assign_sightings(&ids, pet_id)?;
+                self.emit(Event::LibraryChanged);
+                Ok(json!({ "ok": true }))
+            }
+            "pets.refuse" => {
+                let (ids, pet_id) = (req_str_vec(&params, "sighting_ids")?, req_str(&params, "pet_id")?);
+                self.store.lock().unwrap().refuse_sightings(&ids, &pet_id)?;
+                self.emit(Event::LibraryChanged);
+                Ok(json!({ "ok": true }))
+            }
+            "pets.dismiss" => {
+                let ids = req_str_vec(&params, "sighting_ids")?;
+                self.store.lock().unwrap().dismiss_sightings(&ids)?;
                 self.emit(Event::LibraryChanged);
                 Ok(json!({ "ok": true }))
             }
@@ -770,6 +860,12 @@ impl Core {
             }
             "lan.status" => Ok(serde_json::to_value(self.lan_status()?)?),
 
+            "ai.status" => Ok(serde_json::to_value(self.ai_status()?)?),
+            "ai.set" => {
+                let flag = |key: &str| params.get(key).and_then(|v| v.as_bool());
+                Ok(serde_json::to_value(self.ai_set(flag("enabled"), flag("share_details")).await?)?)
+            }
+
             "settings.get" => {
                 let store = self.reader.lock().unwrap();
                 Ok(serde_json::to_value(store.get_settings()?)?)
@@ -780,6 +876,9 @@ impl Core {
                 {
                     let store = self.store.lock().unwrap();
                     store.set_setting(&key, &value)?;
+                }
+                if key == "auto_recognise" {
+                    self.auto_recognise_changed(value != json!(false));
                 }
                 Ok(json!({ "ok": true }))
             }

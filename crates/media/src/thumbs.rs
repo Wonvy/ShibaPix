@@ -131,7 +131,7 @@ pub fn decode_image_any(
 }
 
 /// Like `decode_image_any`, for a use that needs a long edge of `min_dim` at least.
-fn decode_image_for(
+pub fn decode_image_for(
     path: &Path,
     format: &str,
     cache_dir: &Path,
@@ -288,39 +288,8 @@ pub fn ensure_thumbnail(
     }
 
     if media_type == "video" {
-        let ffmpeg = resolve_binary(custom_ffmpeg, "ffmpeg")
-            .ok_or_else(|| MediaError::FfmpegMissing("ffmpeg is required for video thumbnails".into()))?;
-        let scale_filter = format!(
-            "scale='min({},iw)':'min({},ih)':force_original_aspect_ratio=decrease",
-            size.max_dim(),
-            size.max_dim()
-        );
-        let tmp_path = out_path.with_extension(format!("jpg.tmp.{}", uuid::Uuid::new_v4()));
-        let status = crate::tool_command(&ffmpeg)
-            .args(["-y", "-ss", "00:00:00.500", "-i"])
-            .arg(src_path)
-            .args(["-frames:v", "1", "-vf", &scale_filter, "-q:v", "4", "-f", "image2"])
-            .arg(&tmp_path)
-            .status()?;
-        if !status.success() || !tmp_path.is_file() {
-            let status2 = crate::tool_command(&ffmpeg)
-                .args(["-y", "-i"])
-                .arg(src_path)
-                .args(["-frames:v", "1", "-vf", &scale_filter, "-q:v", "4", "-f", "image2"])
-                .arg(&tmp_path)
-                .status()?;
-            if !status2.success() || !tmp_path.is_file() {
-                let _ = std::fs::remove_file(&tmp_path);
-                return Err(MediaError::Process("ffmpeg failed to extract video poster frame".into()));
-            }
-        }
-        if let Err(e) = std::fs::rename(&tmp_path, &out_path) {
-            let _ = std::fs::remove_file(&tmp_path);
-            if !out_path.is_file() {
-                return Err(MediaError::Io(e));
-            }
-        }
-        return Ok(out_path);
+        let img = crate::video::frame_at(src_path, custom_ffmpeg, size.max_dim(), 500)?;
+        return save_thumbnail_from_image(cache_dir, media_id, &img, size);
     }
 
     let img = decode_image_for(src_path, format, cache_dir, custom_ffmpeg, size.max_dim())?;

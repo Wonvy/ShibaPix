@@ -314,17 +314,17 @@ fn parse_exif_datetime(raw: &str) -> Option<i64> {
 }
 
 #[derive(Default)]
-struct VideoMeta {
+pub(crate) struct VideoMeta {
     width: i32,
     height: i32,
-    duration_ms: Option<i64>,
+    pub(crate) duration_ms: Option<i64>,
     video_codec: Option<String>,
     audio_codec: Option<String>,
     bitrate: Option<i64>,
     taken_at: Option<i64>,
 }
 
-fn probe_video(path: &Path, custom_ffmpeg: Option<&str>) -> VideoMeta {
+pub(crate) fn probe_video(path: &Path, custom_ffmpeg: Option<&str>) -> VideoMeta {
     let mut meta = VideoMeta::default();
     let ffprobe = custom_ffmpeg
         .and_then(|p| Path::new(p).parent())
@@ -489,6 +489,9 @@ pub fn read_metadata(file: &PendingFile, custom_ffmpeg: Option<&str>) -> std::io
         out.audio_codec = vm.audio_codec;
         out.bitrate = vm.bitrate;
         out.taken_at = vm.taken_at.unwrap_or(file.modified_at);
+        if let Some(facts) = out.duration_ms.is_none().then(|| crate::video::system_facts(path)).flatten() {
+            (out.width, out.height, out.duration_ms) = (facts.width, facts.height, Some(facts.duration_ms));
+        }
     }
     let has_camera = out.camera_make.is_some() || out.camera_model.is_some();
     out.category = classify_source(&file.rel_path, &file.format, out.width, out.height, has_camera).into();

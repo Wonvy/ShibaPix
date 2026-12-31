@@ -136,6 +136,19 @@ export interface TrashStatus {
   days: number;
 }
 
+export interface FolderDataStatus {
+  on: boolean;
+  folders: {
+    storage_id: string;
+    name: string;
+    path: string;
+    saved_at: number | null;
+    others: number;
+    offline: boolean;
+    error: string | null;
+  }[];
+}
+
 export interface BackupStatus {
   dir: string | null;
   files: { path: string; created_at: number; size_bytes: number; external: boolean; own: boolean }[];
@@ -163,10 +176,45 @@ export interface LanStatus {
 
 export type CategoryCounts = Partial<Record<"screenshot" | "chat_screenshot" | "chat_media", number>>;
 
+export type Species = "cat" | "dog";
+
+export interface Pet {
+  id: string;
+  name: string;
+  species: Species;
+  cover_id: string | null;
+  photos: number;
+}
+
+/** One animal in one photo. */
+export interface Sighting {
+  id: string;
+  media_id: string;
+  species: Species;
+  /** Left, top, width, height, from 0 to 1. */
+  bbox: [number, number, number, number];
+  /** Where in a video, in milliseconds; null for a photo. */
+  at_ms: number | null;
+  pet_id: string | null;
+  pet_name: string | null;
+  taken_at: number;
+}
+
+export interface PetStatus {
+  models: { ready: boolean; missing_bytes: number };
+  scanning: boolean;
+  /** Photos that were not looked at yet. */
+  waiting: number;
+  species: Partial<Record<Species, { photos: number; unnamed: number }>>;
+  pets: Pet[];
+}
+
 export interface MediaFilter {
   storage_id?: string | null;
   album_id?: string | null;
   person_id?: string | null;
+  pet_id?: string | null;
+  species?: Species | null;
   media_type?: string | null;
   format?: string | null;
   favorites_only?: boolean;
@@ -184,6 +232,8 @@ export interface MediaFilter {
   taken_to?: number;
   /** "MM-DD" of any year. */
   on_day?: string;
+  /** Only these. */
+  ids?: string[];
   sort?: string;
   limit?: number;
   offset?: number;
@@ -360,12 +410,28 @@ export interface VideoTranscodeOptions {
   audio_bitrate_kbps: number;
 }
 
+/** Access for AI assistants and scripts on this computer. */
+export interface AiStatus {
+  enabled: boolean;
+  running: boolean;
+  /** Whether people's names and places may be told. */
+  share_details: boolean;
+  url: string | null;
+  access_file: string;
+  /** Program that an assistant starts, with the argument `mcp`. */
+  command: string;
+  last_used: number | null;
+}
+
 export type CoreEvent =
   | { type: "library_changed" }
+  | { type: "show_photos"; ids: string[] }
   | { type: "job_updated"; job_id: string }
   | { type: "scan_progress"; storage_id: string; scanned: number; total: number; phase: "list" | "metadata"; done: boolean }
   | { type: "scan_failed"; storage_id: string; error: string }
   | { type: "face_scan_progress"; processed: number; total: number; faces_found: number; done: boolean; error: string | null }
+  | { type: "pet_scan_progress"; processed: number; total: number; found: number; done: boolean; error: string | null }
+  | { type: "videos_unreadable"; count: number }
   | { type: "model_download_progress"; model: string; downloaded: number; total: number | null }
   | { type: "thumb_warm_progress"; processed: number; total: number; done: boolean };
 
@@ -413,6 +479,11 @@ export function liveUrl(mediaId: string, converted: boolean): string {
 export function compressedUrl(mediaId: string): string {
   if (!isTauri) return `https://picsum.photos/seed/${encodeURIComponent(mediaId)}/1600/1080?blur=1`;
   return `${schemeOrigin()}/compressed/${encodeURIComponent(mediaId)}`;
+}
+
+export function petUrl(sightingId: string): string {
+  if (!isTauri) return `https://picsum.photos/seed/${encodeURIComponent(sightingId)}/200/200`;
+  return `${schemeOrigin()}/pet/${encodeURIComponent(sightingId)}`;
 }
 
 export function faceUrl(faceId: string): string {
@@ -484,6 +555,8 @@ export const api = {
   purgeTrash: (ids: string[]) => rpc<{ succeeded: number; failed: string[] }>("trash.purge", { ids }),
   emptyTrash: () => rpc<{ succeeded: number; failed: string[] }>("trash.empty"),
 
+  folderDataStatus: () => rpc<FolderDataStatus>("folder_data.status"),
+  syncFolderData: () => rpc<{ ok: boolean }>("folder_data.sync"),
   backupStatus: () => rpc<BackupStatus>("backup.status"),
   backupNow: () => rpc<{ ok: boolean }>("backup.now"),
   setBackupDir: (dir: string | null) => rpc<{ ok: boolean }>("backup.set_dir", { dir }),
@@ -516,6 +589,22 @@ export const api = {
     rpc<FaceModelStatus>("faces.import_model", { kind, path }),
   scanFaces: (rescan_all = false) => rpc<{ started: boolean }>("faces.scan_library", { rescan_all }),
   reclusterFaces: (threshold = 0.58) => rpc<{ assigned: number }>("faces.recluster", { threshold }),
+  petStatus: () => rpc<PetStatus>("pets.status"),
+  downloadPetModels: () => rpc<PetStatus["models"]>("pets.download_models"),
+  scanPets: () => rpc<{ ok: boolean }>("pets.scan"),
+  stopPetScan: () => rpc<{ ok: boolean }>("pets.stop_scan"),
+  unnamedPets: (species: Species, limit: number) => rpc<Sighting[]>("pets.unnamed", { species, limit }),
+  petSightings: (pet_id: string) => rpc<Sighting[]>("pets.sightings", { pet_id }),
+  petSuggestions: (pet_id: string) => rpc<Sighting[]>("pets.suggestions", { pet_id }),
+  petsInPhoto: (media_id: string) => rpc<Sighting[]>("pets.in_photo", { media_id }),
+  createPet: (name: string, species: Species, sighting_ids: string[]) =>
+    rpc<Pet>("pets.create", { name, species, sighting_ids }),
+  renamePet: (id: string, name: string) => rpc<Pet>("pets.rename", { id, name }),
+  deletePet: (id: string) => rpc<{ ok: boolean }>("pets.delete", { id }),
+  assignPets: (sighting_ids: string[], pet_id: string | null) =>
+    rpc<{ ok: boolean }>("pets.assign", { sighting_ids, pet_id }),
+  refusePets: (sighting_ids: string[], pet_id: string) => rpc<{ ok: boolean }>("pets.refuse", { sighting_ids, pet_id }),
+  dismissPets: (sighting_ids: string[]) => rpc<{ ok: boolean }>("pets.dismiss", { sighting_ids }),
   listPersons: () => rpc<Person[]>("faces.persons"),
   createPerson: (name: string, face_id?: string) => rpc<Person>("faces.create_person", { name, face_id }),
   renamePerson: (id: string, name: string) => rpc<Person>("faces.rename_person", { id, name }),
@@ -548,6 +637,9 @@ export const api = {
   clearThumbCache: () => rpc<{ freed_bytes: number }>("cache.clear_thumbs"),
   cacheStats: () => rpc<CacheStats>("cache.stats"),
   prewarmThumbs: () => rpc<{ started: boolean }>("cache.prewarm_thumbs"),
+
+  aiStatus: () => rpc<AiStatus>("ai.status"),
+  aiSet: (change: { enabled?: boolean; share_details?: boolean }) => rpc<AiStatus>("ai.set", change),
 
   lanStatus: () => rpc<LanStatus>("lan.status"),
   lanStart: () => rpc<LanStatus>("lan.start"),
@@ -622,10 +714,16 @@ function browserMockRpc(method: string, _params?: Record<string, unknown>): unkn
   if (method === "tags.of") return [];
   if (method === "media.live") return { live: false };
   if (method.startsWith("trash.")) return { items: [], days: 30, succeeded: 0, failed: [] };
+  if (method === "folder_data.status") return { on: true, folders: [] };
   if (method === "backup.status") return { dir: null, files: [], error: null, recovered: null };
+  if (method.startsWith("ai.")) return {
+    enabled: false, running: false, share_details: false, url: null, access_file: "", command: "shibapix", last_used: null,
+  };
   if (method.startsWith("lan.")) return {
     running: false, addresses: [], devices: 0, password_set: false, upload: { enabled: false, dir: null, by_month: false },
   };
+  if (method === "pets.status") return { models: { ready: false, missing_bytes: 108752596 }, scanning: false, waiting: 0, species: {}, pets: [] };
+  if (["pets.unnamed", "pets.sightings", "pets.suggestions", "pets.in_photo"].includes(method)) return [];
   if (method === "settings.get" || method === "media.category_counts") return {};
   if (
     method.endsWith(".list") ||

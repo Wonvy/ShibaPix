@@ -53,7 +53,7 @@ impl RefreshPacer {
     }
 }
 
-fn is_online(root: &Path) -> bool {
+pub(crate) fn is_online(root: &Path) -> bool {
     std::fs::read_dir(root).is_ok()
 }
 
@@ -84,6 +84,9 @@ impl Core {
         }
         self.emit(Event::LibraryChanged);
         self.start_thumbnail_warmup();
+        if result.is_ok() {
+            self.recognise_new();
+        }
         result
     }
 
@@ -98,6 +101,9 @@ impl Core {
             core.read_pending_metadata(&storage)?;
             core.store.lock().unwrap().pair_live_photos(&storage.id)?;
             core.store.lock().unwrap().update_storage_scanned(&storage.id)?;
+            if let Err(e) = core.sync_folder(&storage.id, false) {
+                tracing::warn!("Could not save to {}: {e}", storage.root_path);
+            }
             Ok(changed)
         })
         .await
@@ -297,6 +303,7 @@ impl Core {
                 tracing::warn!("Could not resume indexing: {e}");
             }
             core.start_thumbnail_warmup();
+            core.recognise_new();
         });
     }
 

@@ -4,7 +4,7 @@ import type { useUi } from "./store";
 type UiState = ReturnType<typeof useUi.getState>;
 
 /** Filters beyond source and stars. */
-export type MoreFilters = Pick<MediaFilter, "tag" | "camera" | "lens" | "taken_from" | "taken_to" | "min_size" | "on_day">;
+export type MoreFilters = Pick<MediaFilter, "tag" | "camera" | "lens" | "taken_from" | "taken_to" | "min_size" | "on_day" | "ids">;
 
 export type FilterState = Pick<
   UiState,
@@ -12,6 +12,8 @@ export type FilterState = Pick<
   | "activeStorageId"
   | "activeAlbumId"
   | "activePersonId"
+  | "activePetId"
+  | "activeSpecies"
   | "mediaTypeFilter"
   | "formatFilter"
   | "categoryFilter"
@@ -27,6 +29,8 @@ export function currentFilter(s: FilterState): MediaFilter {
     ...s.moreFilters,
     storage_id: s.activeStorageId ?? undefined,
     album_id: (s.activeView === "albums" && s.activeAlbumId) || undefined,
+    pet_id: (s.activeView === "pets" && s.activePetId) || undefined,
+    species: (s.activeView === "pets" && s.activeSpecies) || undefined,
     person_id: (s.activeView === "people" && s.activePersonId) || undefined,
     media_type: s.activeView === "videos" ? "video" : s.mediaTypeFilter === "all" ? undefined : s.mediaTypeFilter,
     format: s.formatFilter === "all" ? undefined : s.formatFilter,

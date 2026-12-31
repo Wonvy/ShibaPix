@@ -12,6 +12,8 @@ import {
   type FaceDetection,
   faceUrl,
   type MediaItem,
+  petUrl,
+  type Sighting,
   type StorageLocation,
 } from "../lib/api";
 import { formatDateTime } from "../lib/format";
@@ -26,6 +28,7 @@ interface InspectorDrawerProps {
   onOpenCompare: (mediaId: string) => void;
   onConfirmCleanOriginal: (mediaId: string) => void;
   onSelectPerson: (personId: string) => void;
+  onSelectPet: (petId: string) => void;
   onViewOnMap: (lat: number, lon: number, mediaId: string) => void;
 }
 
@@ -34,6 +37,7 @@ export function InspectorDrawer({
   onOpenCompare,
   onConfirmCleanOriginal,
   onSelectPerson,
+  onSelectPet,
   onViewOnMap,
 }: InspectorDrawerProps) {
   const t = useT();
@@ -48,12 +52,23 @@ export function InspectorDrawer({
     faces: FaceDetection[];
   } | null>(null);
 
+  const [pets, setPets] = useState<Sighting[]>([]);
+
   useEffect(() => {
+    setPets([]);
     if (!open || !mediaId) {
       setDetail(null);
       return;
     }
+    let current = true;
+    void api
+      .petsInPhoto(mediaId)
+      .then((list) => current && setPets(list))
+      .catch(console.error);
     void api.getMediaDetail(mediaId).then(setDetail).catch(() => setDetail(null));
+    return () => {
+      current = false;
+    };
   }, [open, mediaId]);
 
   if (!open) return null;
@@ -192,6 +207,27 @@ export function InspectorDrawer({
               </div>
             )}
           </section>
+
+          {/* Pets */}
+          {pets.length > 0 && (
+            <section className="space-y-1.5">
+              <div className="text-[11.5px] text-fg-3">{t("pets.inPhoto")}</div>
+              <div className="flex flex-wrap gap-2">
+                {pets.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    disabled={!p.pet_id}
+                    onClick={() => p.pet_id && onSelectPet(p.pet_id)}
+                    className="flex items-center gap-1.5 rounded-full bg-hover py-0.5 pl-0.5 pr-2.5 text-[12px] text-fg transition-colors enabled:hover:bg-active"
+                  >
+                    <img src={petUrl(p.id)} alt="" className="size-6 rounded-full object-cover" />
+                    <span>{p.pet_name ?? t(`pets.${p.species}`)}</span>
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
 
           {/* Tags */}
           <section className="space-y-1.5">
