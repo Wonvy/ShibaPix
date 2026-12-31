@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 - 2026-12-31
 
 ### English
 - AI access: let an AI assistant such as Claude find photos and videos by day, album, tag or pet, look at them and show you its choice in ShibaPix. It can look but not change anything, is off by default, and is set up under Settings > AI access. Scripts on this computer can use it too.
