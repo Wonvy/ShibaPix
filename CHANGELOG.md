@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.1 - 2027-01-01
+
+### English
+- Fixed: on newer Macs, titles, captions and the music credit in vlogs could be faint or missing. A font is now used only for the letters it can really draw.
+
+### 中文
+- 修复：在较新的 Mac 上，vlog 里的标题、字幕和音乐署名可能不清楚或不显示。现在只用真正能画出文字的字体。
+
 ## 0.5.0 - 2027-01-01
 
 ### English
