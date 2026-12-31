@@ -919,6 +919,111 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// Count detected faces that have not yet been clustered into a person
+    /// (excluding faces the user explicitly unassigned).
+    pub fn count_unclustered_faces(&self) -> Result<i64> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM faces f JOIN media_items m ON m.id = f.media_id AND m.deleted = 0
+             WHERE f.person_id IS NULL AND NOT EXISTS (SELECT 1 FROM edits e WHERE e.kind = 'face' AND e.a = f.id)",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Apply a batch of clustering assignments in a single fast SQLite transaction so real-time
+    /// incremental clustering during scanning never stalls browsing or duplicates `Person N` names.
+    pub fn apply_face_clusters(
+        &self,
+        assignments: &[(String, Option<String>, Option<usize>)],
+    ) -> Result<usize> {
+        if assignments.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let now = Utc::now().timestamp();
+
+        // Find the next unique "Person N" number across all existing persons.
+        let mut next_num: usize = 1;
+        {
+            let mut stmt = tx.prepare("SELECT name FROM persons")?;
+            let names = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            let mut count = 0usize;
+            for name in names.flatten() {
+                count += 1;
+                if let Some(rest) = name.strip_prefix("Person ") {
+                    if let Ok(n) = rest.trim().parse::<usize>() {
+                        next_num = next_num.max(n + 1);
+                    }
+                }
+            }
+            next_num = next_num.max(count + 1);
+        }
+
+        let mut new_person_ids: HashMap<usize, String> = HashMap::new();
+        let mut assigned = 0usize;
+
+        for (face_id, existing_pid, new_cluster_idx) in assignments {
+            if let Some(pid) = existing_pid {
+                let updated = tx.execute(
+                    "UPDATE faces SET person_id = ?1
+                     WHERE id = ?2
+                       AND person_id IS NULL
+                       AND EXISTS (SELECT 1 FROM persons WHERE id = ?1)
+                       AND NOT EXISTS (SELECT 1 FROM edits e WHERE e.kind = 'face' AND e.a = ?2)",
+                    params![pid, face_id],
+                )?;
+                if updated > 0 {
+                    tx.execute(
+                        "UPDATE persons SET updated_at = ?1, cover_face_id = COALESCE(cover_face_id, ?2) WHERE id = ?3",
+                        params![now, face_id, pid],
+                    )?;
+                    // The app only guessed who this is, so anything a person said elsewhere counts for more.
+                    tx.execute(
+                        "UPDATE edits SET at = 1 WHERE kind = 'face' AND a = ?1 AND b = ''",
+                        params![face_id],
+                    )?;
+                    assigned += 1;
+                }
+            } else if let Some(cidx) = new_cluster_idx {
+                let pid = if let Some(existing) = new_person_ids.get(cidx) {
+                    existing.clone()
+                } else {
+                    let id = Uuid::new_v4().to_string();
+                    let label = format!("Person {next_num}");
+                    next_num += 1;
+                    tx.execute(
+                        "INSERT INTO persons (id, name, cover_face_id, is_hidden, created_at, updated_at)
+                         VALUES (?1, ?2, ?3, 0, ?4, ?5)",
+                        params![id, label, face_id, now, now],
+                    )?;
+                    new_person_ids.insert(*cidx, id.clone());
+                    id
+                };
+                let updated = tx.execute(
+                    "UPDATE faces SET person_id = ?1
+                     WHERE id = ?2
+                       AND person_id IS NULL
+                       AND NOT EXISTS (SELECT 1 FROM edits e WHERE e.kind = 'face' AND e.a = ?2)",
+                    params![pid, face_id],
+                )?;
+                if updated > 0 {
+                    tx.execute(
+                        "UPDATE persons SET updated_at = ?1, cover_face_id = COALESCE(cover_face_id, ?2) WHERE id = ?3",
+                        params![now, face_id, pid],
+                    )?;
+                    assigned += 1;
+                }
+            }
+        }
+
+        tx.execute(
+            "DELETE FROM persons WHERE id NOT IN (SELECT DISTINCT person_id FROM faces WHERE person_id IS NOT NULL)",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(assigned)
+    }
+
     pub fn create_person(&self, name: &str, cover_face_id: Option<&str>) -> Result<Person> {
         let id = Uuid::new_v4().to_string();
         let now = Utc::now().timestamp();

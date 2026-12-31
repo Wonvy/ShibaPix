@@ -203,6 +203,7 @@ impl Core {
         core.start_housekeeping();
         core.start_folder_data();
         core.resume_local_api();
+        core.heal_unclustered_faces_async();
         Ok(core)
     }
 
@@ -406,33 +407,46 @@ impl Core {
         Ok(arc)
     }
 
+    /// Cluster any unassigned faces into existing or new persons.
+    /// Computes cosine similarity outside the SQLite write lock and commits in one transaction
+    /// so incremental clustering during scanning stays instantaneous.
     pub fn cluster_faces(&self, threshold: f32) -> Result<usize> {
-        let store = self.store.lock().unwrap();
-        let rows = store.list_all_face_embeddings()?;
-        let assignments = cluster_unassigned_faces(&rows, threshold);
-        let existing_count = store.list_persons(true)?.len();
-        let mut new_person_ids: HashMap<usize, String> = HashMap::new();
-        let mut assigned = 0usize;
-
-        for a in assignments {
-            if let Some(pid) = a.existing_person_id {
-                store.assign_face_to_person(&a.face_id, Some(&pid))?;
-                store.note_guess(&a.face_id)?;
-                assigned += 1;
-            } else if let Some(cidx) = a.new_cluster_idx {
-                let pid = if let Some(existing) = new_person_ids.get(&cidx) {
-                    existing.clone()
-                } else {
-                    let label = format!("Person {}", existing_count + new_person_ids.len() + 1);
-                    let person = store.create_person(&label, Some(&a.face_id))?;
-                    new_person_ids.insert(cidx, person.id.clone());
-                    person.id
-                };
-                store.assign_face_to_person(&a.face_id, Some(&pid))?;
-                assigned += 1;
-            }
+        let rows = {
+            let reader = self.reader.lock().unwrap();
+            reader.list_all_face_embeddings()?
+        };
+        if !rows.iter().any(|r| r.person_id.is_none() && !r.embedding.is_empty()) {
+            return Ok(0);
         }
-        let _ = store.cleanup_empty_persons();
-        Ok(assigned)
+        let assignments = cluster_unassigned_faces(&rows, threshold);
+        if assignments.is_empty() {
+            return Ok(0);
+        }
+        let batch: Vec<(String, Option<String>, Option<usize>)> = assignments
+            .into_iter()
+            .map(|a| (a.face_id, a.existing_person_id, a.new_cluster_idx))
+            .collect();
+        let store = self.store.lock().unwrap();
+        Ok(store.apply_face_clusters(&batch)?)
+    }
+
+    /// On startup, cluster any faces left ungrouped from a previous interrupted scan.
+    pub(crate) fn heal_unclustered_faces_async(self: &Arc<Self>) {
+        let core = Arc::clone(self);
+        tokio::task::spawn_blocking(move || {
+            let pending = core
+                .reader
+                .lock()
+                .unwrap()
+                .count_unclustered_faces()
+                .unwrap_or(0);
+            if pending > 0 {
+                if let Ok(assigned) = core.cluster_faces(0.58) {
+                    if assigned > 0 {
+                        core.emit(Event::LibraryChanged);
+                    }
+                }
+            }
+        });
     }
 }

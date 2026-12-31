@@ -4,6 +4,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 use shibapix_faces::{DetectedFace, OnnxFaceSession, Seen, detector_path, embedder_path, keep_distinct, pets};
 use shibapix_media::thumbs::{decode_image_any, save_face_crop};
@@ -15,6 +16,9 @@ use crate::indexer::is_online;
 use crate::{Core, Event, Result, VIDEO_DIM};
 
 const BATCH: i64 = 50;
+/// Cluster newly discovered faces incrementally every N faces or every 2 seconds so people appear live.
+const CLUSTER_EVERY_FACES: usize = 8;
+const CLUSTER_INTERVAL: Duration = Duration::from_secs(2);
 
 impl Core {
     fn auto_recognise(&self) -> bool {
@@ -49,6 +53,11 @@ impl Core {
     }
 
     fn recognise_waiting(&self) -> Result<()> {
+        if self.reader.lock().unwrap().count_unclustered_faces()? > 0 {
+            if self.cluster_faces(0.58)? > 0 {
+                self.emit(Event::LibraryChanged);
+            }
+        }
         if !self.auto_recognise() {
             return Ok(());
         }
@@ -98,6 +107,9 @@ impl Core {
             self.emit(Event::FaceScanProgress { processed, total, faces_found, done, error: None });
         };
         let (mut processed, mut faces_found, mut unreadable) = (0, 0, 0);
+        let mut unclustered_faces = 0usize;
+        let mut last_cluster: Option<Instant> = None;
+
         'storages: for storage in storages.iter().filter(|s| s.enabled && s.kind != StorageKind::R2) {
             let root = Path::new(&storage.root_path);
             let mut last = (i64::MAX, i64::MAX);
@@ -116,7 +128,11 @@ impl Core {
                     self.thumb_cache.yield_to_viewer();
                     let look = || self.look_for_faces(&session, item, ffmpeg.as_deref());
                     match catch_unwind(AssertUnwindSafe(look)).ok().flatten() {
-                        Some(found) => faces_found += self.store.lock().unwrap().save_faces(&item.media_id, &found)?,
+                        Some(found) => {
+                            let added = self.store.lock().unwrap().save_faces(&item.media_id, &found)?;
+                            faces_found += added;
+                            unclustered_faces += added;
+                        }
                         None if item.is_video => {
                             // Stays on the list, since installing a decoder can help.
                             self.unplayable.lock().unwrap().insert(item.media_id.clone());
@@ -126,13 +142,23 @@ impl Core {
                         None if !is_online(root) => continue 'storages,
                         None => drop(self.store.lock().unwrap().save_faces(&item.media_id, &[])?),
                     }
+                    let should_cluster = unclustered_faces >= CLUSTER_EVERY_FACES
+                        || (unclustered_faces > 0
+                            && last_cluster.map_or(true, |t| t.elapsed() >= CLUSTER_INTERVAL));
+                    if should_cluster {
+                        if self.cluster_faces(0.58)? > 0 {
+                            self.emit(Event::LibraryChanged);
+                        }
+                        unclustered_faces = 0;
+                        last_cluster = Some(Instant::now());
+                    }
                     if processed % 3 == 0 {
                         progress(processed.min(total), faces_found, false);
                     }
                 }
             }
         }
-        if faces_found > 0 || !auto {
+        if unclustered_faces > 0 || !auto || self.reader.lock().unwrap().count_unclustered_faces()? > 0 {
             self.cluster_faces(0.58)?;
         }
         if unreadable > 0 && !auto {

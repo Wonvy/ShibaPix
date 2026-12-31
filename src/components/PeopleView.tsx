@@ -201,7 +201,7 @@ export function PeopleView({
             <GitMerge size={14} /> {t("people.merge")} ({selectedPersonIds.length})
           </Button>
         )}
-        <Button variant="secondary" onClick={() => void handleRecluster()} disabled={persons.length === 0}>
+        <Button variant="secondary" onClick={() => void handleRecluster()} disabled={faceScan.active}>
           <RefreshCw size={14} /> {t("people.recluster")}
         </Button>
         <Button
