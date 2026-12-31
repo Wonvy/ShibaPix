@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
-use shibapix_core::{Core, Event};
+use shibapix_core::{AiChange, Core, Event};
 use shibapix_store::{NewStorage, StorageKind};
 
 fn picture(path: &Path, seed: u8, day: &str) {
@@ -132,7 +132,7 @@ async fn people_and_places_only_when_shared() {
     assert!(!hidden.contains("奶奶") && !hidden.contains("121.5"), "{hidden}");
     assert!(core.ask("search_media", json!({ "person": "奶奶" })).await.is_err());
 
-    core.ai_set(None, Some(true)).await.unwrap();
+    core.ai_set(AiChange { share_details: Some(true), ..Default::default() }).await.unwrap();
     let shown = all().await;
     assert!(shown.contains("奶奶") && shown.contains("121.5"), "{shown}");
     assert_eq!(ask(&core, "search_media", json!({ "person": "奶奶" })).await["total"], 1);
@@ -169,7 +169,7 @@ async fn only_with_the_token_and_only_while_on() {
     let file = data.path().join("ai-access.json");
     assert!(!core.ai_status().unwrap().running && !file.exists(), "off by default");
 
-    let status = core.ai_set(Some(true), None).await.unwrap();
+    let status = core.ai_set(AiChange { enabled: Some(true), ..Default::default() }).await.unwrap();
     let access: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     let (url, token) = (access["url"].as_str().unwrap(), access["token"].as_str().unwrap());
     assert_eq!(status.url.as_deref(), Some(url));
@@ -184,7 +184,7 @@ async fn only_with_the_token_and_only_while_on() {
     assert_eq!(core.ai_status().unwrap().last_used, None);
 
     let list: Value = http.get(&tools).bearer_auth(token).send().await.unwrap().json().await.unwrap();
-    assert_eq!(list["tools"].as_array().unwrap().len(), 7);
+    assert_eq!(list["tools"].as_array().unwrap().len(), 18);
     let call = |tool: &str, body: &str| http.post(format!("{tools}/{tool}")).bearer_auth(token).body(body.to_string()).send();
     let found: Value = call("search_media", r#"{"from":"2026-10"}"#).await.unwrap().json().await.unwrap();
     assert_eq!(found["data"]["total"], 3);
@@ -198,7 +198,69 @@ async fn only_with_the_token_and_only_while_on() {
     assert!(core.ai_status().unwrap().last_used.is_some());
 
     // Off: refused on connections that are still open, too.
-    core.ai_set(Some(false), None).await.unwrap();
+    core.ai_set(AiChange { enabled: Some(false), ..Default::default() }).await.unwrap();
     assert!(!file.exists());
     assert!(!call("get_status", "").await.is_ok_and(|r| r.status().is_success()));
+}
+
+fn files_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<_> =
+        std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    names
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn adds_only_what_the_user_allows() {
+    let (data, photos) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (out, elsewhere) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let core = library(data.path(), photos.path()).await;
+    let found = ask(&core, "search_media", json!({ "from": "2026-10" })).await;
+    let ids: Vec<&str> = found["items"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap()).collect();
+    picture(&elsewhere.path().join("new/vlog.jpg"), 21, "2026-11-05");
+    std::fs::write(elsewhere.path().join("new/notes.txt"), "no").unwrap();
+    let import = json!({ "paths": [elsewhere.path().join("new"), photos.path().join("c.jpg")], "album": "Vlog", "tags": ["cut"] });
+
+    for (tool, args) in [
+        ("export_media", json!({ "ids": ids })),
+        ("import_media", import.clone()),
+        ("organize_media", json!({ "ids": ids, "favorite": true })),
+        ("cancel_job", json!({ "job_id": "x" })),
+    ] {
+        let refused = core.ask(tool, args).await.unwrap_err().to_string();
+        assert!(refused.contains("can only look"), "{tool}: {refused}");
+    }
+    let export_dir = Some(out.path().to_string_lossy().into_owned());
+    core.ai_set(AiChange { allow_changes: Some(true), export_dir, ..Default::default() }).await.unwrap();
+
+    // Every export has its own folder inside the one the user chose.
+    let args = json!({ "ids": [ids[2], ids[0]], "folder": "../Trip", "numbered": true });
+    let export = ask(&core, "export_media", args.clone()).await;
+    assert_eq!((&export["status"], &export["files"]), (&json!("completed"), &json!(2)), "{export}");
+    assert_eq!(files_in(&out.path().join("_Trip")), ["001_c.jpg", "002_a.jpg"]);
+    let again = ask(&core, "export_media", args).await;
+    assert!(again["folder"].as_str().unwrap().ends_with("_Trip (2)"), "{again}");
+
+    // Without a folder the user has chosen, nothing is imported.
+    assert!(core.ask("import_media", import.clone()).await.unwrap_err().to_string().contains("not chosen"));
+    let import_dir = Some(photos.path().to_string_lossy().into_owned());
+    core.ai_set(AiChange { import_dir, ..Default::default() }).await.unwrap();
+    let imported = ask(&core, "import_media", import.clone()).await;
+    assert_eq!((&imported["added"], &imported["already_there"]), (&json!(1), &json!(1)), "{imported}");
+    assert_eq!(imported["media_ids"].as_array().unwrap().len(), 2);
+    assert!(photos.path().join("2026/2026-11/vlog.jpg").is_file());
+    assert!(elsewhere.path().join("new/vlog.jpg").is_file(), "the original stays");
+    let repeated = ask(&core, "import_media", import).await;
+    assert_eq!((&repeated["added"], &repeated["already_there"]), (&json!(0), &json!(2)));
+    let album = ask(&core, "search_media", json!({ "album": "vlog", "tag": "cut" })).await;
+    assert_eq!(names(&album), ["c.jpg", "vlog.jpg"]);
+    assert_eq!(core.store.lock().unwrap().list_albums().unwrap().len(), 1);
+
+    // Stars the user has given stay.
+    core.store.lock().unwrap().set_rating(&[ids[0].to_string()], 2).unwrap();
+    let done = ask(&core, "organize_media", json!({ "ids": ids, "rating": 5, "favorite": true })).await;
+    assert_eq!((&done["rated"], &done["kept_own_rating"]), (&json!(2), &json!(1)));
+    let rating = |i: usize| core.store.lock().unwrap().get_media(ids[i]).unwrap().rating;
+    assert_eq!((rating(0), rating(1)), (2, 5));
+    assert!(core.ask("organize_media", json!({ "ids": ids, "favorite": false })).await.is_err());
 }

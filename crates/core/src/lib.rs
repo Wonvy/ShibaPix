@@ -2,9 +2,12 @@ pub mod ai;
 mod backup;
 mod contact_sheet;
 mod edit;
+mod export;
 pub mod file_ops;
 mod folder_data;
+mod import;
 pub mod mcp;
+pub mod music;
 mod local_api;
 mod indexer;
 mod lan;
@@ -14,9 +17,15 @@ pub mod rpc;
 pub mod thumb_cache;
 mod live;
 mod pets;
+mod pick;
 mod recognise;
 mod tiles;
 mod trash_bin;
+pub mod vlog;
+
+pub use export::{Export, Photos};
+pub use import::Import;
+pub use local_api::AiChange;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -71,6 +80,8 @@ pub enum Event {
     ShowPhotos {
         ids: Vec<String>,
     },
+    /// Drafts of vlogs were added, changed or deleted.
+    VlogsChanged,
     JobUpdated {
         job_id: String,
     },
@@ -125,7 +136,9 @@ pub struct Core {
     /// Second connection for queries, so browsing never waits for the indexer's writes.
     pub reader: Arc<Mutex<Store>>,
     pub events: broadcast::Sender<Event>,
-    pub queue_notify: Arc<Notify>,
+    /// One for each `Lane` of jobs.
+    pub(crate) lane_notify: [Arc<Notify>; 3],
+    pub(crate) running_jobs: Mutex<HashMap<String, Arc<queue::JobControl>>>,
     pub paused: Arc<AtomicBool>,
     pub face_session: Arc<Mutex<Option<Arc<OnnxFaceSession>>>>,
     pub(crate) pet_session: Mutex<Option<Arc<shibapix_faces::pets::PetSession>>>,
@@ -172,7 +185,8 @@ impl Core {
             store: Arc::new(Mutex::new(store)),
             reader: Arc::new(Mutex::new(reader)),
             events: tx,
-            queue_notify: Arc::new(Notify::new()),
+            lane_notify: Default::default(),
+            running_jobs: Mutex::new(HashMap::new()),
             paused: Arc::new(AtomicBool::new(false)),
             face_session: Arc::new(Mutex::new(None)),
             pet_session: Mutex::new(None),

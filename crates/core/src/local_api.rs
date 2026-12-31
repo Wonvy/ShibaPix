@@ -25,6 +25,8 @@ use crate::{Core, CoreError, Result, ai};
 const PREFERRED_PORT: u16 = 8689;
 const ENABLED_KEY: &str = "ai_access";
 const DETAILS_KEY: &str = "ai_share_details";
+const CHANGES_KEY: &str = "ai_allow_changes";
+const EXPORT_DIR_KEY: &str = "ai_export_dir";
 const ACCESS_FILE: &str = "ai-access.json";
 
 pub(crate) struct LocalServer {
@@ -59,12 +61,27 @@ pub struct AiStatus {
     pub enabled: bool,
     pub running: bool,
     pub share_details: bool,
+    /// Whether they may export, import and add to albums.
+    pub allow_changes: bool,
+    pub export_dir: Option<String>,
+    pub import_dir: Option<String>,
     pub url: Option<String>,
     pub access_file: String,
     /// The program an assistant has to start, with the argument `mcp`.
     pub command: String,
     /// Unix seconds, since the last start of the app.
     pub last_used: Option<i64>,
+}
+
+/// What the user changes; everything left out stays.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct AiChange {
+    pub enabled: Option<bool>,
+    pub share_details: Option<bool>,
+    pub allow_changes: Option<bool>,
+    pub export_dir: Option<String>,
+    pub import_dir: Option<String>,
 }
 
 struct Shared {
@@ -106,14 +123,36 @@ impl Core {
         self.ai_setting(DETAILS_KEY)
     }
 
+    pub(crate) fn ai_may_change(&self) -> bool {
+        self.ai_setting(CHANGES_KEY)
+    }
+
+    /// Every export of an assistant gets a new folder in here.
+    pub(crate) fn ai_export_dir(&self) -> Result<PathBuf> {
+        let settings = self.reader.lock().unwrap().get_settings()?;
+        if let Some(dir) = settings.get(EXPORT_DIR_KEY).and_then(|v| v.as_str()) {
+            return Ok(dir.into());
+        }
+        let home = std::env::home_dir().filter(|h| h.is_absolute());
+        let home = home.ok_or_else(|| CoreError::BadRequest("choose an export folder under Settings > AI access".into()))?;
+        let videos = ["Videos", "Movies"].map(|name| home.join(name)).into_iter().find(|dir| dir.is_dir());
+        Ok(videos.unwrap_or(home).join("ShibaPix"))
+    }
+
     pub fn ai_status(&self) -> Result<AiStatus> {
         let (enabled, share_details) = (self.ai_setting(ENABLED_KEY), self.shares_details());
+        let allow_changes = self.ai_may_change();
+        let export_dir = self.ai_export_dir().ok().map(|d| d.to_string_lossy().into_owned());
+        let import_dir = self.import_dir();
         let guard = self.local_api.lock().unwrap();
         let server = guard.as_ref();
         Ok(AiStatus {
             enabled,
             running: server.is_some(),
             share_details,
+            allow_changes,
+            export_dir,
+            import_dir,
             url: server.map(|s| s.url.clone()),
             access_file: access_file(&self.data_dir).to_string_lossy().into_owned(),
             command: own_program(),
@@ -121,11 +160,22 @@ impl Core {
         })
     }
 
-    pub async fn ai_set(self: &Arc<Self>, enabled: Option<bool>, share_details: Option<bool>) -> Result<AiStatus> {
-        if let Some(share) = share_details {
-            self.store.lock().unwrap().set_setting(DETAILS_KEY, &json!(share))?;
+    pub async fn ai_set(self: &Arc<Self>, change: AiChange) -> Result<AiStatus> {
+        if let Some(dir) = &change.export_dir {
+            if !FsPath::new(dir).is_dir() || !FsPath::new(dir).is_absolute() {
+                return Err(CoreError::BadRequest(format!("Folder not found: {dir}")));
+            }
+            self.store.lock().unwrap().set_setting(EXPORT_DIR_KEY, &json!(dir))?;
         }
-        if let Some(on) = enabled {
+        if let Some(dir) = &change.import_dir {
+            self.set_import_dir(dir)?;
+        }
+        for (key, on) in [(DETAILS_KEY, change.share_details), (CHANGES_KEY, change.allow_changes)] {
+            if let Some(on) = on {
+                self.store.lock().unwrap().set_setting(key, &json!(on))?;
+            }
+        }
+        if let Some(on) = change.enabled {
             if on {
                 self.start_local_api().await?;
             } else {

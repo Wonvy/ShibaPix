@@ -3,9 +3,20 @@ import { useEffect, useState } from "react";
 import { claudeCodeCommand, mcpConfig } from "../lib/aiConfig";
 import { type AiStatus, api } from "../lib/api";
 import { useLang, useT } from "../lib/i18n";
-import { isWindows, revealInDir } from "../lib/platform";
+import { isWindows, pickDirectory, revealInDir } from "../lib/platform";
 import { toast } from "./Toast";
 import { Button, SettingRow, Switch } from "./ui";
+
+function Folder({ label, dir, onPick }: { label: string; dir: string | null; onPick: (dir: string) => void }) {
+  const t = useT();
+  return (
+    <SettingRow label={label} hint={<span className="break-all">{dir ?? t("ai.noDir")}</span>}>
+      <Button size="sm" onClick={() => void pickDirectory(dir ?? undefined).then((picked) => picked && onPick(picked))}>
+        {t("ai.chooseDir")}
+      </Button>
+    </SettingRow>
+  );
+}
 
 export function AiSettings() {
   const t = useT();
@@ -64,6 +75,20 @@ export function AiSettings() {
           onChange={(share_details) => void change({ share_details })}
         />
       </SettingRow>
+      <SettingRow label={t("ai.changes")} hint={t("ai.changesHint")}>
+        <Switch
+          label={t("ai.changes")}
+          checked={status.allow_changes}
+          disabled={busy}
+          onChange={(allow_changes) => void change({ allow_changes })}
+        />
+      </SettingRow>
+      {status.allow_changes && (
+        <>
+          <Folder label={t("ai.exportDir")} dir={status.export_dir} onPick={(export_dir) => void change({ export_dir })} />
+          <Folder label={t("ai.importDir")} dir={status.import_dir} onPick={(import_dir) => void change({ import_dir })} />
+        </>
+      )}
       {status.running && (
         <>
           <SettingRow

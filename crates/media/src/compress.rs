@@ -172,7 +172,9 @@ pub fn transcode_video(
     output_dir: &Path,
     opts: &VideoTranscodeOptions,
     custom_ffmpeg: Option<&str>,
-) -> Result<CompressOutcome> {
+    duration_ms: Option<i64>,
+    keep_going: &dyn Fn(Option<f32>) -> bool,
+) -> Result<Option<CompressOutcome>> {
     let ffmpeg = resolve_binary(custom_ffmpeg, "ffmpeg").ok_or_else(|| {
         MediaError::FfmpegMissing(
             "FFmpeg not found. Install FFmpeg or set its path in Settings → Media.".into(),
@@ -181,6 +183,8 @@ pub fn transcode_video(
     std::fs::create_dir_all(output_dir)?;
     let input_bytes = std::fs::metadata(src_path)?.len() as i64;
     let out_path = output_dir.join(format!("{media_id}.mp4"));
+    // An earlier result stays until the new one is complete.
+    let part = output_dir.join(format!("{media_id}.part.mp4"));
 
     let max_h = opts.max_height.max(240);
     let vf = format!(
@@ -190,7 +194,7 @@ pub fn transcode_video(
     let audio_br = format!("{}k", opts.audio_bitrate_kbps.clamp(64, 320));
 
     let mut cmd = crate::tool_command(&ffmpeg);
-    cmd.args(["-y", "-i"]).arg(src_path).args(["-vf", &vf]);
+    cmd.args(["-nostats", "-progress", "pipe:1", "-y", "-i"]).arg(src_path).args(["-vf", &vf]);
 
     if opts.codec.eq_ignore_ascii_case("h264") {
         cmd.args(["-c:v", "libx264", "-preset", "medium", "-crf", &crf_str]);
@@ -217,10 +221,19 @@ pub fn transcode_video(
         "-movflags",
         "+faststart",
     ])
-    .arg(&out_path);
+    .arg(&part);
 
-    let output = cmd.output()?;
+    let output = crate::run_stoppable(cmd, &|line| {
+        let done_us = line.and_then(|l| l.strip_prefix("out_time_us=")).and_then(|v| v.trim().parse::<f64>().ok());
+        let whole_us = duration_ms.filter(|ms| *ms > 0).map(|ms| ms as f64 * 1000.0);
+        keep_going(done_us.zip(whole_us).map(|(done, whole)| (done / whole).clamp(0.0, 1.0) as f32))
+    });
+    let Some(output) = output? else {
+        let _ = std::fs::remove_file(&part);
+        return Ok(None);
+    };
     if !output.status.success() {
+        let _ = std::fs::remove_file(&part);
         let stderr = String::from_utf8_lossy(&output.stderr);
         let tail: String = stderr
             .lines()
@@ -234,13 +247,14 @@ pub fn transcode_video(
         return Err(MediaError::Process(format!("FFmpeg transcode failed: {tail}")));
     }
 
+    std::fs::rename(&part, &out_path)?;
     let output_bytes = std::fs::metadata(&out_path)?.len() as i64;
-    Ok(CompressOutcome {
+    Ok(Some(CompressOutcome {
         output_path: out_path,
         input_bytes,
         output_bytes,
         output_format: "mp4".into(),
-    })
+    }))
 }
 
 #[cfg(test)]

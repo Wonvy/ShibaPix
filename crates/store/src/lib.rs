@@ -8,6 +8,7 @@ pub mod models;
 mod pets;
 mod tags;
 mod trash;
+mod vlogs;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -23,6 +24,7 @@ pub use models::*;
 pub use pets::{NewSighting, Pet, PetWork, Position, Sighting, SpeciesCount};
 pub use tags::{Facets, NameCount};
 pub use trash::{TrashItem, Trashed};
+pub use vlogs::{Moment, VlogRow};
 use rusqlite::{Connection, OptionalExtension, params};
 use thiserror::Error;
 use uuid::Uuid;
@@ -51,6 +53,14 @@ impl StoreError {
         use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
         matches!(self, Self::Sqlite(e) if matches!(e.sqlite_error_code(), Some(DatabaseCorrupt | NotADatabase)))
     }
+}
+
+/// Jobs of different lanes run side by side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lane {
+    Files,
+    Vlogs,
+    Others,
 }
 
 pub struct Store {
@@ -219,6 +229,7 @@ impl Store {
         self.migrate_tags()?;
         self.migrate_pets()?;
         self.migrate_index_columns()?;
+        self.migrate_vlogs()?;
         self.migrate_folder_data()
     }
 
@@ -1196,7 +1207,8 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    pub fn next_pending_job(&self) -> Result<Option<Job>> {
+    /// Copying files and making vlogs wait in lines of their own, not behind hours of video conversion.
+    pub fn next_pending_job(&self, lane: Lane) -> Result<Option<Job>> {
         self.conn
             .query_row(
                 r#"
@@ -1206,11 +1218,11 @@ impl Store {
                        j.original_retained, j.retries, j.error, j.created_at, j.updated_at
                 FROM jobs j
                 LEFT JOIN media_items m ON m.id = j.media_id
-                WHERE j.status = 'pending'
-                ORDER BY j.created_at ASC
+                WHERE j.status = 'pending' AND CASE WHEN j.kind IN ('export', 'import') THEN 0 WHEN j.kind = 'vlog' THEN 1 ELSE 2 END = ?1
+                ORDER BY j.created_at ASC, j.rowid ASC
                 LIMIT 1
                 "#,
-                [],
+                params![lane as i64],
                 row_to_job,
             )
             .optional()
@@ -1251,10 +1263,47 @@ impl Store {
         Ok(())
     }
 
+    /// Whether the job was still waiting, and now is `to`.
+    pub fn move_pending_job(&self, id: &str, to: &str) -> Result<bool> {
+        let now = Utc::now().timestamp();
+        Ok(self.conn.execute(
+            "UPDATE jobs SET status = ?1, updated_at = ?2 WHERE id = ?3 AND status = 'pending'",
+            params![to, now, id],
+        )? > 0)
+    }
+
+    pub fn set_job_progress(&self, id: &str, progress: f32) -> Result<()> {
+        self.conn
+            .execute("UPDATE jobs SET progress = ?1 WHERE id = ?2 AND status = 'running'", params![progress, id])?;
+        Ok(())
+    }
+
+    /// Kept inside the parameters, as `result`.
+    pub fn set_job_result(&self, id: &str, result: &serde_json::Value) -> Result<()> {
+        self.conn.execute(
+            "UPDATE jobs SET params_json = json_set(params_json, '$.result', json(?1)) WHERE id = ?2",
+            params![serde_json::to_string(result)?, id],
+        )?;
+        Ok(())
+    }
+
+    /// The photo or video at a place in a storage, unless it was deleted.
+    pub fn media_at(&self, storage_id: &str, rel_path: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id FROM media_items WHERE storage_id = ?1 AND rel_path = ?2 AND deleted = 0",
+                params![storage_id, rel_path],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     pub fn retry_job(&self, id: &str) -> Result<Job> {
         let now = Utc::now().timestamp();
         self.conn.execute(
-            "UPDATE jobs SET status = 'pending', progress = 0, error = NULL, retries = retries + 1, updated_at = ?1 WHERE id = ?2",
+            "UPDATE jobs SET status = 'pending', progress = 0, error = NULL, retries = retries + 1, updated_at = ?1
+             WHERE id = ?2 AND status IN ('failed', 'cancelled')",
             params![now, id],
         )?;
         self.get_job(id)

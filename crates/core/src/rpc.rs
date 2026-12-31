@@ -1,6 +1,8 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
 use serde_json::{Value, json};
 use shibapix_media::compress::{ImageCompressOptions, VideoTranscodeOptions};
 use shibapix_store::{MediaFilter, NewStorage};
@@ -678,7 +680,7 @@ impl Core {
                         }
                     }
                 }
-                self.queue_notify.notify_one();
+                self.wake_queue();
                 self.emit(Event::LibraryChanged);
                 Ok(serde_json::to_value(jobs)?)
             }
@@ -740,7 +742,7 @@ impl Core {
                         }
                     }
                 }
-                self.queue_notify.notify_one();
+                self.wake_queue();
                 Ok(serde_json::to_value(jobs)?)
             }
 
@@ -749,8 +751,14 @@ impl Core {
             // ---------------------------------------------------------------
             "jobs.list" => {
                 let limit = params.get("limit").and_then(|v| v.as_i64()).unwrap_or(200);
-                let store = self.reader.lock().unwrap();
-                Ok(serde_json::to_value(store.list_jobs(limit)?)?)
+                let mut jobs = self.reader.lock().unwrap().list_jobs(limit)?;
+                // Thousands of ids that the task list does not show.
+                for params in jobs.iter_mut().filter_map(|j| j.params.as_object_mut()) {
+                    params.remove("ids");
+                    params.remove("paths");
+                    params.remove("plan");
+                }
+                Ok(serde_json::to_value(jobs)?)
             }
             "jobs.retry" => {
                 let id = req_str(&params, "id")?;
@@ -758,18 +766,13 @@ impl Core {
                     let store = self.store.lock().unwrap();
                     store.retry_job(&id)?
                 };
-                self.queue_notify.notify_one();
+                self.wake_queue();
                 self.emit(Event::JobUpdated { job_id: job.id.clone() });
                 Ok(serde_json::to_value(job)?)
             }
             "jobs.cancel" => {
                 let id = req_str(&params, "id")?;
-                {
-                    let store = self.store.lock().unwrap();
-                    store.update_job_status(&id, "cancelled", 0.0, None, None, None)?;
-                }
-                self.emit(Event::JobUpdated { job_id: id });
-                Ok(json!({ "ok": true }))
+                Ok(json!({ "ok": self.cancel_job(&id)? }))
             }
             "jobs.clear_finished" => {
                 let cleared = {
@@ -782,7 +785,7 @@ impl Core {
                 let paused = params.get("paused").and_then(|v| v.as_bool()).unwrap_or(false);
                 self.paused.store(paused, Ordering::Relaxed);
                 if !paused {
-                    self.queue_notify.notify_one();
+                    self.wake_queue();
                 }
                 Ok(json!({ "paused": paused }))
             }
@@ -861,9 +864,56 @@ impl Core {
             "lan.status" => Ok(serde_json::to_value(self.lan_status()?)?),
 
             "ai.status" => Ok(serde_json::to_value(self.ai_status()?)?),
+            "export.start" => Ok(serde_json::to_value(self.start_export(serde_json::from_value(params)?)?)?),
+            "import.defaults" => Ok(serde_json::to_value(self.import_defaults()?)?),
+            "import.look" => {
+                let paths = req_str_vec(&params, "paths")?;
+                let seen = self.in_background(move |core| core.look_at_import(&paths)).await?;
+                Ok(serde_json::to_value(seen)?)
+            }
+            "import.start" => Ok(serde_json::to_value(self.start_import(serde_json::from_value(params)?)?)?),
+            "vlog.events" => {
+                let filter: MediaFilter = serde_json::from_value(params)?;
+                let events = self.in_background(move |core| core.event_groups(&filter, 6)).await?;
+                Ok(serde_json::to_value(&events[..events.len().min(60)])?)
+            }
+            "vlog.list" => Ok(serde_json::to_value(self.list_vlogs()?)?),
+            "vlog.get" => Ok(serde_json::to_value(self.get_vlog(&req_str(&params, "id")?)?)?),
+            "vlog.suggest" => {
+                let wish = serde_json::from_value(params)?;
+                Ok(serde_json::to_value(self.in_background(move |core| core.suggest_vlog(wish)).await?)?)
+            }
+            "vlog.save" => {
+                let plan = serde_json::from_value(params["plan"].clone())?;
+                let (id, version) = (req_str(&params, "id")?, params["version"].as_i64().unwrap_or(0));
+                Ok(serde_json::to_value(self.save_vlog(Some((&id, version)), plan)?)?)
+            }
+            "music.find" => Ok(serde_json::to_value(self.find_music(&serde_json::from_value(params)?).await?)?),
+            "music.fetch" => Ok(serde_json::to_value(self.fetch_music(&req_str(&params, "id")?).await?)?),
+            "vlog.shots" => {
+                let ids = req_str_vec(&params, "ids")?;
+                let shots = self.in_background(move |core| core.shots_for(&ids)).await?;
+                Ok(serde_json::to_value(shots)?)
+            }
+            "vlog.delete" => {
+                self.delete_vlog(&req_str(&params, "id")?)?;
+                Ok(Value::Null)
+            }
+            "vlog.still" => {
+                let plan: crate::vlog::Plan = serde_json::from_value(params["plan"].clone())?;
+                let shot = params["shot"].as_u64().unwrap_or(0) as usize;
+                let still = self.in_background(move |core| core.vlog_stills(&plan, &[shot])).await?;
+                let img = still.into_iter().next().and_then(|(_, img)| img);
+                let jpeg = img.map(|img| crate::contact_sheet::to_jpeg(&img)).transpose()?;
+                Ok(json!(jpeg.map(|j| format!("data:image/jpeg;base64,{}", BASE64_STANDARD.encode(j)))))
+            }
+            "vlog.render" => {
+                let dir = params["dir"].as_str().map(String::from);
+                let id = req_str(&params, "id")?;
+                Ok(serde_json::to_value(self.in_background(move |core| core.start_vlog(&id, dir)).await?)?)
+            }
             "ai.set" => {
-                let flag = |key: &str| params.get(key).and_then(|v| v.as_bool());
-                Ok(serde_json::to_value(self.ai_set(flag("enabled"), flag("share_details")).await?)?)
+                Ok(serde_json::to_value(self.ai_set(serde_json::from_value(params)?).await?)?)
             }
 
             "settings.get" => {

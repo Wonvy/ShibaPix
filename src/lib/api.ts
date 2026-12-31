@@ -1,4 +1,5 @@
 import type { Edit } from "./edit";
+import type { Genre, Mood } from "./music";
 import { isTauri, isWindows } from "./platform";
 
 export type StorageKind = "local" | "nas" | "r2";
@@ -416,6 +417,10 @@ export interface AiStatus {
   running: boolean;
   /** Whether people's names and places may be told. */
   share_details: boolean;
+  /** Whether they may export, import and add to albums. */
+  allow_changes: boolean;
+  export_dir: string | null;
+  import_dir: string | null;
   url: string | null;
   access_file: string;
   /** Program that an assistant starts, with the argument `mcp`. */
@@ -423,7 +428,81 @@ export interface AiStatus {
   last_used: number | null;
 }
 
+export interface ImportLook {
+  photos: number;
+  videos: number;
+  bytes: number;
+  /** Of these, how many are in a folder of the library already. */
+  in_library: number;
+}
+
+/** Edit plan of a vlog; the same as in crates/core/src/vlog.rs. */
+export interface VlogShot {
+  media_id: string;
+  start_ms: number;
+  length_ms: number;
+  caption: string;
+  sound: boolean;
+}
+
+export interface VlogPlan {
+  title: string;
+  subtitle: string;
+  aspect: "16:9" | "9:16" | "1:1";
+  quality: "1080p" | "720p";
+  music: string | null;
+  /** Who the music is by, shown at the end. */
+  music_credit: string;
+  transition: "fade" | "cut";
+  shots: VlogShot[];
+}
+
+export interface Vlog {
+  id: string;
+  version: number;
+  plan: VlogPlan;
+  /** By id; empty in lists. */
+  media: Record<string, { video: boolean; duration_ms: number | null; file_name: string }>;
+  duration_ms: number;
+  output_path: string | null;
+  updated_at: number;
+}
+
+export interface MusicTrack {
+  id: string;
+  title: string;
+  artist: string;
+  length_s: number;
+  genre: Genre | null;
+  moods: Mood[];
+  bpm: number | null;
+  instruments: string;
+  description: string;
+  url: string;
+}
+
+export interface MusicFilter {
+  text?: string;
+  moods?: string[];
+  genre?: string;
+  tempo?: "slow" | "medium" | "fast";
+  min_s?: number;
+  max_s?: number;
+  offset?: number;
+  limit?: number;
+}
+
+export interface VlogEvent {
+  from: number;
+  to: number;
+  photos: number;
+  videos: number;
+  favorites: number;
+  covers: string[];
+}
+
 export type CoreEvent =
+  | { type: "vlogs_changed" }
   | { type: "library_changed" }
   | { type: "show_photos"; ids: string[] }
   | { type: "job_updated"; job_id: string }
@@ -479,6 +558,11 @@ export function liveUrl(mediaId: string, converted: boolean): string {
 export function compressedUrl(mediaId: string): string {
   if (!isTauri) return `https://picsum.photos/seed/${encodeURIComponent(mediaId)}/1600/1080?blur=1`;
   return `${schemeOrigin()}/compressed/${encodeURIComponent(mediaId)}`;
+}
+
+/** The last video made of a draft. `path` makes the address a new one for a new video. */
+export function vlogUrl(id: string, path: string): string {
+  return `${schemeOrigin()}/vlog/${encodeURIComponent(id)}?${encodeURIComponent(path)}`;
 }
 
 export function petUrl(sightingId: string): string {
@@ -626,6 +710,13 @@ export const api = {
   transferStorage: (media_ids: string[], target_storage_id: string, action: "copy" | "migrate" | "archive") =>
     rpc<Job[]>("storage.transfer", { media_ids, target_storage_id, action }),
 
+  startExport: (ids: string[], dir: string, options: { photos: "original" | "jpeg"; numbered: boolean }) =>
+    rpc<Job>("export.start", { ids, dir, clips: true, ...options }),
+  importDefaults: () => rpc<{ dir: string | null; by_month: boolean }>("import.defaults"),
+  lookAtImport: (paths: string[]) => rpc<ImportLook>("import.look", { paths }),
+  startImport: (paths: string[], dir: string, by_month: boolean, album_id: string | null) =>
+    rpc<Job>("import.start", { paths, dir, by_month, album_id }),
+
   listJobs: (limit = 200) => rpc<Job[]>("jobs.list", { limit }),
   retryJob: (id: string) => rpc<Job>("jobs.retry", { id }),
   cancelJob: (id: string) => rpc<{ ok: boolean }>("jobs.cancel", { id }),
@@ -638,8 +729,24 @@ export const api = {
   cacheStats: () => rpc<CacheStats>("cache.stats"),
   prewarmThumbs: () => rpc<{ started: boolean }>("cache.prewarm_thumbs"),
 
+  vlogEvents: () => rpc<VlogEvent[]>("vlog.events", {}),
+  listVlogs: () => rpc<Vlog[]>("vlog.list"),
+  getVlog: (id: string) => rpc<Vlog>("vlog.get", { id }),
+  /** A first draft, of chosen photos or the best of a period. */
+  suggestVlog: (from: { ids: string[] } | { from: number; to: number; title: string }) => rpc<Vlog>("vlog.suggest", from),
+  /** Fails if the draft is no longer the one with this version. */
+  saveVlog: (id: string, version: number, plan: VlogPlan) => rpc<Vlog>("vlog.save", { id, version, plan }),
+  vlogShots: (ids: string[]) => rpc<VlogShot[]>("vlog.shots", { ids }),
+  deleteVlog: (id: string) => rpc<null>("vlog.delete", { id }),
+  /** How a shot will look, as a data URL. */
+  vlogStill: (plan: VlogPlan, shot: number) => rpc<string | null>("vlog.still", { plan, shot }),
+  /** Asks the internet for free music. */
+  findMusic: (filter: MusicFilter) => rpc<{ total: number; tracks: MusicTrack[] }>("music.find", { ...filter }),
+  fetchMusic: (id: string) => rpc<{ path: string; credit: string }>("music.fetch", { id }),
+  renderVlog: (id: string) => rpc<Job>("vlog.render", { id }),
+
   aiStatus: () => rpc<AiStatus>("ai.status"),
-  aiSet: (change: { enabled?: boolean; share_details?: boolean }) => rpc<AiStatus>("ai.set", change),
+  aiSet: (change: Partial<Pick<AiStatus, "enabled" | "share_details" | "allow_changes">> & { export_dir?: string; import_dir?: string }) => rpc<AiStatus>("ai.set", change),
 
   lanStatus: () => rpc<LanStatus>("lan.status"),
   lanStart: () => rpc<LanStatus>("lan.start"),
@@ -717,8 +824,18 @@ function browserMockRpc(method: string, _params?: Record<string, unknown>): unkn
   if (method === "folder_data.status") return { on: true, folders: [] };
   if (method === "backup.status") return { dir: null, files: [], error: null, recovered: null };
   if (method.startsWith("ai.")) return {
-    enabled: false, running: false, share_details: false, url: null, access_file: "", command: "shibapix", last_used: null,
+    enabled: false, running: false, share_details: false, allow_changes: false, export_dir: null, import_dir: null, url: null, access_file: "", command: "shibapix", last_used: null,
   };
+  if (method === "music.find") return { total: 0, tracks: [] };
+  if (method === "vlog.events") return [{ from: 1790000000, to: 1790020000, photos: 42, videos: 5, favorites: 3, covers: ["a", "b", "c", "d"] }];
+  if (method.startsWith("vlog.") && method !== "vlog.list") {
+    if (method === "vlog.still") return null;
+    const shots = ["a", "b", "c"].map((media_id) => ({ media_id, start_ms: 0, length_ms: 3000, caption: "", sound: true }));
+    const plan = { title: "Kyoto", subtitle: "", aspect: "16:9", quality: "1080p", music: null, music_credit: "", transition: "fade", shots };
+    return { id: "demo", version: 1, plan: _params?.plan ?? plan, media: {}, duration_ms: 8000, output_path: null, updated_at: 0 };
+  }
+  if (method === "import.defaults") return { dir: "D:/Photos", by_month: true };
+  if (method === "import.look") return { photos: 24, videos: 3, bytes: 812_000_000, in_library: 2 };
   if (method.startsWith("lan.")) return {
     running: false, addresses: [], devices: 0, password_set: false, upload: { enabled: false, dir: null, by_month: false },
   };

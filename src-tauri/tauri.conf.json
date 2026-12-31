@@ -27,7 +27,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self' 'unsafe-inline'; img-src 'self' shibapix: http://shibapix.localhost https://shibapix.localhost asset: http://asset.localhost data: blob: https: http:; media-src 'self' shibapix: http://shibapix.localhost https://shibapix.localhost asset: http://asset.localhost blob: data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost shibapix: http://shibapix.localhost https://shibapix.localhost",
+      "csp": "default-src 'self'; script-src 'self' 'unsafe-inline'; img-src 'self' shibapix: http://shibapix.localhost https://shibapix.localhost asset: http://asset.localhost data: blob: https: http:; media-src 'self' shibapix: http://shibapix.localhost https://shibapix.localhost asset: http://asset.localhost blob: data: https://incompetech.com; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost shibapix: http://shibapix.localhost https://shibapix.localhost",
       "assetProtocol": {
         "enable": true,
         "scope": ["$APPLOCALDATA/**"]

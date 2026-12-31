@@ -75,7 +75,11 @@ impl ServerHandler for Bridge {
     ) -> Result<ListToolsResult, ErrorData> {
         let tools = ai::tools().into_iter().map(|t| {
             let schema = t.schema.as_object().cloned().unwrap_or_default();
-            let hints = ToolAnnotations::new().read_only(true);
+            let hints = if t.changes {
+                ToolAnnotations::new().read_only(false).destructive(false).open_world(false)
+            } else {
+                ToolAnnotations::new().read_only(true)
+            };
             let mut tool = Tool::new(t.name, t.description, Arc::new(schema)).with_annotations(hints);
             tool.title = Some(t.title.into());
             tool

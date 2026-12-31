@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+### English
+- Vlogs: pick an outing or select photos and videos, and get a short film with the best shots, a title, soft cuts, slow zooms and music. Change the order, lengths, captions and shape before you create the MP4. Needs nothing else on Windows; macOS and Linux need FFmpeg.
+- Free music for vlogs: search more than 1,400 pieces by Kevin MacLeod (incompetech.com) by mood, genre, tempo and length, listen, and use one with a click. They are under CC BY 4.0, also for commercial use; the credit is shown at the end of the video. The app goes online for this only when you open the music window or an assistant looks for music.
+- With your permission, an AI assistant can prepare and change such a vlog and create the video. You can edit the same draft in the app.
+- Drag photos and videos from the timeline straight into a video editor or any other program; several selected ones go together, always as copies.
+- Import: drop files or folders on the window, or use the import button. They are copied into a folder of the library, sorted by month if you like and added to an album.
+- Export to folder shows its progress, can number the files and turn HEIC and RAW into JPEG.
+- AI access can also export, import and add to albums, tags and stars, once you allow it. It still cannot delete, move, rename or replace anything.
+- Fixed: cancelling a task now really stops it, and tasks show their progress.
+- Fixed: copying or moving to another storage no longer replaces a different file with the same name there.
+
+### 中文
+- Vlog：选一次出游，或自己选几张照片和视频，自动挑出好的镜头做成短片，带标题、淡入淡出、缓慢推近和音乐。生成 MP4 前可以调整顺序、时长、字幕和画面比例。Windows 上不需要安装别的软件；macOS 和 Linux 需要 FFmpeg。
+- Vlog 可以用在线免费音乐：Kevin MacLeod（incompetech.com）的 1400 多首曲子，能按情绪、风格、速度和时长筛选、试听，一键使用。许可为 CC BY 4.0，可商用，片尾会自动署名。只有打开音乐窗口或 AI 助手找音乐时，软件才会为此联网。
+- 在你允许后，AI 助手也能准备、修改这样的 vlog 并生成视频；你可以在软件里继续改同一份草稿。
+- 可以把照片和视频从时间线直接拖进剪辑软件或其他程序；选中多项时一起拖，始终是复制。
+- 导入：把文件或文件夹拖到窗口里，或点导入按钮。文件会复制到图库的文件夹里，可以按月份存放，并加入相册。
+- “导出到文件夹”会显示进度，可以给文件编号，也可以把 HEIC 和 RAW 转成 JPEG。
+- AI 助手在你允许后，还能导出、导入、加入相册、加标签和星级；仍然不能删除、移动、改名或覆盖任何文件。
+- 修复：取消任务现在会真正停下来，任务会显示进度。
+- 修复：复制或迁移到其他存储时，不再覆盖那里同名的其他文件。
+
 ## 0.4.1 - 2026-12-31
 
 ### English

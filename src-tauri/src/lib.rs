@@ -145,6 +145,75 @@ pub fn run_mcp() -> i32 {
     }
 }
 
+/// More than that no editor takes at once, and the system would need long to look them all up.
+const MAX_DRAGGED: usize = 1000;
+
+/// False once the user has let go. A drag that starts then would drop the files at the next move of the mouse.
+fn mouse_is_down() -> bool {
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetAsyncKeyState(key: i32) -> i16;
+        }
+        // Left and right, because the two can be swapped.
+        [1, 2].into_iter().any(|button| unsafe { GetAsyncKeyState(button) } < 0)
+    }
+    #[cfg(not(windows))]
+    true
+}
+
+/// Hands the original files over to whatever program the user drops them on, always as copies.
+/// Returns when the mouse button is released.
+#[tauri::command]
+async fn drag_media(window: tauri::WebviewWindow, state: tauri::State<'_, AppState>, ids: Vec<String>) -> Result<(), String> {
+    if ids.len() > MAX_DRAGGED {
+        return Err(format!("At most {MAX_DRAGGED} files can be dragged at once"));
+    }
+    let core = Arc::clone(&state.core);
+    let (files, picture) = tauri::async_runtime::spawn_blocking(move || {
+        let files: Vec<_> = {
+            let store = core.reader.lock().unwrap();
+            let paths = ids.iter().filter_map(|id| store.get_media(id).ok()).map(|m| std::path::PathBuf::from(m.abs_path));
+            paths.collect()
+        };
+        let files: Vec<_> = files.into_iter().filter(|p| p.is_file()).collect();
+        let small = ids.first().and_then(|id| core.resolve_thumbnail_bytes(id, "sm").ok());
+        let picture = small.and_then(|bytes| {
+            let mut png = std::io::Cursor::new(Vec::new());
+            let img = image::load_from_memory(&bytes).ok()?.thumbnail(128, 128);
+            img.write_to(&mut png, image::ImageFormat::Png).ok()?;
+            Some(png.into_inner())
+        });
+        (files, picture.unwrap_or_default())
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if files.is_empty() {
+        return Err("These files are not on this computer, or the drive is not connected".into());
+    }
+    let (done, dropped) = tokio::sync::oneshot::channel();
+    let source = window.clone();
+    window
+        .run_on_main_thread(move || {
+            if !mouse_is_down() {
+                let _ = done.send(Ok(()));
+                return;
+            }
+            // A path the system cannot look up makes the library panic, which would end the app.
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                #[cfg(target_os = "linux")]
+                let source = source.gtk_window().map_err(|e| e.to_string())?;
+                let options = drag::Options { mode: drag::DragMode::Copy, ..Default::default() };
+                drag::start_drag(&source, drag::DragItem::Files(files), drag::Image::Raw(picture), |_, _| {}, options)
+                    .map_err(|e| e.to_string())
+            }));
+            let _ = done.send(result.unwrap_or_else(|_| Err("These files cannot be dragged".into())));
+        })
+        .map_err(|e| e.to_string())?;
+    dropped.await.map_err(|e| e.to_string())?
+}
+
 fn bring_to_front(app: &tauri::AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.unminimize();
@@ -224,6 +293,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             rpc,
+            drag_media,
             save_text_file,
             save_image_file,
             updater_supported,

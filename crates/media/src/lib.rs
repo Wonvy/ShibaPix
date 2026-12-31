@@ -2,11 +2,14 @@ pub mod compress;
 pub mod dedup;
 pub mod edit;
 pub mod exif_info;
+pub mod film;
 pub mod live;
 mod raw;
 pub mod scanner;
 pub mod thumbs;
 pub mod video;
+#[cfg(windows)]
+mod windows_media;
 
 use std::path::{Path, PathBuf};
 use thiserror::Error;
@@ -38,6 +41,47 @@ pub fn tool_command(bin: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     cmd
+}
+
+/// Runs a tool to its end, or until `keep_going` says no; then it is killed and `None` returned.
+/// `keep_going` gets every line of the standard output, and `None` several times a second.
+pub fn run_stoppable(
+    mut cmd: std::process::Command,
+    keep_going: &dyn Fn(Option<&str>) -> bool,
+) -> std::io::Result<Option<std::process::Output>> {
+    use std::io::{BufRead, BufReader, Read};
+    use std::process::Stdio;
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let (out, mut err) = (child.stdout.take(), child.stderr.take());
+    // Both are read all the time: a tool with a full pipe would wait forever.
+    let errors = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let _ = err.as_mut().map(|e| e.read_to_end(&mut text));
+        text
+    });
+    let (send, lines) = channel::<String>();
+    std::thread::spawn(move || {
+        for line in out.map(BufReader::new).into_iter().flat_map(|o| o.lines().map_while(|l| l.ok())) {
+            if send.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    loop {
+        let go_on = match lines.recv_timeout(std::time::Duration::from_millis(200)) {
+            Ok(line) => keep_going(Some(&line)),
+            Err(RecvTimeoutError::Timeout) => keep_going(None),
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
+        if !go_on {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(None);
+        }
+    }
+    let status = child.wait()?;
+    Ok(Some(std::process::Output { status, stdout: Vec::new(), stderr: errors.join().unwrap_or_default() }))
 }
 
 /// Detect installed external media tools (ffmpeg, ffprobe, magick).
@@ -113,5 +157,36 @@ pub fn probe_tools(custom_ffmpeg: Option<&str>) -> ToolStatus {
         magick_path: magick.map(|p| p.to_string_lossy().to_string()),
         mozjpeg_builtin: true,
         oxipng_builtin: true,
+    }
+}
+
+#[cfg(test)]
+mod stoppable_tests {
+    use super::*;
+
+    /// Runs for about ten seconds and writes a line every second.
+    fn slow() -> std::process::Command {
+        let (tool, count) = if cfg!(windows) { ("ping", "-n") } else { ("ping", "-c") };
+        let mut cmd = tool_command(tool);
+        cmd.args([count, "10", "127.0.0.1"]);
+        cmd
+    }
+
+    #[test]
+    fn a_tool_can_be_stopped_and_heard() {
+        let start = std::time::Instant::now();
+        let lines = std::cell::Cell::new(0);
+        let stopped = run_stoppable(slow(), &|line| {
+            lines.set(lines.get() + usize::from(line.is_some()));
+            lines.get() < 3
+        });
+        assert!(stopped.unwrap().is_none());
+        assert!(start.elapsed().as_secs() < 8, "{:?}", start.elapsed());
+
+        let mut quick = tool_command(if cfg!(windows) { "cmd" } else { "sh" });
+        quick.args([if cfg!(windows) { "/c" } else { "-c" }, "echo problem 1>&2 && exit 3"]);
+        let done = run_stoppable(quick, &|_| true).unwrap().unwrap();
+        assert_eq!(done.status.code(), Some(3));
+        assert!(String::from_utf8_lossy(&done.stderr).contains("problem"));
     }
 }

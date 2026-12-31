@@ -17,6 +17,7 @@ export type ActiveView =
   | "compress"
   | "duplicates"
   | "trash"
+  | "vlog"
   | "storage";
 
 export type GridMode = "justified" | "square";
@@ -39,6 +40,8 @@ interface UiState {
   activePersonId: string | null;
   activePetId: string | null;
   activeSpecies: Species | null;
+  /** The draft being edited. */
+  activeVlogId: string | null;
   mediaTypeFilter: "all" | "image" | "video";
   formatFilter: "all" | "heic" | "raw" | "jpeg" | "png";
   categoryFilter: CategoryFilter;
@@ -65,6 +68,8 @@ interface UiState {
   slideshowShuffle: boolean;
   fullscreen: boolean;
   studio: { ids: string[] } | null;
+  /** Files and folders the user wants to import, until they confirm it. */
+  importPaths: string[] | null;
   /** The photo being edited. */
   editing: string | null;
   shortcutsOpen: boolean;
@@ -80,6 +85,7 @@ interface UiState {
   setGridMode: (mode: GridMode) => void;
   setGridSize: (size: number) => void;
   navigate: (view: ActiveView, opts?: { storageId?: string | null; albumId?: string | null; personId?: string | null; petId?: string | null; species?: Species | null }) => void;
+  openVlog: (id: string | null) => void;
   setMediaTypeFilter: (f: "all" | "image" | "video") => void;
   setFormatFilter: (f: "all" | "heic" | "raw" | "jpeg" | "png") => void;
   setCategoryFilter: (f: CategoryFilter) => void;
@@ -87,6 +93,7 @@ interface UiState {
   /** Changes only the given ones; `undefined` removes one. */
   setMoreFilters: (patch: MoreFilters) => void;
   clearFilters: () => void;
+  setImportPaths: (paths: string[] | null) => void;
   /** Shows only these photos, all selected. */
   showPhotos: (ids: string[]) => void;
   setSort: (sort: MediaSort) => void;
@@ -131,6 +138,7 @@ export const useUi = create<UiState>()(
       activePersonId: null,
       activePetId: null,
       activeSpecies: null,
+      activeVlogId: null,
       mediaTypeFilter: "all",
       formatFilter: "all",
       categoryFilter: "all",
@@ -150,6 +158,7 @@ export const useUi = create<UiState>()(
       infoOpen: false,
       infoAdvanced: false,
       slideshow: null,
+      importPaths: null,
       slideshowSeconds: 3,
       slideshowShuffle: false,
       fullscreen: false,
@@ -174,6 +183,18 @@ export const useUi = create<UiState>()(
           activePersonId: opts?.personId ?? null,
           activePetId: opts?.petId ?? null,
           activeSpecies: opts?.species ?? null,
+          activeVlogId: null,
+          selectedIds: [],
+        }),
+      openVlog: (activeVlogId) =>
+        set({
+          activeView: "vlog",
+          activeStorageId: null,
+          activeAlbumId: null,
+          activePersonId: null,
+          activePetId: null,
+          activeSpecies: null,
+          activeVlogId,
           selectedIds: [],
         }),
       setMediaTypeFilter: (mediaTypeFilter) => set({ mediaTypeFilter }),
@@ -184,6 +205,7 @@ export const useUi = create<UiState>()(
         set((s) => ({ moreFilters: { ...s.moreFilters, ...patch }, selectedIds: [] })),
       clearFilters: () =>
         set({ searchQuery: "", mediaTypeFilter: "all", formatFilter: "all", categoryFilter: "all", ratingFilter: 0, moreFilters: {} }),
+      setImportPaths: (importPaths) => set({ importPaths }),
       showPhotos: (ids) =>
         set({
           activeView: "timeline",
@@ -202,6 +224,7 @@ export const useUi = create<UiState>()(
           // Whatever covers the photos.
           lightboxMediaId: null,
           slideshow: null,
+          importPaths: null,
           settingsOpen: false,
           phoneOpen: false,
           shortcutsOpen: false,

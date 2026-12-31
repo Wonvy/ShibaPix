@@ -17,6 +17,9 @@ tauri-build = { version = "2", features = [] }
 shibapix-core = { workspace = true }
 tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-dialog = "2"
+# From 2.2 on it needs another version of gtk than Tauri
+drag = "=2.1.1"
+image = { workspace = true }
 tauri-plugin-opener = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-updater = "2"

@@ -14,7 +14,8 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use shibapix_media::scanner::{classify_extension, compute_sha256, picture_date};
+use shibapix_media::scanner::{classify_extension, picture_date};
+use shibapix_storage::files::{Placed, is_same_file, place};
 use shibapix_store::{NewStorage, StorageKind};
 use tokio::io::AsyncWriteExt;
 
@@ -24,8 +25,8 @@ use crate::{Core, CoreError, Event, Result};
 const DIR_KEY: &str = "lan_upload_dir";
 const ENABLED_KEY: &str = "lan_upload";
 const BY_MONTH_KEY: &str = "lan_upload_by_month";
-const PART_PREFIX: &str = ".shibapix-";
-const PART_SUFFIX: &str = ".part";
+pub(crate) const PART_PREFIX: &str = ".shibapix-";
+pub(crate) const PART_SUFFIX: &str = ".part";
 /// The library is updated once no further file has arrived for this long.
 const SETTLE: Duration = Duration::from_secs(3);
 
@@ -70,16 +71,7 @@ impl Core {
         let dir = dir.map(String::from).or_else(|| self.lan_upload_status().dir);
         if enabled {
             let dir = dir.as_deref().ok_or_else(|| CoreError::BadRequest("Choose a folder first".into()))?;
-            if self.storage_containing(Path::new(dir))?.is_none() {
-                let name = Path::new(dir).file_name().map_or(dir.into(), |n| n.to_string_lossy().into_owned());
-                self.store.lock().unwrap().add_storage(NewStorage {
-                    name,
-                    kind: StorageKind::Local,
-                    root_path: dir.into(),
-                    config: json!({}),
-                })?;
-                self.emit(Event::LibraryChanged);
-            }
+            self.include_folder(dir)?;
         }
         let store = self.store.lock().unwrap();
         store.set_setting(DIR_KEY, &json!(dir))?;
@@ -87,11 +79,27 @@ impl Core {
         Ok(())
     }
 
+    /// Makes a folder part of the library unless it already is, and returns its storage.
+    pub(crate) fn include_folder(&self, dir: &str) -> Result<String> {
+        if let Some(id) = self.storage_containing(Path::new(dir))? {
+            return Ok(id);
+        }
+        let name = Path::new(dir).file_name().map_or(dir.into(), |n| n.to_string_lossy().into_owned());
+        let added = self.store.lock().unwrap().add_storage(NewStorage {
+            name,
+            kind: StorageKind::Local,
+            root_path: dir.into(),
+            config: json!({}),
+        })?;
+        self.emit(Event::LibraryChanged);
+        Ok(added.id)
+    }
+
     pub fn lan_set_upload_by_month(&self, by_month: bool) -> Result<()> {
         Ok(self.store.lock().unwrap().set_setting(BY_MONTH_KEY, &json!(by_month))?)
     }
 
-    fn storage_containing(&self, dir: &Path) -> Result<Option<String>> {
+    pub(crate) fn storage_containing(&self, dir: &Path) -> Result<Option<String>> {
         let comparable = |p: &Path| {
             let p = p.to_string_lossy().replace('\\', "/");
             PathBuf::from(if cfg!(windows) { p.to_lowercase() } else { p })
@@ -160,8 +168,8 @@ enum Outcome {
     Exists,
 }
 
-/// `2026/2026-12`, from the date inside the picture or else the one the phone gave.
-fn month_folder(part: &Path, name: &str, modified: Option<SystemTime>) -> PathBuf {
+/// `2026/2026-12`, from the date inside the picture or else the one of the file.
+pub(crate) fn month_folder(part: &Path, name: &str, modified: Option<SystemTime>) -> PathBuf {
     let ext = name.rsplit_once('.').map_or("", |(_, ext)| ext);
     let inside = classify_extension(ext)
         .filter(|(kind, ..)| *kind == "image")
@@ -170,29 +178,6 @@ fn month_folder(part: &Path, name: &str, modified: Option<SystemTime>) -> PathBu
         .map(|t| t.with_timezone(&chrono::Local));
     let time = inside.unwrap_or_else(|| modified.unwrap_or_else(SystemTime::now).into());
     PathBuf::from(time.format("%Y").to_string()).join(time.format("%Y-%m").to_string())
-}
-
-fn is_same_file(path: &Path, size: u64, sha256: &str) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() == size)
-        && compute_sha256(path).as_deref() == Some(sha256)
-}
-
-/// Moves a complete upload to its name, or the next free "name (2)", without ever replacing a file.
-fn place(dir: &Path, part: &Path, name: &str, size: u64, sha256: &str) -> Result<Outcome> {
-    let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
-    for n in 1..100_000 {
-        let target = dir.join(if n == 1 { name.to_string() } else { format!("{stem} ({n}).{ext}") });
-        match std::fs::symlink_metadata(&target) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                std::fs::rename(part, &target)?;
-                return Ok(Outcome::Saved);
-            }
-            Err(e) => return Err(e.into()),
-            Ok(_) if is_same_file(&target, size, sha256) => return Ok(Outcome::Exists),
-            Ok(_) => {}
-        }
-    }
-    Err(CoreError::Internal("no free file name".into()))
 }
 
 #[derive(Deserialize)]
@@ -273,9 +258,12 @@ async fn receive(
         }
         let target = if by_month { dir.join(month_folder(&part, &name, taken)) } else { dir };
         std::fs::create_dir_all(&target)?;
-        let outcome = place(&target, &part, &name, size, &sha256);
+        let placed = place(&target, &part, &name, size, &sha256)?;
         drop(cleanup);
-        outcome
+        Ok(match placed {
+            Placed::New(_) => Outcome::Saved,
+            Placed::Same(_) => Outcome::Exists,
+        })
     })
     .await
 }

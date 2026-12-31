@@ -13,6 +13,7 @@ thiserror = { workspace = true }
 chrono = { workspace = true }
 reqwest = { workspace = true }
 sha2 = { workspace = true }
+tokio = { workspace = true }
 hex = { workspace = true }
 tracing = { workspace = true }
 hmac = "0.12"

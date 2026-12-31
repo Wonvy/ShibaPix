@@ -2,6 +2,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ArrowRightLeft,
   Check,
+  Clapperboard,
   CircleDot,
   Copy,
   FolderHeart,
@@ -28,7 +29,8 @@ import { groupMediaByDay } from "../lib/format";
 import { useLang, useT } from "../lib/i18n";
 import { dayStart, dayValue } from "../lib/filters";
 import { type Memory, onThisDay } from "../lib/memories";
-import { formatDuration, formatSize, revealInDir } from "../lib/platform";
+import { dragOut, formatDuration, formatSize, revealInDir } from "../lib/platform";
+import { toast } from "./Toast";
 import { useUi } from "../lib/store";
 import { TagManager } from "./TagEditor";
 import { Button, ContextItem, ContextMenu, ContextSeparator, cx, EmptyState, IconButton, isPageShortcut, StarRating } from "./ui";
@@ -40,7 +42,7 @@ interface TimelineViewProps {
   onQuickAddLocal: () => void;
   onOpenAddStorage: () => void;
   onToggleFavorite: (ids: string[], favorite: boolean) => void;
-  onBatchAction: (action: "album" | "compress" | "transfer" | "rename" | "move" | "copy" | "delete" | "tags", ids: string[]) => void;
+  onBatchAction: (action: "album" | "compress" | "transfer" | "rename" | "move" | "copy" | "delete" | "tags" | "vlog", ids: string[]) => void;
   onRate: (ids: string[], rating: number) => void;
   onOpenStudio: (ids: string[]) => void;
   onPlay: (ids: string[]) => void;
@@ -364,6 +366,9 @@ export function TimelineView({
         <ImagePlus size={14} /> {t("studio.open")}
       </ContextItem>
       <ContextSeparator />
+      <ContextItem onSelect={() => onBatchAction("vlog", targetIds)}>
+        <Clapperboard size={14} /> {t("vlog.batch")}
+      </ContextItem>
       <ContextItem onSelect={() => onBatchAction("compress", targetIds)}>
         <Minimize2 size={14} /> {t("batch.compress")}
       </ContextItem>
@@ -452,6 +457,14 @@ export function TimelineView({
           const target = id ? items.find((m) => m.id === id) : undefined;
           if (target) setMenuItem(target);
           else e.preventDefault();
+        }}
+        onDragStart={(e) => {
+          // The browser would drag the thumbnail; the system gets the original files instead.
+          e.preventDefault();
+          const id = (e.target as HTMLElement).closest<HTMLElement>("[data-media-id]")?.dataset.mediaId;
+          if (!id) return;
+          const ids = selectedSet.has(id) ? [id, ...selectedIds.filter((s) => s !== id)] : [id];
+          dragOut(ids).catch((err) => toast(String(err), "error"));
         }}
       >
         <div style={{ height: virtualizer.getTotalSize(), position: "relative", width: "100%" }}>
@@ -599,6 +612,9 @@ export function TimelineView({
           <IconButton label={t("studio.open")} shortcut="S" onClick={() => onOpenStudio(selectedIds)}>
             <ImagePlus size={15} />
           </IconButton>
+          <IconButton label={t("vlog.batch")} onClick={() => onBatchAction("vlog", selectedIds)}>
+            <Clapperboard size={15} />
+          </IconButton>
           <IconButton label={t("slideshow.start")} onClick={() => onPlay(selectedIds)}>
             <Play size={15} />
           </IconButton>
@@ -660,6 +676,7 @@ const Tile = memo(function Tile({
   return (
     <div
       data-media-id={item.id}
+      draggable
       style={{ width, height }}
       onClick={(e) => actions.click(e, item)}
       onDoubleClick={() => actions.open(item.id)}

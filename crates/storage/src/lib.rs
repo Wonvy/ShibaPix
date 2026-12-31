@@ -1,7 +1,9 @@
+pub mod files;
 pub mod nas;
 pub mod r2;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use shibapix_store::{MediaItem, StorageKind, StorageLocation};
 use thiserror::Error;
@@ -19,6 +21,8 @@ pub enum StorageError {
     InvalidConfig(String),
     #[error("remote storage error: {0}")]
     Remote(String),
+    #[error("stopped")]
+    Stopped,
 }
 
 pub type Result<T> = std::result::Result<T, StorageError>;
@@ -50,12 +54,14 @@ pub async fn test_storage(storage: &StorageLocation) -> StorageCheckResult {
 }
 
 /// Transfer a single media file across storages (Local/NAS -> Local/NAS or Local/NAS -> Cloudflare R2).
-/// Never removes source file unless caller explicitly confirms a migrate operation.
+/// Never removes the source, and never replaces a file in a folder: another file of the same name makes
+/// the copy "name (2)". Answers with the path inside the storage and the full one.
 pub async fn transfer_media_item(
     item: &MediaItem,
     src_storage: &StorageLocation,
     dst_storage: &StorageLocation,
     cache_dir: &Path,
+    progress: Arc<dyn Fn(u64) -> bool + Send + Sync>,
 ) -> Result<(String, String)> {
     // 1. Resolve readable local bytes/path for source
     let local_src: PathBuf = match src_storage.kind {
@@ -76,12 +82,18 @@ pub async fn transfer_media_item(
     let dest_rel = item.rel_path.trim_start_matches('/').to_string();
     match dst_storage.kind {
         StorageKind::Local | StorageKind::Nas => {
-            let dest_path = Path::new(&dst_storage.root_path).join(&dest_rel);
-            if let Some(parent) = dest_path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::fs::copy(&local_src, &dest_path)?;
-            Ok((dest_rel, dest_path.to_string_lossy().to_string()))
+            let (rel_dir, name) = dest_rel.rsplit_once('/').unwrap_or(("", &dest_rel));
+            let (dir, name) = (Path::new(&dst_storage.root_path).join(rel_dir), name.to_string());
+            let part = format!(".shibapix-{}.part", item.id);
+            let copied = tokio::task::spawn_blocking(move || {
+                files::copy_into(&local_src, &dir, &part, &name, &*progress)
+            })
+            .await
+            .map_err(std::io::Error::other)??
+            .ok_or(StorageError::Stopped)?;
+            let name = copied.path().file_name().unwrap_or_default().to_string_lossy();
+            let rel = if rel_dir.is_empty() { name.into_owned() } else { format!("{rel_dir}/{name}") };
+            Ok((rel, copied.path().to_string_lossy().into_owned()))
         }
         StorageKind::R2 => {
             let client = R2Client::from_json(&dst_storage.config)?;

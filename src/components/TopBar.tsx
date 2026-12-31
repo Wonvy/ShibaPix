@@ -1,6 +1,7 @@
 import {
   FolderPlus,
   Grid2x2,
+  Import,
   Info,
   LayoutGrid,
   Play,
@@ -28,6 +29,7 @@ interface TopBarProps {
   onPlay: () => void;
   onRescan: () => void;
   onQuickAddFolder: () => void;
+  onImport: () => void;
 }
 
 export function TopBar({
@@ -41,6 +43,7 @@ export function TopBar({
   onPlay,
   onRescan,
   onQuickAddFolder,
+  onImport,
 }: TopBarProps) {
   const t = useT();
   const searchQuery = useUi((s) => s.searchQuery);
@@ -197,6 +200,10 @@ export function TopBar({
 
         <IconButton label={t("topbar.rescan")} onClick={onRescan} disabled={scanning}>
           <RefreshCw size={15} className={cx(scanning && "animate-spin text-accent")} />
+        </IconButton>
+
+        <IconButton label={t("import.pick")} onClick={onImport}>
+          <Import size={15} />
         </IconButton>
 
         <IconButton label={t("nav.addFolder")} onClick={onQuickAddFolder}>

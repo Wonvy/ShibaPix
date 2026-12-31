@@ -27,7 +27,9 @@ Pre-built installers are automatically built by GitHub Actions on every release 
 - **Smart Compression Studio** — Built-in native Rust **MozJPEG** (default quality 92), lossless PNG optimization via **oxipng**, HEIC preview & conversion, and FFmpeg **H.265 / HEVC** video transcoding (max 1080P, CRF 21, AAC 192kbps). Originals are always preserved by default with an interactive **Before / After comparison slider**, resumable persistent task queue, failure retry, and confirmed safe cleanup (moves to OS Trash).
 - **Offline ONNX Face Recognition & People Clustering** — Pure-Rust local inference via `tract-onnx` (on-demand download or offline import of lightweight UltraFace + MobileFaceNet ONNX models). Detects faces, generates cropped avatars, clusters people via cosine similarity, supports renaming, merging, lightbox face bounding-box overlays, and filtering by person — 100% private and offline.
 - **Pets** — Finds cats and dogs in photos and videos, and suggests which of your pets it is for you to confirm (YOLOX-tiny + DINOv2-small, both Apache-2.0, downloaded on demand, runs locally)
-- **AI Access (MCP)** — Let an AI assistant such as Claude find photos and videos by day, album, tag or pet, look at them and show you its choice. Read-only and off by default. See [Connect an AI Assistant](#connect-an-ai-assistant)
+- **AI Access (MCP)** — Let an AI assistant such as Claude find photos and videos by day, album, tag or pet, look at them and show you its choice. Off by default, and read-only unless you allow more. See [Connect an AI Assistant](#connect-an-ai-assistant)
+- **Vlogs** — Turns an outing or a selection into a short film: the best shots, title and captions, soft cuts, slow zooms, and your own music or free music found in the app by mood, genre, tempo and length (Kevin MacLeod, incompetech.com, CC BY 4.0; the credit is added to the video). Edit the draft in the app or let an AI assistant do it. Built in on Windows, needs FFmpeg elsewhere
+- **Drag to Editors, Import & Export** — Drag the original files from the timeline into a video editor; drop files on the window to import them
 - **Duplicate Detection & Batch File Tools** — Two-tier duplicate finder (exact SHA-256 + 64-bit perceptual dHash) with one-click *Keep Best*, plus template-based batch rename (live preview), move, copy, and confirmed safe deletion.
 - **Phone Access by QR Code** — Browse the library, play videos and download originals in a phone's browser over the local network. Optional password sign-in, and optional import from the phone into a folder you choose. Phones can add hearts and stars, but cannot change or delete files. Off by default. The connection is not encrypted, so use it on trusted networks only.
 - **Screenshot Clean-up & Ratings** — Finds phone screenshots, chat screenshots and pictures saved from chat apps; 1-5 star ratings with filtering.
@@ -52,9 +54,13 @@ Turn it on under **Settings → AI access**, then:
 
 Then ask, for example: “Find the videos and the 20 best photos from October 3 and show them in ShibaPix.” ShibaPix has to be open.
 
+Or: “Make a one-minute vlog of our trip in October, with a short caption where the place changes.” The draft shows up under **Vlog**, where you can change it too.
+
 Thumbnails, file names and album names that an assistant looks at are sent to its provider. People's names and places are left out unless you allow them.
 
-Tools: `get_status`, `list_days`, `find_names`, `search_media`, `get_media`, `preview_media`, `show_in_app`.
+Tools: `get_status`, `list_days`, `find_names`, `search_media`, `get_media`, `preview_media`, `show_in_app`, `group_events`, `pick_best`, `find_music`, `get_vlog`.
+
+With **Allow export, import and organizing** turned on, also `export_media`, `import_media`, `organize_media`, `save_vlog`, `render_vlog` and `cancel_job` (`get_job` tells how far they are). They only ever add: apart from vlog drafts, nothing is changed, and no file is deleted, moved, renamed or replaced.
 
 Scripts can call the same tools over HTTP. Address and token are in `ai-access.json` in the data folder and change on every start; `GET /v1/tools` lists all tools and their arguments.
 

@@ -1,0 +1,186 @@
+use super::*;
+use image::Rgb;
+
+fn tools(dir: &Path) -> Tools {
+    Tools { cache_dir: dir.join("cache"), ffmpeg: None }
+}
+
+fn photo(dir: &Path, name: &str, size: (u32, u32), color: [u8; 3]) -> Scene {
+    let path = dir.join(name);
+    RgbImage::from_pixel(size.0, size.1, Rgb(color)).save(&path).unwrap();
+    let source = Source::Photo { path, format: "png".into(), focus: None };
+    Scene { source, length_ms: 1_000, caption: String::new(), sound: true }
+}
+
+fn film(scenes: Vec<Scene>) -> Film {
+    let (title, subtitle) = (String::new(), String::new());
+    Film { width: 320, height: 180, scenes, title, subtitle, music: None, credit: String::new(), fade: true }
+}
+
+fn close(a: &Rgb<u8>, b: [u8; 3], by: i32) -> bool {
+    a.0.iter().zip(b).all(|(a, b)| (i32::from(*a) - i32::from(b)).abs() <= by)
+}
+
+/// Whether this computer can make videos at all.
+fn can_write() -> bool {
+    cfg!(windows) || crate::resolve_binary(None, "ffmpeg").is_some()
+}
+
+#[test]
+fn scenes_overlap_while_they_fade() {
+    let list = places(&[2_000, 1_000, 3_000], true);
+    assert_eq!(list[0], Place { start: 0, length: 60, fade_in: 0, fade_out: 10 });
+    assert_eq!(list[1], Place { start: 50, length: 30, fade_in: 10, fade_out: 10 });
+    assert_eq!(list[2], Place { start: 70, length: 90, fade_in: 10, fade_out: 0 });
+    assert_eq!(duration_ms(&[2_000, 1_000, 3_000], true), 5_333);
+    assert_eq!(duration_ms(&[2_000, 1_000, 3_000], false), 6_000);
+    assert_eq!(duration_ms(&[], true), 0);
+    assert_eq!(places(&[0], true)[0].length, MIN_FRAMES);
+}
+
+#[test]
+fn the_credit_is_seen_at_the_end_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let scene = Scene { length_ms: 9_000, ..photo(dir.path(), "a.png", (320, 180), [40, 40, 40]) };
+    let film = Film { credit: "\"Walk\" Someone\nCC BY 4.0".into(), ..film(vec![scene]) };
+    let bright = |ms| {
+        let img = still(&film, ms, &tools(dir.path())).unwrap();
+        let rows: Vec<u32> = img.enumerate_pixels().filter(|(.., p)| p.0[0] > 150).map(|(_, y, _)| y).collect();
+        (rows.len(), rows.into_iter().max().unwrap_or(0))
+    };
+    assert_eq!(bright(4_000).0, 0);
+    let (dots, lowest) = bright(7_000);
+    assert!(dots > 20 && lowest < 60, "{dots} {lowest}");
+}
+
+#[test]
+fn wide_pictures_are_cut_and_tall_ones_kept_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let scenes = vec![
+        photo(dir.path(), "wide.png", (400, 300), [200, 30, 30]),
+        photo(dir.path(), "tall.png", (300, 800), [30, 30, 200]),
+    ];
+    let film = Film { fade: false, ..film(scenes) };
+    let first = still(&film, 500, &tools(dir.path())).unwrap();
+    assert!(close(first.get_pixel(2, 2), [200, 30, 30], 3) && close(first.get_pixel(160, 90), [200, 30, 30], 3));
+    let second = still(&film, 1_500, &tools(dir.path())).unwrap();
+    assert!(close(second.get_pixel(160, 90), [30, 30, 200], 3));
+    assert!(close(second.get_pixel(5, 90), [16, 16, 111], 4), "a darker copy beside it: {:?}", second.get_pixel(5, 90));
+    // Halfway from one to the other.
+    let soft = Film { fade: true, ..film };
+    let mixed = still(&soft, 830, &tools(dir.path())).unwrap();
+    let middle = mixed.get_pixel(160, 90);
+    assert!(middle.0[0] > 60 && middle.0[2] > 60, "{middle:?}");
+}
+
+#[test]
+fn titles_and_captions_are_readable_and_fit() {
+    if text::title("a", "", (320, 180)).is_none() {
+        return; // no font here
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut scene = photo(dir.path(), "a.png", (320, 180), [90, 120, 90]);
+    scene.length_ms = 6_000;
+    scene.caption = "A caption that is much too long for one line of this very small film, really".into();
+    let film = Film { title: "Kyoto 2026".into(), ..film(vec![scene]) };
+    let bright = |img: &RgbImage, rows: std::ops::Range<u32>| {
+        rows.flat_map(|y| (0..320).map(move |x| (x, y))).filter(|(x, y)| img.get_pixel(*x, *y).0[1] > 230).count()
+    };
+    let with_title = still(&film, 1_500, &tools(dir.path())).unwrap();
+    assert!(bright(&with_title, 70..110) > 60 && bright(&with_title, 135..175) > 60);
+    let later = still(&film, 4_500, &tools(dir.path())).unwrap();
+    assert_eq!(bright(&later, 70..110), 0);
+    assert!((0..180).all(|y| close(later.get_pixel(1, y), [90, 120, 90], 3)), "nothing runs over the edge");
+}
+
+#[test]
+fn writes_a_video_that_can_be_read_again() {
+    if !can_write() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut scenes = vec![
+        photo(dir.path(), "a.png", (320, 180), [200, 40, 40]),
+        photo(dir.path(), "b.png", (320, 180), [40, 60, 200]),
+    ];
+    let source = Source::Photo { path: dir.path().join("gone.png"), format: "png".into(), focus: None };
+    scenes.push(Scene { source, ..scenes[0].clone() });
+    let out = dir.path().join("out.mp4");
+    let progress = std::cell::RefCell::new(Vec::new());
+    let done = render(&film(scenes), &out, &tools(dir.path()), &|p| {
+        progress.borrow_mut().push(p);
+        true
+    });
+    let done = done.unwrap().unwrap();
+    assert_eq!((done.duration_ms, done.problems.len()), (1_666, 1), "{done:?}");
+    assert!(progress.borrow().is_sorted() && progress.borrow().last().unwrap() > &0.95);
+
+    // As a part of another film, colours and times are still right.
+    let clip = |from_ms| Scene {
+        source: Source::Clip { path: out.clone(), from_ms },
+        length_ms: 600,
+        caption: String::new(),
+        sound: true,
+    };
+    let second = Film { fade: false, ..film(vec![clip(0), clip(1_000)]) };
+    let red = still(&second, 300, &tools(dir.path())).unwrap();
+    assert!(close(red.get_pixel(160, 90), [200, 40, 40], 12), "{:?}", red.get_pixel(160, 90));
+    let blue = still(&second, 900, &tools(dir.path())).unwrap();
+    assert!(close(blue.get_pixel(160, 90), [40, 60, 200], 12), "{:?}", blue.get_pixel(160, 90));
+    let again = dir.path().join("again.mp4");
+    let done = render(&second, &again, &tools(dir.path()), &|_| true).unwrap().unwrap();
+    assert_eq!((done.duration_ms, done.problems.len()), (1_200, 0), "{done:?}");
+
+    let stopped = render(&second, &dir.path().join("no.mp4"), &tools(dir.path()), &|p| p < 0.3).unwrap();
+    assert!(stopped.is_none());
+}
+
+#[test]
+fn zooming_in_ends_where_it_should() {
+    let canvas = RgbImage::from_fn(346, 194, |x, y| Rgb([(x * 255 / 345) as u8, (y * 255 / 193) as u8, 9]));
+    let mut out = RgbImage::new(320, 180);
+    paint::zoom(&canvas, (0.0, 1.0), 0.0, &mut out);
+    assert!(close(out.get_pixel(0, 0), [0, 0, 9], 1) && close(out.get_pixel(319, 179), [255, 255, 9], 1));
+    paint::zoom(&canvas, (0.0, 1.0), 1.0, &mut out);
+    assert!(close(out.get_pixel(0, 179), [0, 255, 9], 1) && close(out.get_pixel(319, 0), [236, 18, 9], 2), "{:?}", out.get_pixel(319, 0));
+}
+
+/// FILES=folder OUT=file.mp4 [MUSIC=file] [HEIGHT=2160] cargo test -p shibapix-media film -- --ignored --nocapture
+#[test]
+#[ignore]
+fn try_on_real_files() {
+    let var = |name: &str| std::env::var(name).ok().map(PathBuf::from);
+    let mut files: Vec<_> = std::fs::read_dir(var("FILES").unwrap()).unwrap().map(|e| e.unwrap().path()).collect();
+    files.sort();
+    let scenes = files
+        .into_iter()
+        .map(|path| {
+            let clip = path.extension().is_some_and(|e| e == "mp4");
+            let source = if clip {
+                Source::Clip { path: path.clone(), from_ms: 0 }
+            } else {
+                Source::Photo { path: path.clone(), format: "jpeg".into(), focus: None }
+            };
+            Scene { source, length_ms: 3_000, caption: name(&path), sound: true }
+        })
+        .collect();
+    let (title, subtitle) = ("京都的秋天".into(), "2026年10月3日 – 10月5日".into());
+    let height: u32 = std::env::var("HEIGHT").map_or(1080, |h| h.parse().unwrap());
+    let film = Film { width: height * 16 / 9, height, scenes, title, subtitle, music: var("MUSIC"), credit: std::env::var("CREDIT").unwrap_or_default(), fade: true };
+    let (start, tools) = (std::time::Instant::now(), tools(&std::env::temp_dir()));
+    let mut reel = Reel::new(&film, &tools);
+    let mut nv12 = Vec::new();
+    for frame in 0..reel.frames() {
+        paint::to_nv12(reel.draw(frame), &mut nv12);
+        if frame % 90 == 60 {
+            println!("frame {frame} after {:?}", start.elapsed());
+        }
+    }
+    println!("only drawn: {:?}", start.elapsed());
+    let start = std::time::Instant::now();
+    let out = var("OUT").unwrap();
+    println!("{:?} in {:?}", render(&film, &out, &tools, &|_| true).unwrap(), start.elapsed());
+    for at in [1_500, 2_750, 6_000] {
+        still(&film, at, &tools).unwrap().save(out.with_extension(format!("{at}.jpg"))).unwrap();
+    }
+}

@@ -18,6 +18,7 @@ import { Slideshow } from "./components/Slideshow";
 import { StorageView } from "./components/StorageView";
 import { EditDialog } from "./components/EditDialog";
 import { StudioDialog } from "./components/StudioDialog";
+import { ImportDialog } from "./components/ImportDialog";
 import { TaskQueueDrawer } from "./components/TaskQueueDrawer";
 import { TimelineView } from "./components/TimelineView";
 import { toast, ToastHost } from "./components/Toast";
@@ -25,6 +26,7 @@ import { TrashView } from "./components/TrashView";
 import { TopBar } from "./components/TopBar";
 import { isPageShortcut } from "./components/ui";
 import { UpdateDialog, UpdateNotice } from "./components/UpdateDialog";
+import { VlogTargetDialog, VlogView } from "./components/VlogView";
 import { WindowControls } from "./components/WindowControls";
 import { accentVars, type ResolvedTheme } from "./lib/accent";
 import {
@@ -42,7 +44,8 @@ import {
 } from "./lib/api";
 import { currentFilter } from "./lib/filters";
 import { useT } from "./lib/i18n";
-import { pickDirectory } from "./lib/platform";
+import { jobMessage, justOver } from "./lib/jobs";
+import { pickDirectory, pickMediaFiles } from "./lib/platform";
 import { useUi } from "./lib/store";
 import { initUpdater } from "./lib/updater";
 
@@ -108,6 +111,8 @@ export function App() {
   const [geoPoints, setGeoPoints] = useState<GeoMediaPoint[]>([]);
   const [mapFocus, setMapFocus] = useState<{ lat: number; lon: number; mediaId?: string } | null>(null);
   const [jobs, setJobs] = useState<Job[]>([]);
+  /** As of the last look, to notice what ended since. */
+  const jobsRef = useRef<Job[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [categoryCounts, setCategoryCounts] = useState<CategoryCounts>({});
   const [scan, setScan] = useState<ScanState | null>(null);
@@ -126,6 +131,7 @@ export function App() {
     model: "",
     percent: 0,
   });
+  const [vlogIds, setVlogIds] = useState<string[] | null>(null);
   const [batchModal, setBatchModal] = useState<BatchModalState>(null);
 
   // Sync ShibaPost theme, paper grain, and contrast-safe accent tokens to <html>
@@ -173,6 +179,7 @@ export function App() {
       setStats(sp);
       setAlbums(alb);
       setPersons(prs);
+      jobsRef.current ??= jbs;
       setJobs(jbs);
       setCategoryCounts(counts);
     } catch (err) {
@@ -273,7 +280,14 @@ export function App() {
     if (activeView === "map") refreshGeo();
   }, 400);
   const onJobUpdated = useThrottled(() => {
-    void api.listJobs(200).then(setJobs);
+    void api.listJobs(200).then((list) => {
+      for (const job of justOver(jobsRef.current, list)) {
+        const message = jobMessage(job, textRef.current);
+        if (message) toast(message, job.status === "failed" ? "error" : "normal");
+      }
+      jobsRef.current = list;
+      setJobs(list);
+    });
     void api.spaceStats().then(setStats);
   }, 500);
   useEffect(() => {
@@ -398,7 +412,7 @@ export function App() {
   }, []);
 
   const handleBatchAction = async (
-    action: "album" | "compress" | "transfer" | "rename" | "move" | "copy" | "delete" | "tags",
+    action: "album" | "compress" | "transfer" | "rename" | "move" | "copy" | "delete" | "tags" | "vlog",
     ids: string[],
   ) => {
     if (ids.length === 0) return;
@@ -417,15 +431,20 @@ export function App() {
       }
       return;
     }
-    if (action === "move" || action === "copy") {
+    if (action === "vlog") {
+      setVlogIds(ids);
+      return;
+    }
+    if (action === "copy") {
+      setBatchModal({ kind: "export", ids });
+      return;
+    }
+    if (action === "move") {
       const target = await pickDirectory();
       if (!target) return;
       try {
-        const res =
-          action === "move"
-            ? await api.batchMove(ids, target)
-            : await api.batchCopy(ids, target);
-        toast(`${action === "move" ? "Moved" : "Copied"} ${res.succeeded} files`);
+        const res = await api.batchMove(ids, target);
+        toast(`Moved ${res.succeeded} files`);
         clearSelection();
         refreshAll();
       } catch (err) {
@@ -473,6 +492,8 @@ export function App() {
         return t("nav.favorites");
       case "videos":
         return t("nav.videos");
+      case "vlog":
+        return t("vlog.nav");
       case "compress":
         return t("nav.compress");
       case "duplicates":
@@ -535,6 +556,11 @@ export function App() {
               else void api.scanAllStorages();
             }}
             onQuickAddFolder={() => void handleQuickAddLocalFolder()}
+            onImport={() =>
+              void pickMediaFiles(t("import.filter")).then((paths) => {
+                if (paths.length > 0) useUi.getState().setImportPaths(paths);
+              })
+            }
           />
 
           <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -580,6 +606,8 @@ export function App() {
                 onClearFocus={() => setMapFocus(null)}
                 onOpenLightbox={(id) => openLightbox(id)}
               />
+            ) : activeView === "vlog" ? (
+              <VlogView jobs={jobs} version={libraryVersion} />
             ) : activeView === "compress" ? (
               <CompressView
                 items={items}
@@ -649,6 +677,7 @@ export function App() {
           onClose={() => setAddStorageOpen(false)}
           onAdded={refreshAll}
         />
+        {vlogIds && <VlogTargetDialog ids={vlogIds} onClose={() => setVlogIds(null)} />}
         <BatchDialogs
           modal={batchModal}
           items={items}
@@ -660,6 +689,7 @@ export function App() {
             refreshAll();
           }}
         />
+        <ImportDialog albums={albums} storages={storages} />
         <TaskQueueDrawer
           open={taskDrawerOpen}
           onClose={() => setTaskDrawerOpen(false)}

@@ -1,4 +1,4 @@
-import { Activity, Cloud, CopyCheck, Film, FolderHeart, FolderPlus, HardDrive, Heart, Images, Keyboard, MapPin, Minimize2, PanelLeftClose, PanelLeftOpen, PawPrint, Server, Settings, Smartphone, Trash2, Users } from "lucide-react";
+import { Activity, Clapperboard, Cloud, CopyCheck, Film, FolderHeart, FolderPlus, HardDrive, Heart, Images, Keyboard, MapPin, Minimize2, PanelLeftClose, PanelLeftOpen, PawPrint, Server, Settings, Smartphone, Trash2, Users } from "lucide-react";
 import type { Job, SpaceStats, StorageLocation } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { hasInsetTitlebar } from "../lib/platform";
@@ -48,6 +48,7 @@ export function NavRail({
   ];
 
   const studioItems: { view: ActiveView; label: string; icon: typeof Minimize2; count?: number }[] = [
+    { view: "vlog", label: t("vlog.nav"), icon: Clapperboard },
     { view: "compress", label: t("nav.compress"), icon: Minimize2 },
     { view: "duplicates", label: t("nav.duplicates"), icon: CopyCheck },
     { view: "storage", label: t("nav.storage"), icon: HardDrive },

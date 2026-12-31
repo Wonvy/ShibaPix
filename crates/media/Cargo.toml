@@ -19,6 +19,7 @@ tracing = { workspace = true }
 
 walkdir = "2"
 rayon = "1"
+ab_glyph = "0.2"
 imagesize = "0.13"
 kamadak-exif = "0.5"
 fast_image_resize = { version = "5", features = ["image"] }

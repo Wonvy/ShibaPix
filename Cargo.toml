@@ -52,6 +52,10 @@ opt-level = 3
 [profile.dev.package.fast_image_resize]
 opt-level = 3
 
+# Works on every single pixel of a video
+[profile.dev.package.shibapix-media]
+opt-level = 2
+
 [profile.dev.package.oxipng]
 opt-level = 3
 

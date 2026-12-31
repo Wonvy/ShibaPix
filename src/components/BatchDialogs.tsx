@@ -2,9 +2,10 @@ import { useState } from "react";
 import { type Album, api, type GridItem, type StorageLocation } from "../lib/api";
 import { previewRename } from "../lib/format";
 import { useT } from "../lib/i18n";
+import { pickDirectory } from "../lib/platform";
 import { TagEditor } from "./TagEditor";
 import { toast } from "./Toast";
-import { Button, Field, Modal, Select, TextInput } from "./ui";
+import { Button, Field, Modal, Select, SettingRow, Switch, TextInput } from "./ui";
 
 export type BatchModalState =
   | { kind: "album"; ids: string[] }
@@ -12,6 +13,7 @@ export type BatchModalState =
   | { kind: "transfer"; ids: string[] }
   | { kind: "delete"; ids: string[] }
   | { kind: "tags"; ids: string[] }
+  | { kind: "export"; ids: string[] }
   | null;
 
 interface BatchDialogsProps {
@@ -39,6 +41,8 @@ export function BatchDialogs({
   const [targetStorageId, setTargetStorageId] = useState(storages[0]?.id ?? "");
   const [transferAction, setTransferAction] = useState<"copy" | "archive" | "migrate">("copy");
   const [deleteMode, setDeleteMode] = useState<"trash" | "index_only" | "permanent">("trash");
+  const [exportPhotos, setExportPhotos] = useState<"original" | "jpeg">("original");
+  const [numbered, setNumbered] = useState(false);
   const [busy, setBusy] = useState(false);
 
   if (!modal) return null;
@@ -152,6 +156,52 @@ export function BatchDialogs({
             />
           )}
         </div>
+      </Modal>
+    );
+  }
+
+  if (modal.kind === "export") {
+    const submitExport = async () => {
+      const dir = await pickDirectory();
+      if (!dir) return;
+      setBusy(true);
+      try {
+        await api.startExport(modal.ids, dir, { photos: exportPhotos, numbered });
+        toast(t("export.started", { n: modal.ids.length }));
+        onDone();
+        onClose();
+      } catch (err) {
+        toast(String(err), "error");
+      } finally {
+        setBusy(false);
+      }
+    };
+    return (
+      <Modal
+        open
+        onClose={onClose}
+        title={t("export.title", { n: modal.ids.length })}
+        width="max-w-md"
+        footer={
+          <>
+            <Button variant="ghost" onClick={onClose}>
+              {t("common.cancel")}
+            </Button>
+            <Button variant="primary" busy={busy} onClick={() => void submitExport()}>
+              {t("export.choose")}
+            </Button>
+          </>
+        }
+      >
+        <Field label={t("export.photos")}>
+          <Select value={exportPhotos} onChange={(e) => setExportPhotos(e.target.value as "original" | "jpeg")}>
+            <option value="original">{t("export.original")}</option>
+            <option value="jpeg">{t("export.jpeg")}</option>
+          </Select>
+        </Field>
+        <SettingRow label={t("export.numbered")} hint={t("export.numberedHint")}>
+          <Switch label={t("export.numbered")} checked={numbered} onChange={setNumbered} />
+        </SettingRow>
       </Modal>
     );
   }

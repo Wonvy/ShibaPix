@@ -41,6 +41,67 @@ export async function pickFile(filters?: { name: string; extensions: string[] }[
   return typeof picked === "string" ? picked : null;
 }
 
+const MEDIA_EXTENSIONS =
+  "jpg jpeg png heic heif webp gif bmp tif tiff avif dng cr2 cr3 nef nrw arw sr2 srf raf orf rw2 rwl pef srw x3f 3fr iiq erf gpr mp4 m4v mov mkv webm avi 3gp mts m2ts".split(
+    " ",
+  );
+
+export async function pickMediaFiles(name: string): Promise<string[]> {
+  if (!isTauri) return [];
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const picked = await open({ directory: false, multiple: true, filters: [{ name, extensions: MEDIA_EXTENSIONS }] });
+  return picked ?? [];
+}
+
+/** Files on their way out of this window, which must not count as files coming in. */
+let draggingOut = false;
+
+/** Hands the original files to the program they are dropped on. Call while the mouse button is down. */
+export async function dragOut(ids: string[]): Promise<void> {
+  if (!isTauri || draggingOut) return;
+  const { invoke } = await import("@tauri-apps/api/core");
+  draggingOut = true;
+  try {
+    await invoke("drag_media", { ids });
+  } finally {
+    // On some systems the drag still goes on when the call returns.
+    setTimeout(() => (draggingOut = false), 500);
+  }
+}
+
+export interface FileDrop {
+  over: (over: boolean) => void;
+  drop: (paths: string[]) => void;
+}
+
+/** Files dragged into the window from other programs. Returns how to stop listening. */
+export function listenForFiles({ over, drop }: FileDrop): () => void {
+  if (!isTauri) return () => {};
+  let stop: (() => void) | undefined;
+  let alive = true;
+  void import("@tauri-apps/api/webview")
+    .then(({ getCurrentWebview }) =>
+      getCurrentWebview().onDragDropEvent(({ payload }) => {
+        if (draggingOut) return;
+        if (payload.type === "enter") over(payload.paths.length > 0);
+        else if (payload.type === "leave") over(false);
+        else if (payload.type === "drop") {
+          over(false);
+          if (payload.paths.length > 0) drop(payload.paths);
+        }
+      }),
+    )
+    .then((unlisten) => {
+      if (alive) stop = unlisten;
+      else unlisten();
+    })
+    .catch(console.error);
+  return () => {
+    alive = false;
+    stop?.();
+  };
+}
+
 export async function saveTextFile(
   filename: string,
   contents: string,
