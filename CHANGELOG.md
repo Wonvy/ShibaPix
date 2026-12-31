@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.2.0 - 2026-12-31
+
+### English
+- Phone access: scan a QR code to browse photos and videos and download originals in your phone's browser over the local network. Off by default, with a new random key every time it is turned on. Phones cannot change or delete anything.
+- Sign in with a password instead of the code, if you set one. Import from the phone: photos and videos go to a folder you choose, never replace existing files, and skip what is already there.
+- Large libraries: folders are listed first and photo info and thumbnails follow in the background, resumable and newest first. Files are no longer read in full, later scans only touch what changed, and the 10,000 item limit is gone.
+- Find screenshots, chat screenshots and pictures saved from chat apps such as WeChat, then review and delete them together.
+- Photo info (Space): shutter, aperture, ISO, histogram and more, plus an advanced mode with per-channel histograms, clipping and all EXIF fields.
+- Share pictures: polaroid, date stamp and camera data frame, and collages in five layouts.
+- Full-screen slideshow, 1-5 star ratings with a rating filter, and keyboard shortcuts with an overview (`?`).
+- Files deleted from network shares move to `.shibapix_trash` in the root of that storage, because shares have no recycle bin.
+- In the viewer, `0` now clears the rating; `Z` switches the zoom.
+- Simpler interface and new icon in magenta.
+
+### 中文
+- 手机扫码访问：手机连接同一局域网，扫码即可在浏览器里查看照片和视频、下载原图。默认关闭，每次开启都会更换随机密钥；手机不能修改或删除照片。
+- 局域网密码登录：设置密码后，不扫码也能在浏览器打开地址登录。手机导入：把照片和视频传到你指定的文件夹，不会覆盖已有文件，重复的自动跳过。
+- 大图库优化：先列出文件，再在后台补全照片信息和缩略图（新照片优先，中断后可继续）；不再完整读取每个文件，之后的扫描只处理有变化的文件，并取消 1 万张的显示上限。
+- 可筛选手机截图、微信等聊天截图和聊天软件保存的图片，浏览确认后批量删除。
+- 空格查看照片信息：快门、光圈、ISO、直方图等；高级模式另有分通道直方图、过曝比例和全部 EXIF 字段。
+- 制作分享图：拍立得、日期水印、相机参数边框，以及 5 种版式的拼图。
+- 全屏自动播放、1–5 星评分与按星级筛选、快捷键及一览（按 `?`）。
+- 网络共享没有系统回收站，从 NAS 删除的文件会移到该存储根目录的 `.shibapix_trash` 文件夹。
+- 大图中 `0` 键改为清除星级，缩放改用 `Z` 切换。
+- 界面更简洁，主色和图标换成洋红色。
+
 ## 0.1.1 - 2026-12-31
 
 ### English

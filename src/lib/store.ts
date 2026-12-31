@@ -59,6 +59,9 @@ interface UiState {
   fullscreen: boolean;
   studio: { ids: string[] } | null;
   shortcutsOpen: boolean;
+  phoneOpen: boolean;
+  /** Phones on the local network can currently read the library. */
+  phoneRunning: boolean;
 
   setTheme: (theme: ThemePref) => void;
   setPaperGrain: (on: boolean) => void;
@@ -93,6 +96,8 @@ interface UiState {
   openStudio: (ids: string[]) => void;
   closeStudio: () => void;
   setShortcutsOpen: (open: boolean) => void;
+  setPhoneOpen: (open: boolean) => void;
+  setPhoneRunning: (running: boolean) => void;
 }
 
 export const useUi = create<UiState>()(
@@ -132,6 +137,8 @@ export const useUi = create<UiState>()(
       fullscreen: false,
       studio: null,
       shortcutsOpen: false,
+      phoneOpen: false,
+      phoneRunning: false,
 
       setTheme: (theme) => set({ theme }),
       setPaperGrain: (paperGrain) => set({ paperGrain }),
@@ -185,6 +192,8 @@ export const useUi = create<UiState>()(
       openStudio: (ids) => set({ studio: { ids } }),
       closeStudio: () => set({ studio: null }),
       setShortcutsOpen: (shortcutsOpen) => set({ shortcutsOpen }),
+      setPhoneOpen: (phoneOpen) => set({ phoneOpen }),
+      setPhoneRunning: (phoneRunning) => set({ phoneRunning }),
     }),
     {
       name: "shibapix.ui",

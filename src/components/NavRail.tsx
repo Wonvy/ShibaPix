@@ -1,4 +1,4 @@
-import { Activity, Cloud, CopyCheck, Film, FolderHeart, FolderPlus, HardDrive, Heart, Images, Keyboard, MapPin, Minimize2, PanelLeftClose, PanelLeftOpen, Server, Settings, Users } from "lucide-react";
+import { Activity, Cloud, CopyCheck, Film, FolderHeart, FolderPlus, HardDrive, Heart, Images, Keyboard, MapPin, Minimize2, PanelLeftClose, PanelLeftOpen, Server, Settings, Smartphone, Users } from "lucide-react";
 import type { Job, SpaceStats, StorageLocation } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { hasInsetTitlebar } from "../lib/platform";
@@ -32,6 +32,8 @@ export function NavRail({
   const openSettings = useUi((s) => s.openSettings);
   const setAddStorageOpen = useUi((s) => s.setAddStorageOpen);
   const setTaskDrawerOpen = useUi((s) => s.setTaskDrawerOpen);
+
+  const phoneRunning = useUi((s) => s.phoneRunning);
 
   const activeJobs = jobs.filter((j) => j.status === "pending" || j.status === "running").length;
 
@@ -238,6 +240,23 @@ export function NavRail({
                   {activeJobs}
                 </span>
               )}
+            </>
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={() => useUi.getState().setPhoneOpen(true)}
+          title={collapsed ? t("phone.title") : undefined}
+          className={cx(
+            "flex h-8 items-center gap-2.5 rounded-lg px-2 text-[12.5px] text-fg-2 transition-colors hover:bg-hover hover:text-fg",
+            collapsed && "justify-center px-0",
+          )}
+        >
+          <Smartphone size={15} className={cx("shrink-0", phoneRunning && "text-accent")} />
+          {!collapsed && (
+            <>
+              <span className="min-w-0 flex-1 truncate text-left">{t("phone.title")}</span>
+              {phoneRunning && <span className="text-[11px] font-medium text-accent">{t("phone.on")}</span>}
             </>
           )}
         </button>

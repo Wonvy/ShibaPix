@@ -1,0 +1,381 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="format-detection" content="telephone=no">
+<title>ShibaPix</title>
+<style>
+:root { --bg:#fff; --fg:#17181c; --dim:#74767e; --chip:#f0f0f2; --tile:#ececef; --accent:#e4304d; }
+@media (prefers-color-scheme: dark) { :root { --bg:#0f1012; --fg:#f2f2f4; --dim:#92949c; --chip:#212226; --tile:#1b1c1f; } }
+* { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.4 system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif; }
+button, select, a { font:inherit; color:inherit; }
+[hidden] { display:none !important; }
+header { position:sticky; top:0; z-index:2; background:var(--bg); padding:calc(env(safe-area-inset-top) + 10px) 12px 8px; }
+h1 { margin:0 0 8px; font-size:20px; font-weight:650; display:flex; align-items:baseline; gap:8px; }
+h1 button { margin-left:auto; height:32px; padding:0 14px; border:0; border-radius:16px; background:var(--chip); font-size:14px; font-weight:500; }
+h1 small { font-size:13px; font-weight:400; color:var(--dim); font-variant-numeric:tabular-nums; }
+nav { display:flex; gap:6px; overflow-x:auto; scrollbar-width:none; }
+nav::-webkit-scrollbar { display:none; }
+nav button, nav select { flex:none; height:34px; padding:0 14px; border:0; border-radius:17px; background:var(--chip); font-size:14px; }
+nav button[aria-pressed=true], nav select.on { background:var(--accent); color:#fff; }
+nav select { max-width:45vw; appearance:none; }
+nav option { color:#17181c; background:#fff; }
+#grid { position:relative; }
+#grid h2 { position:absolute; left:12px; margin:0; font-size:14px; font-weight:600; line-height:36px; }
+.tile { position:absolute; padding:0; border:0; background:var(--tile); overflow:hidden; }
+.tile img { width:100%; height:100%; object-fit:cover; display:block; }
+.tile span { position:absolute; right:5px; bottom:4px; color:#fff; font-size:11px; text-shadow:0 0 3px #000; font-variant-numeric:tabular-nums; }
+#note { padding:28vh 32px; text-align:center; color:var(--dim); }
+#thumb-bar { position:fixed; right:0; z-index:3; height:52px; width:34px; border:0; padding:0; background:none; touch-action:none; opacity:0; transition:opacity .25s; pointer-events:none; }
+#thumb-bar.on { opacity:1; pointer-events:auto; }
+#thumb-bar::after { content:""; position:absolute; right:3px; top:6px; width:5px; height:40px; border-radius:3px; background:var(--dim); }
+#thumb-bar b { position:absolute; right:42px; top:9px; padding:6px 12px; border-radius:16px; background:var(--accent); color:#fff; font-size:14px; font-weight:600; white-space:nowrap; opacity:0; transition:opacity .15s; }
+#thumb-bar.drag b { opacity:1; }
+#import { position:fixed; z-index:4; left:12px; right:12px; bottom:calc(env(safe-area-inset-bottom) + 12px); padding:12px 14px; border-radius:14px; background:var(--chip); box-shadow:0 6px 24px #0004; font-size:14px; }
+#import div { display:flex; align-items:center; gap:10px; }
+#import span { flex:1; min-width:0; font-variant-numeric:tabular-nums; }
+#import button { flex:none; border:0; padding:6px 10px; border-radius:10px; background:none; color:var(--accent); font-weight:600; }
+#import progress { display:block; width:100%; height:4px; margin-top:10px; border:0; border-radius:2px; overflow:hidden; appearance:none; background:var(--tile); accent-color:var(--accent); }
+#import progress::-webkit-progress-bar { background:var(--tile); }
+#import progress::-webkit-progress-value { background:var(--accent); }
+#import progress::-moz-progress-bar { background:var(--accent); }
+#import small { display:block; margin-top:6px; color:var(--dim); }
+#view { position:fixed; inset:0; z-index:5; background:#000; color:#fff; overflow:hidden; }
+#stage { position:absolute; inset:0; touch-action:none; display:grid; place-items:center; }
+#stage img, #stage video { grid-area:1/1; width:100vw; height:100dvh; object-fit:contain; -webkit-user-drag:none; }
+#stage.video { touch-action:auto; }
+.bar { position:absolute; left:0; right:0; display:flex; align-items:center; justify-content:space-between; gap:12px; padding:10px 14px; transition:opacity .2s; z-index:1; }
+.bar.top { top:0; padding-top:calc(env(safe-area-inset-top) + 10px); background:linear-gradient(#0009,#0000); }
+#view.clean .bar { opacity:0; pointer-events:none; }
+#caption { min-width:0; font-size:13px; }
+#caption div { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#caption div + div { opacity:.7; font-size:12px; }
+.bar button, .bar a { flex:none; height:36px; padding:0 14px; border:0; border-radius:18px; background:#fff3; color:#fff; font-size:14px; line-height:36px; text-decoration:none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ShibaPix <small id="count"></small><button id="add" hidden></button></h1>
+  <input id="files" type="file" accept="image/*,video/*" multiple hidden>
+  <nav id="filters"></nav>
+</header>
+<main id="grid"></main>
+<p id="note" hidden></p>
+<button id="thumb-bar" tabindex="-1" aria-hidden="true"><b></b></button>
+<section id="import" role="status" hidden>
+  <div><span></span><button id="retry" hidden></button><button id="dismiss" hidden></button></div>
+  <progress max="1" value="0"></progress>
+  <small></small>
+</section>
+<div id="view" hidden>
+  <div class="bar top">
+    <button id="close"></button>
+    <div id="caption"><div></div><div></div></div>
+    <a id="save"></a>
+  </div>
+  <div id="stage"></div>
+</div>
+<script>
+"use strict";
+const zh = navigator.language.toLowerCase().startsWith("zh");
+const T = zh
+  ? { all:"全部", image:"照片", video:"视频", favorite:"收藏", album:"相册", close:"返回", save:"下载", empty:"这里还没有照片", lost:"连接断开了。请确认手机和电脑在同一网络，或在电脑上重新扫码。", loading:"加载中…",
+      add:"导入", importing:"正在导入 {a} / {b}", keep:"完成前请保持此页面打开、屏幕亮着", done:"已导入 {n} 个", exists:"{n} 个已存在，已跳过", failed:"{n} 个没有传完", refused:"{n} 个不是支持的照片或视频格式", off:"电脑上已关闭导入", retry:"重试", ok:"好" }
+  : { all:"All", image:"Photos", video:"Videos", favorite:"Favorites", album:"Albums", close:"Back", save:"Download", empty:"No photos here", lost:"Connection lost. Check that both devices share a network, or scan the code again.", loading:"Loading…",
+      add:"Import", importing:"Importing {a} of {b}", keep:"Keep this page open and the screen on until it is done", done:"{n} imported", exists:"{n} already there, skipped", failed:"{n} did not arrive", refused:"{n} in an unsupported format", off:"Importing was turned off on the computer", retry:"Try again", ok:"OK" };
+document.documentElement.lang = zh ? "zh" : "en";
+const $ = (id) => document.getElementById(id);
+const locale = zh ? "zh-CN" : "en";
+const dayName = new Intl.DateTimeFormat(locale, { year:"numeric", month:"long", day:"numeric", weekday:"short" });
+const monthName = new Intl.DateTimeFormat(locale, { year:"numeric", month:"long" });
+const fullTime = new Intl.DateTimeFormat(locale, { dateStyle:"medium", timeStyle:"short" });
+// Column order of list_media_compact in crates/store/src/index.rs.
+const ID = 0, NAME = 1, VIDEO = 2, W = 4, H = 5, DURATION = 6, TAKEN = 7;
+
+let items = [], rows = [], total = 0, cell = 0, show = "all", album = "", raw = "", request = 0;
+const grid = $("grid"), note = $("note"), view = $("view"), stage = $("stage"), bar = $("thumb-bar");
+const say = (text) => { note.textContent = text; note.hidden = !text; };
+
+// ---------------------------------------------------------------- library
+async function load() {
+  const mine = ++request;
+  if (!items.length) say(T.loading);
+  try {
+    const res = await fetch(`/api/library?show=${show}&album=${encodeURIComponent(album)}`);
+    if (res.status === 401) { location.reload(); return; }
+    if (!res.ok) throw new Error(res.status);
+    const text = await res.text();
+    if (mine !== request) return;
+    if (text !== raw) { raw = text; items = JSON.parse(text); layout(); }
+    $("count").textContent = items.length;
+    say(items.length ? "" : T.empty);
+  } catch {
+    if (mine === request) { items = []; raw = ""; layout(); $("count").textContent = ""; say(T.lost); }
+  }
+}
+
+function layout() {
+  const width = document.documentElement.clientWidth, gap = 2;
+  const cols = Math.max(3, Math.round(width / 130));
+  cell = (width - gap * (cols - 1)) / cols;
+  rows = [];
+  let y = 0, day = "", i = 0;
+  while (i < items.length) {
+    const d = new Date(items[i][TAKEN] * 1000), key = d.toDateString();
+    if (key !== day) { day = key; rows.push({ y, h:36, label:dayName.format(d), first:i }); y += 36; }
+    let n = 1;
+    while (n < cols && i + n < items.length && new Date(items[i + n][TAKEN] * 1000).toDateString() === day) n++;
+    rows.push({ y, h:cell + gap, first:i, n }); y += cell + gap; i += n;
+  }
+  total = y;
+  grid.style.height = `${y}px`;
+  grid.replaceChildren(); shown.clear();
+  paint();
+}
+
+const duration = (ms) => { const s = Math.round(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+function rowAt(y) {
+  let a = 0, b = rows.length - 1;
+  while (a < b) { const m = (a + b + 1) >> 1; if (rows[m].y <= y) a = m; else b = m - 1; }
+  return a;
+}
+// Only rows near the screen exist in the page, so the size of the library does not matter.
+const shown = new Map();
+function paint() {
+  if (!rows.length) return;
+  const top = scrollY - grid.offsetTop, from = rowAt(top - 600), to = rowAt(top + innerHeight + 600);
+  for (const [k, els] of shown) if (k < from || k > to) { els.forEach((e) => e.remove()); shown.delete(k); }
+  for (let k = from; k <= to; k++) {
+    if (shown.has(k)) continue;
+    const r = rows[k], els = [];
+    if (r.label) {
+      const h = document.createElement("h2");
+      h.textContent = r.label; h.style.top = `${r.y}px`; els.push(h);
+    } else for (let c = 0; c < r.n; c++) {
+      const m = items[r.first + c], b = document.createElement("button"), img = new Image();
+      b.className = "tile"; b.dataset.i = r.first + c;
+      b.style.cssText = `top:${r.y}px;left:${c * (cell + 2)}px;width:${cell}px;height:${cell}px`;
+      img.alt = m[NAME]; img.decoding = "async"; img.src = `/thumb/${m[ID]}?size=sm`;
+      b.append(img);
+      if (m[VIDEO]) { const s = document.createElement("span"); s.textContent = m[DURATION] ? `▶ ${duration(m[DURATION])}` : "▶"; b.append(s); }
+      els.push(b);
+    }
+    grid.append(...els); shown.set(k, els);
+  }
+}
+
+// ---------------------------------------------------------------- fast scrolling by month
+let hide = 0, dragging = false, queued = false;
+const range = () => Math.max(1, grid.offsetTop + total - innerHeight);
+function placeBar() {
+  if (total < innerHeight * 4) return;
+  const headH = document.querySelector("header").offsetHeight;
+  bar.style.top = `${headH + (scrollY / range()) * (innerHeight - headH - 60)}px`;
+  const r = rows[rowAt(scrollY)];
+  if (r) bar.firstChild.textContent = monthName.format(new Date(items[r.first][TAKEN] * 1000));
+  bar.classList.add("on");
+  clearTimeout(hide);
+  if (!dragging) hide = setTimeout(() => bar.classList.remove("on"), 1200);
+}
+addEventListener("scroll", () => {
+  if (queued) return;
+  queued = true;
+  requestAnimationFrame(() => { queued = false; paint(); placeBar(); });
+}, { passive:true });
+bar.addEventListener("pointerdown", (e) => { dragging = true; bar.setPointerCapture(e.pointerId); bar.classList.add("drag"); });
+bar.addEventListener("pointermove", (e) => {
+  if (!dragging) return;
+  const headH = document.querySelector("header").offsetHeight;
+  scrollTo(0, Math.max(0, Math.min(1, (e.clientY - headH - 26) / (innerHeight - headH - 60))) * range());
+});
+for (const type of ["pointerup", "pointercancel"]) bar.addEventListener(type, () => { dragging = false; bar.classList.remove("drag"); placeBar(); });
+let lastWidth = innerWidth;
+addEventListener("resize", () => {
+  if (innerWidth !== lastWidth) { lastWidth = innerWidth; layout(); } else paint();
+});
+
+// ---------------------------------------------------------------- filters
+const filters = $("filters");
+function select(next, nextAlbum = "") {
+  show = next; album = nextAlbum;
+  for (const b of filters.querySelectorAll("button")) b.setAttribute("aria-pressed", String(b.value === show && !album));
+  const list = filters.querySelector("select");
+  if (list) { list.value = album; list.classList.toggle("on", !!album); }
+  scrollTo(0, 0); load();
+}
+for (const key of ["all", "image", "video", "favorite"]) {
+  const b = document.createElement("button");
+  b.value = key; b.textContent = T[key]; b.onclick = () => select(key); filters.append(b);
+}
+fetch("/api/albums").then((r) => r.ok ? r.json() : []).then((list) => {
+  if (!list.length) return;
+  const s = document.createElement("select");
+  s.setAttribute("aria-label", T.album);
+  s.append(new Option(T.album, ""), ...list.map(([id, name, n]) => new Option(`${name} (${n})`, id)));
+  s.onchange = () => select("all", s.value);
+  filters.append(s);
+}).catch(() => {});
+
+// ---------------------------------------------------------------- import
+const panel = $("import"), picker = $("files");
+let queue = [], failedFiles = [], tally = null, sending = false;
+$("add").textContent = T.add; $("retry").textContent = T.retry; $("dismiss").textContent = T.ok;
+$("add").onclick = () => picker.click();
+$("dismiss").onclick = () => { panel.hidden = true; };
+$("retry").onclick = () => { const again = failedFiles; failedFiles = []; enqueue(again); };
+picker.onchange = () => { enqueue([...picker.files]); picker.value = ""; };
+const refreshInfo = () => fetch("/api/info").then((r) => r.json()).then((i) => { $("add").hidden = !i.upload; }).catch(() => {});
+
+function enqueue(files) {
+  if (!files.length) return;
+  if (!sending) tally = { total:0, finished:0, saved:0, exists:0, refused:0, off:false };
+  tally.total += files.length; queue.push(...files);
+  if (!sending) sendAll();
+}
+/** One file as the plain body; resolves to the status code, or 0 when the connection broke. */
+function send(file, progress) {
+  return new Promise((resolve) => {
+    const x = new XMLHttpRequest();
+    x.open("POST", `/upload?name=${encodeURIComponent(file.name)}&modified=${file.lastModified}`);
+    x.setRequestHeader("x-shibapix", "1");
+    x.upload.onprogress = (e) => progress(e.total ? e.loaded / e.total : 0);
+    x.onload = () => resolve({ code:x.status, exists:x.responseText.includes("exists") });
+    x.onerror = x.onabort = () => resolve({ code:0 });
+    x.send(file);
+  });
+}
+async function sendAll() {
+  sending = true; panel.hidden = false;
+  const [text, bar, hint] = [panel.querySelector("span"), panel.querySelector("progress"), panel.querySelector("small")];
+  $("retry").hidden = $("dismiss").hidden = true; bar.hidden = false; hint.textContent = T.keep;
+  while (queue.length) {
+    const file = queue.shift();
+    text.textContent = T.importing.replace("{a}", tally.finished + 1).replace("{b}", tally.total);
+    const { code, exists } = await send(file, (part) => { bar.value = (tally.finished + part) / tally.total; });
+    if (code === 200) exists ? tally.exists++ : tally.saved++;
+    else if (code === 415) tally.refused++;
+    else {
+      failedFiles.push(file);
+      // Nothing else would arrive either.
+      if (code === 403 || code === 401) { tally.off = true; failedFiles.push(...queue); queue = []; }
+    }
+    tally.finished++; bar.value = tally.finished / tally.total;
+  }
+  sending = false; bar.hidden = true;
+  text.textContent = T.done.replace("{n}", tally.saved);
+  hint.textContent = [tally.off && T.off, tally.exists && T.exists.replace("{n}", tally.exists), tally.refused && T.refused.replace("{n}", tally.refused), failedFiles.length && T.failed.replace("{n}", failedFiles.length)].filter(Boolean).join(zh ? "；" : "; ");
+  $("retry").hidden = !failedFiles.length; $("dismiss").hidden = false;
+  refreshInfo();
+  // The computer adds the new files to the library a few seconds later.
+  if (tally.saved) for (const wait of [4500, 9000, 20000]) setTimeout(() => { if (view.hidden) load(); }, wait);
+}
+addEventListener("beforeunload", (e) => { if (sending) e.preventDefault(); });
+refreshInfo();
+
+// ---------------------------------------------------------------- viewer
+let at = -1, zoom = 1, px = 0, py = 0, picture = null;
+$("close").textContent = T.close; $("save").textContent = T.save;
+grid.addEventListener("click", (e) => {
+  const tile = e.target.closest(".tile");
+  if (!tile) return;
+  history.pushState({ photo:true }, "");
+  view.hidden = false; view.classList.remove("clean"); document.body.style.overflow = "hidden";
+  open(Number(tile.dataset.i));
+});
+function open(i) {
+  at = i; zoom = 1; px = py = 0;
+  const m = items[i];
+  stage.replaceChildren(); stage.style.transform = ""; stage.className = m[VIDEO] ? "video" : "";
+  if (m[VIDEO]) {
+    const v = document.createElement("video");
+    v.controls = true; v.playsInline = true; v.autoplay = true; v.poster = `/thumb/${m[ID]}?size=md`; v.src = `/media/${m[ID]}`;
+    stage.append(v); picture = null;
+  } else {
+    // The preview shows at once; the original replaces it when it has arrived.
+    const small = new Image(), full = new Image();
+    small.src = `/thumb/${m[ID]}?size=md`; full.alt = m[NAME]; full.style.opacity = 0;
+    full.onload = () => { full.style.opacity = 1; small.style.visibility = "hidden"; };
+    full.src = `/media/${m[ID]}`;
+    picture = document.createElement("div"); picture.style.display = "grid"; picture.append(small, full);
+    stage.append(picture);
+  }
+  for (const n of [i + 1, i - 1]) if (items[n] && !items[n][VIDEO]) new Image().src = `/thumb/${items[n][ID]}?size=md`;
+  const [name, info] = $("caption").children;
+  name.textContent = m[NAME];
+  info.textContent = `${fullTime.format(new Date(m[TAKEN] * 1000))}${m[W] ? ` · ${m[W]}×${m[H]}` : ""}`;
+  $("save").href = `/download/${m[ID]}`;
+}
+function closeView() {
+  view.hidden = true; stage.replaceChildren(); document.body.style.overflow = ""; at = -1;
+}
+$("close").onclick = () => history.back();
+addEventListener("popstate", () => { if (!view.hidden) closeView(); });
+addEventListener("keydown", (e) => {
+  if (view.hidden) return;
+  if (e.key === "Escape") history.back();
+  else if (e.key === "ArrowRight") step(1);
+  else if (e.key === "ArrowLeft") step(-1);
+});
+const step = (d) => { if (items[at + d]) open(at + d); };
+
+const transform = () => { if (picture) picture.style.transform = `translate(${px}px,${py}px) scale(${zoom})`; };
+function clampPan() {
+  const mx = (zoom - 1) * innerWidth / 2, my = (zoom - 1) * innerHeight / 2;
+  px = Math.max(-mx, Math.min(mx, px)); py = Math.max(-my, Math.min(my, py));
+}
+const fingers = new Map();
+let start = null, moved = false, pinched = false, lastTap = 0, tapTimer = 0;
+const spread = () => { const [a, b] = [...fingers.values()]; return { d:Math.hypot(a.x - b.x, a.y - b.y), x:(a.x + b.x) / 2 - innerWidth / 2, y:(a.y + b.y) / 2 - innerHeight / 2 }; };
+stage.addEventListener("pointerdown", (e) => {
+  fingers.set(e.pointerId, { x:e.clientX, y:e.clientY });
+  if (fingers.size === 1) { moved = pinched = false; }
+  if (fingers.size === 2 && picture) { pinched = true; const s = spread(); start = { ...s, zoom, px, py }; }
+  else start = { cx:e.clientX, cy:e.clientY, px, py };
+});
+stage.addEventListener("pointermove", (e) => {
+  if (!fingers.has(e.pointerId) || !start) return;
+  fingers.set(e.pointerId, { x:e.clientX, y:e.clientY });
+  if (fingers.size === 2 && start.d) {
+    const s = spread(), z = Math.max(1, Math.min(6, start.zoom * s.d / start.d));
+    px = s.x - (start.x - start.px) * z / start.zoom; py = s.y - (start.y - start.py) * z / start.zoom;
+    zoom = z; clampPan(); transform();
+  } else if (fingers.size === 1 && start.cx !== undefined && !pinched) {
+    const dx = e.clientX - start.cx, dy = e.clientY - start.cy;
+    if (Math.hypot(dx, dy) > 8) moved = true;
+    if (zoom > 1) { px = start.px + dx; py = start.py + dy; clampPan(); transform(); }
+    else if (moved && Math.abs(dx) > Math.abs(dy)) stage.style.transform = `translateX(${dx}px)`;
+  }
+});
+function release(e) {
+  if (!fingers.delete(e.pointerId) || fingers.size) return;
+  const s = start; start = null; stage.style.transform = "";
+  if (pinched || !s || s.cx === undefined || e.type === "pointercancel") return;
+  const dx = e.clientX - s.cx, dy = e.clientY - s.cy;
+  if (moved) {
+    if (zoom === 1 && Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy)) step(dx < 0 ? 1 : -1);
+    else if (zoom === 1 && dy > 90) history.back();
+    return;
+  }
+  if (!picture) return;
+  if (Date.now() - lastTap < 300) {
+    clearTimeout(tapTimer); lastTap = 0;
+    if (zoom > 1) { zoom = 1; px = py = 0; }
+    else { zoom = 2.5; px = -(e.clientX - innerWidth / 2) * 1.5; py = -(e.clientY - innerHeight / 2) * 1.5; clampPan(); }
+    transform();
+  } else {
+    lastTap = Date.now();
+    tapTimer = setTimeout(() => view.classList.toggle("clean"), 300);
+  }
+}
+stage.addEventListener("pointerup", release);
+stage.addEventListener("pointercancel", release);
+
+// Coming back to the page later: pick up new photos, or say that access was turned off.
+document.addEventListener("visibilitychange", () => { if (!document.hidden && view.hidden && !sending) { load(); refreshInfo(); } });
+select("all");
+</script>
+</body>
+</html>

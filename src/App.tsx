@@ -10,6 +10,7 @@ import { Lightbox } from "./components/Lightbox";
 import { MapView } from "./components/MapView";
 import { NavRail } from "./components/NavRail";
 import { PeopleView } from "./components/PeopleView";
+import { PhoneDialog } from "./components/PhoneDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { ShortcutsDialog } from "./components/ShortcutsDialog";
 import { Slideshow } from "./components/Slideshow";
@@ -602,6 +603,7 @@ export function App() {
         />
         <SettingsDialog status={status} onRefreshStatus={refreshStatus} />
         <ShortcutsDialog />
+        <PhoneDialog />
         <UpdateNotice currentVersion={status?.version} />
         <UpdateDialog currentVersion={status?.version} />
         <ToastHost />

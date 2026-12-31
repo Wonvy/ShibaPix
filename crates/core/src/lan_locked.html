@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh" data-mode="{{mode}}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark"><title>ShibaPix</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100dvh;display:grid;place-content:center;gap:8px;padding:32px;text-align:center;font:16px/1.6 system-ui,sans-serif}
+p{margin:0;opacity:.65;font-size:14px}
+form{display:none;gap:12px;width:min(300px,80vw)}
+h1{margin:0 0 8px;font-size:22px}
+input,button{height:46px;border:0;border-radius:12px;font:inherit}
+input{padding:0 14px;background:#8882;color:inherit;outline-offset:2px}
+input:focus-visible{outline:2px solid #e4304d}
+button{background:#e4304d;color:#fff;font-weight:600}
+button:disabled{opacity:.6}
+#error{min-height:1.6em;opacity:1;color:#e4304d}
+[data-mode=login] form{display:grid}
+[data-mode=login] .scan{display:none}
+</style>
+<div class="scan">
+<strong>请在电脑上的 ShibaPix 里重新扫码</strong>
+<p>手机访问已关闭，或这个链接已失效。</p>
+<p>Scan the QR code in ShibaPix on your computer again. Phone access was turned off or this link has expired.</p>
+</div>
+<form>
+<h1>ShibaPix</h1>
+<input type="password" autocomplete="current-password" required>
+<button></button>
+<p id="error" role="alert"></p>
+</form>
+<script>
+"use strict";
+const zh = navigator.language.toLowerCase().startsWith("zh");
+const T = zh
+  ? { password:"访问密码", enter:"登录", wrong:"密码不对", wait:"尝试次数过多，请 {n} 秒后再试", lost:"连不上电脑，请确认在同一网络" }
+  : { password:"Password", enter:"Sign in", wrong:"Wrong password", wait:"Too many attempts. Try again in {n} seconds", lost:"Cannot reach the computer. Check that both share a network" };
+if (!zh) document.documentElement.lang = "en";
+const form = document.querySelector("form"), input = form.querySelector("input"), button = form.querySelector("button"), error = document.getElementById("error");
+input.placeholder = T.password; input.setAttribute("aria-label", T.password); button.textContent = T.enter;
+form.onsubmit = async (e) => {
+  e.preventDefault();
+  button.disabled = true; error.textContent = "";
+  try {
+    const res = await fetch("/login", { method:"POST", headers:{ "x-shibapix":"1" }, body:input.value });
+    if (res.ok) { location.replace("/"); return; }
+    if (res.status === 404) { location.reload(); return; }
+    error.textContent = res.status === 429 ? T.wait.replace("{n}", res.headers.get("retry-after")) : T.wrong;
+    input.select();
+  } catch { error.textContent = T.lost; }
+  button.disabled = false;
+};
+</script>
+</html>

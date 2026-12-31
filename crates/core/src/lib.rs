@@ -1,5 +1,7 @@
 pub mod file_ops;
 mod indexer;
+mod lan;
+mod lan_upload;
 pub mod queue;
 pub mod rpc;
 pub mod thumb_cache;
@@ -102,6 +104,8 @@ pub struct Core {
     pub(crate) warm_requested: AtomicBool,
     /// Size of the local cache folder; -1 until measured. Walking it on every refresh is too slow.
     cache_bytes: AtomicI64,
+    /// Set while phones on the local network may read the library.
+    pub(crate) lan: Mutex<Option<lan::LanServer>>,
 }
 
 impl Core {
@@ -126,6 +130,7 @@ impl Core {
             warming: AtomicBool::new(false),
             warm_requested: AtomicBool::new(false),
             cache_bytes: AtomicI64::new(-1),
+            lan: Mutex::new(None),
         });
 
         queue::spawn_worker(Arc::clone(&core));

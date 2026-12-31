@@ -20,7 +20,18 @@ chrono = { workspace = true }
 uuid = { workspace = true }
 rayon = "1"
 trash = "5"
+# Phone access over the local network
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+tower = { version = "0.5", default-features = false, features = ["util"] }
+tower-http = { version = "0.6", default-features = false, features = ["fs", "compression-gzip"] }
+if-addrs = "0.13"
+qrcode = { version = "0.14", default-features = false }
+argon2 = { version = "0.5", features = ["std"] }
+futures-util = { version = "0.3", default-features = false }
+sha2 = { workspace = true }
+hex = { workspace = true }
 
 [dev-dependencies]
+reqwest = { workspace = true }
 tempfile = "3"
 image = { workspace = true }

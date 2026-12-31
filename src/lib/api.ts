@@ -114,6 +114,14 @@ export interface PhotoInfo {
   tags: { group: string; name: string; value: string }[];
 }
 
+export interface LanStatus {
+  running: boolean;
+  addresses: { interface: string; ip: string; url: string; login_url: string; qr: string[] }[];
+  devices: number;
+  password_set: boolean;
+  upload: { enabled: boolean; dir: string | null };
+}
+
 export type CategoryCounts = Partial<Record<"screenshot" | "chat_screenshot" | "chat_media", number>>;
 
 export interface MediaFilter {
@@ -428,6 +436,13 @@ export const api = {
   cacheStats: () => rpc<CacheStats>("cache.stats"),
   prewarmThumbs: () => rpc<{ started: boolean }>("cache.prewarm_thumbs"),
 
+  lanStatus: () => rpc<LanStatus>("lan.status"),
+  lanStart: () => rpc<LanStatus>("lan.start"),
+  lanStop: () => rpc<LanStatus>("lan.stop"),
+  /** An empty password turns password sign-in off. */
+  lanSetPassword: (password: string) => rpc<LanStatus>("lan.set_password", { password }),
+  lanSetUpload: (enabled: boolean, dir?: string) => rpc<LanStatus>("lan.set_upload", { enabled, dir }),
+
   getSettings: () => rpc<Record<string, unknown>>("settings.get"),
   setSetting: (key: string, value: unknown) => rpc<{ ok: boolean }>("settings.set", { key, value }),
 };
@@ -489,6 +504,9 @@ function browserMockRpc(method: string, _params?: Record<string, unknown>): unkn
     };
   }
   if (method === "media.list_compact") return "[]";
+  if (method.startsWith("lan.")) return {
+    running: false, addresses: [], devices: 0, password_set: false, upload: { enabled: false, dir: null },
+  };
   if (method === "settings.get" || method === "media.category_counts") return {};
   if (
     method.endsWith(".list") ||

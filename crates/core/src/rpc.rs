@@ -629,6 +629,29 @@ impl Core {
                 self.start_thumbnail_warmup();
                 Ok(json!({ "started": true }))
             }
+            // ---------------------------------------------------------------
+            // Phone access over the local network
+            // ---------------------------------------------------------------
+            "lan.start" => Ok(serde_json::to_value(self.lan_start().await?)?),
+            "lan.stop" => {
+                self.lan_stop();
+                Ok(serde_json::to_value(self.lan_status()?)?)
+            }
+            "lan.set_password" => {
+                let password = params.get("password").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let core = Arc::clone(self);
+                tokio::task::spawn_blocking(move || core.lan_set_password(&password))
+                    .await
+                    .map_err(|e| CoreError::Internal(e.to_string()))??;
+                Ok(serde_json::to_value(self.lan_status()?)?)
+            }
+            "lan.set_upload" => {
+                let enabled = params.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+                self.lan_set_upload(enabled, params.get("dir").and_then(|v| v.as_str()))?;
+                Ok(serde_json::to_value(self.lan_status()?)?)
+            }
+            "lan.status" => Ok(serde_json::to_value(self.lan_status()?)?),
+
             "settings.get" => {
                 let store = self.reader.lock().unwrap();
                 Ok(serde_json::to_value(store.get_settings()?)?)
