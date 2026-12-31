@@ -53,6 +53,29 @@ impl RefreshPacer {
     }
 }
 
+/// Who is at work on the index of a storage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Indexing {
+    Scan,
+    /// Only finishes what an earlier session left undone, and does not look for new files.
+    Resume,
+    /// As before, but a scan is waiting for it to stop.
+    ResumeMakingWay,
+}
+
+/// The right to work on the index of one storage, until dropped.
+struct Turn<'a> {
+    core: &'a Core,
+    storage_id: &'a str,
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        self.core.scanning.lock().unwrap().remove(self.storage_id);
+        self.core.scan_ended.notify_waiters();
+    }
+}
+
 pub(crate) fn is_online(root: &Path) -> bool {
     std::fs::read_dir(root).is_ok()
 }
@@ -65,13 +88,48 @@ fn pool(threads: usize) -> Result<rayon::ThreadPool> {
 }
 
 impl Core {
+    /// `None` if another scan is running already. Work that was only resumed is asked to make way: it
+    /// does not look for new files, so it cannot stand in for a scan.
+    async fn scan_turn<'a>(&'a self, storage_id: &'a str) -> Option<Turn<'a>> {
+        loop {
+            let mut ended = std::pin::pin!(self.scan_ended.notified());
+            ended.as_mut().enable(); // from here on no end is missed
+            {
+                let mut scanning = self.scanning.lock().unwrap();
+                match scanning.get_mut(storage_id) {
+                    Some(Indexing::Scan) => return None,
+                    Some(resumed) => *resumed = Indexing::ResumeMakingWay,
+                    None => {
+                        scanning.insert(storage_id.to_string(), Indexing::Scan);
+                        return Some(Turn { core: self, storage_id });
+                    }
+                }
+            }
+            ended.await;
+        }
+    }
+
+    /// `None` if somebody is at work on this storage already.
+    fn resume_turn<'a>(&'a self, storage_id: &'a str) -> Option<Turn<'a>> {
+        let mut scanning = self.scanning.lock().unwrap();
+        if scanning.contains_key(storage_id) {
+            return None;
+        }
+        scanning.insert(storage_id.to_string(), Indexing::Resume);
+        Some(Turn { core: self, storage_id })
+    }
+
+    fn must_make_way(&self, storage_id: &str) -> bool {
+        self.scanning.lock().unwrap().get(storage_id) == Some(&Indexing::ResumeMakingWay)
+    }
+
     /// Bring the index of one storage up to date. Returns the number of new or changed files.
     pub async fn scan_storage(self: &Arc<Self>, storage_id: &str) -> Result<usize> {
-        if !self.scanning.lock().unwrap().insert(storage_id.to_string()) {
+        let Some(turn) = self.scan_turn(storage_id).await else {
             return Ok(0); // already running
-        }
+        };
         let result = self.scan_storage_inner(storage_id).await;
-        self.scanning.lock().unwrap().remove(storage_id);
+        drop(turn);
         self.emit(Event::ScanProgress {
             storage_id: storage_id.to_string(),
             scanned: 0,
@@ -182,7 +240,7 @@ impl Core {
         Ok(changed)
     }
 
-    /// Stage 2.
+    /// Stage 2. Resumed work stops early if a scan is waiting, which then reads the rest.
     fn read_pending_metadata(&self, storage: &StorageLocation) -> Result<()> {
         let total = self.reader.lock().unwrap().count_pending_files(&storage.id)? as usize;
         if total == 0 {
@@ -194,7 +252,7 @@ impl Core {
         let pool = pool(META_THREADS)?;
         let mut pacer = RefreshPacer::new();
         let (mut after, mut done) = (0i64, 0usize);
-        loop {
+        while !self.must_make_way(&storage.id) {
             let files = self.store.lock().unwrap().list_pending_files(&storage.id, after, META_BATCH)?;
             let Some(last) = files.last() else { break };
             after = last.rowid;
@@ -314,16 +372,17 @@ impl Core {
         }
         let storages = self.reader.lock().unwrap().list_storages()?;
         for storage in storages.iter().filter(|s| s.enabled && s.kind != StorageKind::R2) {
-            if !is_online(Path::new(&storage.root_path)) || !self.scanning.lock().unwrap().insert(storage.id.clone()) {
+            if !is_online(Path::new(&storage.root_path)) {
                 continue;
             }
+            let Some(turn) = self.resume_turn(&storage.id) else { continue };
             let result = self.read_pending_metadata(storage).and_then(|()| {
                 if self.store.lock().unwrap().pair_live_photos(&storage.id)? {
                     self.emit(Event::LibraryChanged);
                 }
                 Ok(())
             });
-            self.scanning.lock().unwrap().remove(&storage.id);
+            // Before a waiting scan starts to tell about its own progress.
             self.emit(Event::ScanProgress {
                 storage_id: storage.id.clone(),
                 scanned: 0,
@@ -331,6 +390,7 @@ impl Core {
                 phase: ScanPhase::Metadata,
                 done: true,
             });
+            drop(turn);
             result?;
         }
         Ok(())
@@ -451,5 +511,68 @@ pub(crate) fn thumb_update(id: &str, media_type: &str, thumb: Option<&Path>) -> 
         ok: thumb.is_some(),
         dhash: facts.dhash,
         looks_like_chat: facts.looks_like_chat,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shibapix_store::NewStorage;
+
+    fn library(data: &Path, root: &Path) -> (Arc<Core>, StorageLocation) {
+        let core = Core::open(data.into()).unwrap();
+        let root_path = root.to_string_lossy().into_owned();
+        let input = NewStorage { name: "p".into(), kind: StorageKind::Local, root_path, config: serde_json::json!({}) };
+        let storage = core.store.lock().unwrap().add_storage(input).unwrap();
+        (core, storage)
+    }
+
+    /// The work that every start resumes may get hold of the new storage first.
+    async fn resumed<'a>(core: &'a Core, id: &'a str) -> Turn<'a> {
+        loop {
+            match core.resume_turn(id) {
+                Some(turn) => return turn,
+                None => tokio::task::yield_now().await,
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_scan_is_not_lost_to_resumed_work() {
+        let (data, photos) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(photos.path().join("a.jpg"), "x").unwrap();
+        let (core, storage) = library(data.path(), photos.path());
+        let turn = resumed(&core, &storage.id).await;
+
+        let scan = tokio::spawn({
+            let (core, id) = (Arc::clone(&core), storage.id.clone());
+            async move { core.scan_storage(&id).await.unwrap() }
+        });
+        while !core.must_make_way(&storage.id) {
+            assert!(!scan.is_finished(), "gave up without looking at the folder");
+            tokio::task::yield_now().await;
+        }
+        drop(turn);
+        assert_eq!(scan.await.unwrap(), 1);
+        assert_eq!(core.reader.lock().unwrap().list_media(&Default::default()).unwrap().len(), 1);
+        assert!(core.scanning.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn resumed_work_stops_for_a_scan_that_reads_the_rest() {
+        let (data, photos) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(photos.path().join("a.jpg"), "x").unwrap();
+        let (core, storage) = library(data.path(), photos.path());
+        let turn = resumed(&core, &storage.id).await;
+        let pending = || core.reader.lock().unwrap().count_pending_files(&storage.id).unwrap();
+        core.list_files(&storage).unwrap();
+        assert_eq!(pending(), 1);
+
+        core.scanning.lock().unwrap().insert(storage.id.clone(), Indexing::ResumeMakingWay);
+        core.read_pending_metadata(&storage).unwrap();
+        assert_eq!(pending(), 1, "left to the scan");
+        drop(turn);
+        core.scan_storage(&storage.id).await.unwrap();
+        assert_eq!(pending(), 0);
     }
 }

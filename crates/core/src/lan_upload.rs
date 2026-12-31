@@ -278,7 +278,7 @@ fn scan_when_settled(app: Arc<crate::lan::Shared>, dir: PathBuf) {
         let core = &app.core;
         let Ok(Some(id)) = core.storage_containing(&dir) else { return };
         // A scan that is already under way may have passed the folder; look again after it.
-        while core.scanning.lock().unwrap().contains(&id) {
+        while core.scanning.lock().unwrap().contains_key(&id) {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
         if let Err(e) = core.scan_storage(&id).await {

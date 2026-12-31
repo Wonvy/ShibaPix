@@ -949,7 +949,7 @@ impl Core {
     /// Points a storage at a new folder. Returns false if none of its photos are there.
     fn relocate_storage(&self, id: &str, path: &str) -> Result<bool> {
         let root = std::path::Path::new(path);
-        if self.scanning.lock().unwrap().contains(id) {
+        if self.scanning.lock().unwrap().contains_key(id) {
             return Err(CoreError::BadRequest("This folder is being scanned, try again afterwards".into()));
         }
         let samples = self.reader.lock().unwrap().sample_paths(id, 200)?;

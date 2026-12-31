@@ -293,7 +293,7 @@ impl Core {
         let (mut fine, mut complete) = (true, true);
         for storage in storages.iter().filter(|s| takes_part(s)) {
             // While photos keep coming in, saving can wait, unless somebody asked for it.
-            if quick && self.scanning.lock().unwrap().contains(&storage.id) {
+            if quick && self.scanning.lock().unwrap().contains_key(&storage.id) {
                 complete = false;
                 continue;
             }
@@ -374,7 +374,7 @@ mod tests {
         let saved = || core.folder_states.lock().unwrap()[&sid].digest.clone();
 
         rate(3);
-        core.scanning.lock().unwrap().insert(sid.clone());
+        core.scanning.lock().unwrap().insert(sid.clone(), crate::indexer::Indexing::Scan);
         core.folder_data_tick().unwrap();
         assert_eq!(saved(), None, "busy with a scan");
         core.scanning.lock().unwrap().remove(&sid);
@@ -383,7 +383,7 @@ mod tests {
         assert!(first.is_some(), "made up for without another change");
 
         rate(4);
-        core.scanning.lock().unwrap().insert(sid.clone());
+        core.scanning.lock().unwrap().insert(sid.clone(), crate::indexer::Indexing::Scan);
         core.sync_all_folders().unwrap();
         assert_ne!(saved(), first, "at once if somebody asks for it");
     }

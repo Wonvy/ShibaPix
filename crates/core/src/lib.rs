@@ -150,7 +150,12 @@ pub struct Core {
     /// Videos that could not be opened since the start, not to be tried again and again.
     pub(crate) unplayable: Mutex<HashSet<String>>,
     pub thumb_cache: Arc<ThumbCache>,
-    pub(crate) scanning: Mutex<HashSet<String>>,
+    /// Storages whose index is being brought up to date, and by whom.
+    pub(crate) scanning: Mutex<HashMap<String, indexer::Indexing>>,
+    /// Told whenever a storage is taken off `scanning`.
+    pub(crate) scan_ended: Notify,
+    /// Held while faces are grouped, from reading them until the groups are saved.
+    pub(crate) cluster_lock: Mutex<()>,
     pub(crate) warming: AtomicBool,
     pub(crate) warm_requested: AtomicBool,
     /// Size of the local cache folder; -1 until measured. Walking it on every refresh is too slow.
@@ -197,7 +202,9 @@ impl Core {
             recognise_requested: AtomicBool::new(false),
             unplayable: Mutex::new(HashSet::new()),
             thumb_cache: Arc::new(ThumbCache::new(DEFAULT_RAM_BUDGET_BYTES)),
-            scanning: Mutex::new(HashSet::new()),
+            scanning: Mutex::new(HashMap::new()),
+            scan_ended: Notify::new(),
+            cluster_lock: Mutex::new(()),
             warming: AtomicBool::new(false),
             warm_requested: AtomicBool::new(false),
             cache_bytes: AtomicI64::new(-1),
@@ -425,6 +432,8 @@ impl Core {
     /// Computes cosine similarity outside the SQLite write lock and commits in one transaction
     /// so incremental clustering during scanning stays instantaneous.
     pub fn cluster_faces(&self, threshold: f32) -> Result<usize> {
+        // Two at once would not know of each other's new people, and make two of the same person.
+        let _one_at_a_time = self.cluster_lock.lock().unwrap();
         let rows = {
             let reader = self.reader.lock().unwrap();
             reader.list_all_face_embeddings()?

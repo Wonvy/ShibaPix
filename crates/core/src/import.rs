@@ -224,7 +224,7 @@ impl Core {
     async fn scan_after_import(self: &Arc<Self>, storages: BTreeSet<String>) {
         for id in storages {
             // A scan that is under way may have passed the folder already; look again after it.
-            while self.scanning.lock().unwrap().contains(&id) {
+            while self.scanning.lock().unwrap().contains_key(&id) {
                 tokio::time::sleep(Duration::from_millis(500)).await;
             }
             if let Err(e) = self.scan_storage(&id).await {

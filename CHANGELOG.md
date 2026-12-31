@@ -12,6 +12,8 @@
 - AI access can also export, import and add to albums, tags and stars, once you allow it. It still cannot delete, move, rename or replace anything.
 - Fixed: cancelling a task now really stops it, and tasks show their progress.
 - Fixed: copying or moving to another storage no longer replaces a different file with the same name there.
+- Fixed: a scan asked for shortly after the start is no longer skipped, which left new photos missing until the next scan.
+- Fixed: the same person could appear twice when faces were grouped from two places at once.
 
 ### 中文
 - Vlog：选一次出游，或自己选几张照片和视频，自动挑出好的镜头做成短片，带标题、淡入淡出、缓慢推近和音乐。生成 MP4 前可以调整顺序、时长、字幕和画面比例。Windows 上不需要安装别的软件；macOS 和 Linux 需要 FFmpeg。
@@ -23,6 +25,8 @@
 - AI 助手在你允许后，还能导出、导入、加入相册、加标签和星级；仍然不能删除、移动、改名或覆盖任何文件。
 - 修复：取消任务现在会真正停下来，任务会显示进度。
 - 修复：复制或迁移到其他存储时，不再覆盖那里同名的其他文件。
+- 修复：刚启动时要求的扫描不再被跳过；以前新照片可能要等下一次扫描才出现。
+- 修复：同时从两处给人脸分组时，同一个人不会再变成两个人。
 
 ## 0.4.1 - 2026-12-31
 

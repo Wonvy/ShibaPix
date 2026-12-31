@@ -93,7 +93,8 @@ async fn incremental_face_clustering_and_startup_recovery() {
         assert_eq!(store.count_unclustered_faces().unwrap(), 2);
     }
 
-    assert_eq!(core.cluster_faces(0.58).unwrap(), 2);
+    // The work that every start resumes may have grouped them already: only the outcome counts.
+    core.cluster_faces(0.58).unwrap();
     {
         let reader = core.reader.lock().unwrap();
         assert_eq!(reader.count_unclustered_faces().unwrap(), 0);
@@ -139,7 +140,7 @@ async fn incremental_face_clustering_and_startup_recovery() {
         assert_eq!(store.count_unclustered_faces().unwrap(), 2);
     }
 
-    assert_eq!(core.cluster_faces(0.58).unwrap(), 2);
+    core.cluster_faces(0.58).unwrap();
     {
         let reader = core.reader.lock().unwrap();
         assert_eq!(reader.count_unclustered_faces().unwrap(), 0);
@@ -194,4 +195,43 @@ async fn incremental_face_clustering_and_startup_recovery() {
     }
     assert!(healed, "startup recovery should automatically cluster leftover ungrouped faces");
     assert_eq!(reopened.reader.lock().unwrap().list_persons(false).unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn one_person_stays_one_when_faces_are_grouped_from_two_places() {
+    for _ in 0..5 {
+        let dir = tempdir().unwrap();
+        let core = Core::open(dir.path().to_path_buf()).unwrap();
+        let ids: Vec<String> = (0..40).map(|i| format!("m{i}")).collect();
+        {
+            let store = core.store.lock().unwrap();
+            let root_path = dir.path().to_string_lossy().into();
+            let input = NewStorage { name: "Test".into(), kind: StorageKind::Local, root_path, config: serde_json::json!({}) };
+            let storage = store.add_storage(input).unwrap();
+            for id in &ids {
+                store.upsert_media(&stub_media(id, &storage.id)).unwrap();
+            }
+        }
+        std::thread::scope(|s| {
+            for half in ids.chunks(20) {
+                let core = &core;
+                s.spawn(move || {
+                    for id in half {
+                        let face = NewFace {
+                            id: format!("face-{id}"),
+                            bbox: [0.1, 0.1, 0.2, 0.2],
+                            confidence: 0.9,
+                            embedding: vec![1.0, 0.0],
+                            crop_path: None,
+                            at_ms: None,
+                        };
+                        core.store.lock().unwrap().save_faces(id, &[face]).unwrap();
+                        core.cluster_faces(0.58).unwrap();
+                    }
+                });
+            }
+        });
+        let persons = core.reader.lock().unwrap().list_persons(true).unwrap();
+        assert_eq!(persons.iter().map(|p| p.face_count).collect::<Vec<_>>(), [40]);
+    }
 }
