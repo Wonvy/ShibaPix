@@ -46,6 +46,7 @@ Pre-built installers are automatically built by GitHub Actions on every release 
 | --- | --- | --- |
 | JPEG | MozJPEG (built-in) | Quality 92, progressive + trellis |
 | HEIC / HEIF | Preview & Convert | Auto-preview, convert to MozJPEG Q92 |
+| RAW (DNG, CR2, CR3, NEF, ARW, RAF, ORF, RW2, PEF, SRW, …) | Preview & shooting data | Built in, uses the preview stored by the camera |
 | PNG | oxipng (built-in) | Lossless optimization |
 | Video | FFmpeg H.265 / HEVC | Max 1080P, CRF 21, AAC 192kbps |
 | Originals | Safe Retention | Preserved by default; move to OS Trash only after confirmation |
@@ -69,7 +70,7 @@ Pre-built installers are automatically built by GitHub Actions on every release 
 
 - Rust 1.90+ & Cargo
 - Node.js 22+ & npm
-- Optional: `ffmpeg` / `ffprobe` (for H.265 video transcoding & video thumbnails) and `magick` (for HEIC/RAW decoding on Windows/Linux)
+- Optional: `ffmpeg` / `ffprobe` (for H.265 video transcoding & video thumbnails) and `magick` (for HEIC on Windows/Linux, and for RAW files without a large preview inside)
 
 ### Commands
 

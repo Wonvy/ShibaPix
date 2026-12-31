@@ -11,6 +11,7 @@ use uuid::Uuid;
 use walkdir::{DirEntry, WalkDir};
 
 use crate::live::says_motion_photo;
+use crate::raw::RawFile;
 use crate::resolve_binary;
 
 const IGNORED_DIRS: &[&str] = &[
@@ -35,9 +36,8 @@ pub fn classify_extension(ext: &str) -> Option<(&'static str, &'static str, &'st
         "bmp" => Some(("image", "bmp", "image/bmp")),
         "tif" | "tiff" => Some(("image", "tiff", "image/tiff")),
         "avif" => Some(("image", "avif", "image/avif")),
-        "dng" | "cr2" | "cr3" | "nef" | "arw" | "raf" | "orf" | "rw2" => {
-            Some(("image", "raw", "image/x-raw"))
-        }
+        "dng" | "cr2" | "cr3" | "nef" | "nrw" | "arw" | "sr2" | "srf" | "raf" | "orf" | "rw2" | "rwl" | "pef"
+        | "srw" | "x3f" | "3fr" | "iiq" | "erf" | "gpr" => Some(("image", "raw", "image/x-raw")),
         "mp4" | "m4v" => Some(("video", "mp4", "video/mp4")),
         "mov" => Some(("video", "mov", "video/quicktime")),
         "mkv" => Some(("video", "mkv", "video/x-matroska")),
@@ -139,8 +139,6 @@ fn found_file(
 
 /// Bytes read from the start of an image for its metadata; enough for nearly every camera file.
 const HEAD_BYTES: u64 = 256 * 1024;
-/// RAW files may keep part of their metadata further in.
-const RAW_HEAD_BYTES: u64 = 4 * 1024 * 1024;
 
 fn read_head(path: &Path, max: u64) -> std::io::Result<Vec<u8>> {
     let file = File::open(path)?;
@@ -151,6 +149,9 @@ fn read_head(path: &Path, max: u64) -> std::io::Result<Vec<u8>> {
 
 /// Parse EXIF from the first part of the file, reading further only if it was cut off there.
 pub(crate) fn read_exif(path: &Path, format: &str, head: &[u8]) -> Option<exif::Exif> {
+    if format == "raw" {
+        return RawFile::open(path)?.exif();
+    }
     let parse = |bytes: &[u8]| exif::Reader::new().read_from_container(&mut Cursor::new(bytes));
     let cut_off = |e: &exif::Error| match e {
         exif::Error::Io(_) => true,
@@ -161,11 +162,6 @@ pub(crate) fn read_exif(path: &Path, format: &str, head: &[u8]) -> Option<exif::
         Ok(exif) => return Some(exif),
         Err(e) if (head.len() as u64) < HEAD_BYTES || !cut_off(&e) => return None,
         Err(_) => {}
-    }
-    if format == "raw" {
-        if let Ok(exif) = parse(&read_head(path, RAW_HEAD_BYTES).ok()?) {
-            return Some(exif);
-        }
     }
     exif::Reader::new().read_from_container(&mut BufReader::new(File::open(path).ok()?)).ok()
 }
@@ -452,8 +448,17 @@ pub fn read_metadata(file: &PendingFile, custom_ffmpeg: Option<&str>) -> std::io
 
     if file.media_type == "image" {
         let head = read_head(path, HEAD_BYTES)?;
-        let info = read_exif(path, &file.format, &head).map(|e| parse_exif(&e)).unwrap_or_default();
-        if let Some(dim) = imagesize::blob_size(&head).ok().or_else(|| {
+        let mut raw = if file.format == "raw" { RawFile::open(path) } else { None };
+        let exif = match &raw {
+            Some(raw) => raw.exif(),
+            None => read_exif(path, &file.format, &head),
+        };
+        let info = exif.map(|e| parse_exif(&e)).unwrap_or_default();
+        if let Some(raw) = &mut raw {
+            if let Some((w, h)) = raw.upright_size() {
+                (out.width, out.height) = (w as i32, h as i32);
+            }
+        } else if let Some(dim) = imagesize::blob_size(&head).ok().or_else(|| {
             // Large embedded previews or colour profiles can push the dimensions past the head.
             (head.len() as u64 == HEAD_BYTES).then(|| imagesize::size(path).ok()).flatten()
         }) {

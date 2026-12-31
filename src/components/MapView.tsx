@@ -10,31 +10,30 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { type GeoMediaPoint, thumbUrl } from "../lib/api";
+import { type GeoMediaPoint, mapTileUrl, thumbUrl } from "../lib/api";
 import { formatDateTime } from "../lib/format";
 import { clusterGeoPoints, type GeoCluster } from "../lib/geoCluster";
 import { useLang, useT } from "../lib/i18n";
+import { openExternal } from "../lib/platform";
 import { useUi } from "../lib/store";
 import { Badge, Button, cx, IconButton, Menu, MenuItem } from "./ui";
 
 type TileStyle = "auto" | "light" | "dark" | "voyager" | "satellite";
 
-const TILE_LAYERS: Record<Exclude<TileStyle, "auto">, { url: string; attribution: string; maxZoom: number }> = {
-  dark: {
-    url: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
-    attribution: "&copy; OpenStreetMap &copy; CARTO",
-    maxZoom: 19,
-  },
-  light: {
-    url: "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png",
-    attribution: "&copy; OpenStreetMap &copy; CARTO",
-    maxZoom: 19,
-  },
-  voyager: {
-    url: "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png",
-    attribution: "&copy; OpenStreetMap &copy; CARTO",
-    maxZoom: 19,
-  },
+const OSM = {
+  url: mapTileUrl(),
+  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>',
+  maxZoom: 19,
+};
+
+/** `tone` recolours the one street map there is; see `styles.css`. */
+const TILE_LAYERS: Record<
+  Exclude<TileStyle, "auto">,
+  { url: string; attribution: string; maxZoom: number; tone?: string }
+> = {
+  dark: { ...OSM, tone: "map-dark" },
+  light: { ...OSM, tone: "map-light" },
+  voyager: OSM,
   satellite: {
     url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
     attribution: "Tiles &copy; Esri",
@@ -128,6 +127,7 @@ export function MapView({
     const layer = L.tileLayer(cfg.url, {
       attribution: cfg.attribution,
       maxZoom: cfg.maxZoom,
+      className: cfg.tone,
     }).addTo(map);
     tileLayerRef.current = layer;
   }, [resolvedTileKey]);
@@ -235,6 +235,14 @@ export function MapView({
       {/* Leaflet Canvas */}
       <div
         ref={mapContainerRef}
+        onClick={(e) => {
+          // The credits link to web pages, which must not replace the app.
+          const link = (e.target as Element).closest<HTMLAnchorElement>(".leaflet-control-attribution a");
+          if (link) {
+            e.preventDefault();
+            void openExternal(link.href);
+          }
+        }}
         className={cx(
           "size-full flex-1",
           theme === "paper" && resolvedTileKey === "voyager" && "sepia-[0.18] contrast-[0.98]",

@@ -95,10 +95,7 @@ pub fn edit_image(path: &Path, format: &str, edit: &Edit, cache_dir: &Path, cust
     // Taken as it is from a JPEG: a parser would refuse all of it for one odd entry.
     let tiff = match header.iter().find_map(|(marker, data)| data.strip_prefix(b"Exif\0\0").filter(|_| *marker == 0xE1)) {
         Some(tiff) => Some(tiff.to_vec()),
-        None => exif::Reader::new()
-            .read_from_container(&mut std::io::Cursor::new(&source))
-            .ok()
-            .map(|exif| exif.buf().to_vec()),
+        None => crate::scanner::read_exif(path, format, &source).map(|exif| exif.buf().to_vec()),
     };
     if let Some(tiff) = tiff.as_deref().and_then(upright_exif) {
         push_segment(&mut segments, 0xE1, &[b"Exif\0\0", &tiff[..]].concat());

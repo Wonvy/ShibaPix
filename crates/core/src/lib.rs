@@ -8,6 +8,7 @@ pub mod queue;
 pub mod rpc;
 pub mod thumb_cache;
 mod live;
+mod tiles;
 mod trash_bin;
 
 use std::collections::{HashMap, HashSet};

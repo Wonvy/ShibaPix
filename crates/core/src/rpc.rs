@@ -723,8 +723,11 @@ impl Core {
             }
             "cache.clear_thumbs" => {
                 self.thumb_cache.clear_ram();
-                let freed = shibapix_media::thumbs::clear_thumb_cache(&self.cache_dir())
+                let mut freed = shibapix_media::thumbs::clear_thumb_cache(&self.cache_dir())
                     .map_err(|e| CoreError::Internal(e.to_string()))?;
+                let map = crate::tiles::map_dir(&self.cache_dir());
+                freed += shibapix_media::thumbs::dir_size_bytes(&map);
+                let _ = std::fs::remove_dir_all(&map);
                 self.store.lock().unwrap().reset_thumbs()?;
                 self.cache_bytes(true);
                 Ok(json!({ "freed_bytes": freed }))

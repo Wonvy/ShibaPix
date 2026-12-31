@@ -87,6 +87,15 @@ impl Store {
                 self.conn.execute(&format!("ALTER TABLE media_items ADD COLUMN {ddl}"), [])?;
             }
         }
+        // Since version 1, RAW files need no external tools: look again at those from before.
+        if self.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? < 1 {
+            self.conn.execute_batch(
+                "UPDATE media_items SET indexed = 0, thumb_attempts = 0,
+                        faces_scanned = CASE WHEN thumb_ready = 1 THEN faces_scanned ELSE 0 END
+                 WHERE format = 'raw' AND storage_id IN (SELECT id FROM storages WHERE kind <> 'r2');
+                 PRAGMA user_version = 1;",
+            )?;
+        }
         self.conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_media_category ON media_items(deleted, category);
              CREATE INDEX IF NOT EXISTS idx_media_live_of ON media_items(live_of) WHERE live_of IS NOT NULL;
@@ -373,6 +382,25 @@ mod tests {
         let changed = s.get_media("id1-10").unwrap();
         assert!(!changed.thumb_ready && changed.dhash.is_none() && changed.size_bytes == 99);
         assert!(changed.is_favorite && changed.rating == 4, "user data survives an edit");
+    }
+
+    #[test]
+    fn raw_files_from_before_the_built_in_reader_are_read_once_more() {
+        let (s, sid) = store();
+        let raw = FoundFile { format: "raw", ..found(2, 10) };
+        s.index_files(&sid, &[found(1, 10), raw], 1).unwrap();
+        let read = |id: &str| MetaUpdate { id: id.into(), taken_at: 5, ..Default::default() };
+        let failed = ThumbUpdate { id: "id2-10".into(), ok: false, dhash: None, looks_like_chat: false };
+        s.apply_metadata(&[read("id1-10"), read("id2-10")]).unwrap();
+        (0..MAX_THUMB_ATTEMPTS).for_each(|_| drop(s.apply_thumbs(std::slice::from_ref(&failed)).unwrap()));
+        s.migrate_index_columns().unwrap();
+        assert_eq!(s.count_pending_files(&sid).unwrap(), 0, "nothing to do for a library of this version");
+
+        s.conn.execute_batch("PRAGMA user_version = 0").unwrap();
+        s.migrate_index_columns().unwrap();
+        let pending = s.list_pending_files(&sid, 0, 10).unwrap();
+        assert_eq!(pending.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), ["id2-10"]);
+        assert!(s.list_thumb_work(&sid, 10).unwrap().iter().any(|f| f.id == "id2-10"));
     }
 
     #[test]

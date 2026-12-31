@@ -56,6 +56,22 @@ pub fn handle_media_request(core: &Arc<Core>, request: Request<Vec<u8>>) -> Resp
         };
     }
 
+    if kind == "map" {
+        let part = |i: usize| segments.get(i).and_then(|s| s.parse::<u32>().ok());
+        let (Some(z), Some(x), Some(y)) = (part(1).and_then(|z| u8::try_from(z).ok()), part(2), part(3)) else {
+            return text_response(StatusCode::NOT_FOUND, "Not found");
+        };
+        return match tauri::async_runtime::block_on(core.map_tile(z, x, y)) {
+            Ok(png) => Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "image/png")
+                .header(header::CACHE_CONTROL, "private, max-age=86400")
+                .body(png)
+                .unwrap(),
+            Err(e) => text_response(StatusCode::BAD_GATEWAY, &e.to_string()),
+        };
+    }
+
     let resolved: Result<(std::path::PathBuf, String), String> = match kind {
         "media" => core.resolve_media_file(id).map_err(|e| e.to_string()),
         "live" => core

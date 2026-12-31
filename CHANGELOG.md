@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.1 - 2026-12-31
+
+### English
+- RAW photos show without extra software, using the preview the camera stored in the file. Shooting data is now also read from CR3, RAF, ORF and RW2, and more formats are recognised: NRW, SR2, SRF, RWL, PEF, SRW, X3F, 3FR, IIQ, ERF, GPR. RAW photos already in the library are updated by themselves.
+- The map works again: its supplier now asks for a key, so it comes from OpenStreetMap. Areas you have seen are kept on this computer.
+
+### 中文
+- RAW 照片不装其他软件也能看，直接显示相机存在文件里的预览图。CR3、RAF、ORF、RW2 也能读到拍摄时间和参数，并新增识别 NRW、SR2、SRF、RWL、PEF、SRW、X3F、3FR、IIQ、ERF、GPR。已入库的 RAW 会自动更新。
+- 修复地图不显示：原底图供应商开始要求密钥，已换成 OpenStreetMap，看过的区域会缓存在本机。
+
 ## 0.3.0 - 2026-12-31
 
 ### English

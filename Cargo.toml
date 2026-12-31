@@ -35,7 +35,7 @@ hex = "0.4"
 uuid = { version = "1", features = ["v4"] }
 rusqlite = { version = "0.33", features = ["bundled", "backup"] }
 image = { version = "0.25", default-features = true }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "system-proxy"] }
 
 [profile.dev.package."*"]
 opt-level = 1

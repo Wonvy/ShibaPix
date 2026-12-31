@@ -37,6 +37,7 @@
   - JPEG：内置原生 **MozJPEG**（默认质量 92、渐进式与 Trellis 优化）
   - PNG：内置 **oxipng** 无损优化
   - HEIC：支持预览与 MozJPEG 转换
+  - RAW（DNG、CR2、CR3、NEF、ARW、RAF、ORF、RW2、PEF、SRW 等）：直接显示相机存在文件里的预览图，并读取拍摄信息，无需另装软件
   - 视频：FFmpeg **H.265 / HEVC**（最高 1080P、CRF 21、AAC 192kbps）
   - 默认完整保留原始文件，支持**压缩前后滑杆对比**、持久化任务队列、断网/重启自动恢复、失败重试及确认后安全清理原文件（移入系统回收站）。
 - **离线 ONNX 人脸识别与人物聚类**：基于纯 Rust `tract-onnx` 本地推理（按需下载或手动导入轻量 UltraFace + MobileFaceNet ONNX 模型），自动裁切头像、余弦相似度人物聚类、支持人物重命名/合并、灯箱人脸框标注与按人物筛选，隐私数据永不出本机。

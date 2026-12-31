@@ -395,6 +395,11 @@ export function thumbUrl(mediaId: string, size: "sm" | "md" | "lg" = "sm"): stri
   return `${schemeOrigin()}/thumb/${encodeURIComponent(mediaId)}?size=${size}${versions[mediaId] ? `&v=${versions[mediaId]}` : ""}`;
 }
 
+/** Address pattern of the street map. The app loads and keeps the pictures itself. */
+export function mapTileUrl(): string {
+  return isTauri ? `${schemeOrigin()}/map/{z}/{x}/{y}` : "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+}
+
 export function mediaUrl(mediaId: string): string {
   if (!isTauri) return `https://picsum.photos/seed/${encodeURIComponent(mediaId)}/1600/1080`;
   return `${schemeOrigin()}/media/${encodeURIComponent(mediaId)}${versions[mediaId] ? `?v=${versions[mediaId]}` : ""}`;

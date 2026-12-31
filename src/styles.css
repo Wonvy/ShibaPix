@@ -361,6 +361,14 @@
   border-top-color: var(--accent);
 }
 
+/* One street map, recoloured to stay in the background of the photos */
+.leaflet-tile-pane .map-dark {
+  filter: invert(1) hue-rotate(180deg) saturate(0.35) brightness(0.85) contrast(0.88);
+}
+.leaflet-tile-pane .map-light {
+  filter: saturate(0.4) brightness(1.04) contrast(0.92);
+}
+
 /* Make Leaflet attribution subtle and theme-matched */
 .leaflet-container {
   background: var(--bg) !important;

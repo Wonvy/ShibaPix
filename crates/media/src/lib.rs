@@ -3,6 +3,7 @@ pub mod dedup;
 pub mod edit;
 pub mod exif_info;
 pub mod live;
+mod raw;
 pub mod scanner;
 pub mod thumbs;
 

@@ -6,7 +6,11 @@ use fast_image_resize::{IntoImageView, Resizer, images::Image as FirImage};
 use image::{DynamicImage, GenericImageView, ImageFormat};
 use walkdir::WalkDir;
 
+use crate::raw::RawFile;
 use crate::{MediaError, Result, resolve_binary};
+
+/// Long edge of the picture shown for files the WebView cannot open itself.
+const PREVIEW_DIM: u32 = 2560;
 
 #[derive(Debug, Clone, Copy)]
 pub enum ThumbSize {
@@ -103,16 +107,45 @@ pub fn apply_orientation(img: DynamicImage, orientation: u32) -> DynamicImage {
     }
 }
 
-/// Decode an image file, supporting standard formats natively and HEIC/RAW via ImageMagick / FFmpeg / macOS sips.
+/// The preview a camera stored in its RAW file, and whether it is good enough for `min_dim`.
+fn decode_raw_preview(path: &Path, min_dim: u32) -> Option<(DynamicImage, bool)> {
+    let mut raw = RawFile::open(path)?;
+    let full = raw.upright_size().map_or(u32::MAX, |(w, h)| w.max(h));
+    raw.previews_for(min_dim).into_iter().find_map(|preview| {
+        let bytes = raw.read_preview(&preview)?;
+        let img = decode_jpeg_scaled(&bytes, min_dim).or_else(|| image::load_from_memory(&bytes).ok())?;
+        let enough = u64::from(preview.long_edge()) * 10 >= u64::from(min_dim.min(full)) * 6;
+        Some((apply_orientation(img, raw.orientation_for(preview.width, preview.height)), enough))
+    })
+}
+
+/// Decode an image file at full size: standard formats and the previews in RAW files natively, HEIC
+/// and RAW files without a good preview via ImageMagick / FFmpeg / macOS sips.
 pub fn decode_image_any(
     path: &Path,
     format: &str,
     cache_dir: &Path,
     custom_ffmpeg: Option<&str>,
 ) -> Result<DynamicImage> {
+    decode_image_for(path, format, cache_dir, custom_ffmpeg, u32::MAX)
+}
+
+/// Like `decode_image_any`, for a use that needs a long edge of `min_dim` at least.
+fn decode_image_for(
+    path: &Path,
+    format: &str,
+    cache_dir: &Path,
+    custom_ffmpeg: Option<&str>,
+    min_dim: u32,
+) -> Result<DynamicImage> {
     if !matches!(format, "heic" | "raw") {
-        return decode_bytes(&std::fs::read(path)?, u32::MAX);
+        return decode_bytes(&std::fs::read(path)?, min_dim);
     }
+    let preview = if format == "raw" { decode_raw_preview(path, min_dim) } else { None };
+    let preview = match preview {
+        Some((img, true)) => return Ok(img),
+        other => other.map(|(img, _)| img),
+    };
 
     let tmp_dir = cache_dir.join("tmp");
     std::fs::create_dir_all(&tmp_dir)?;
@@ -164,10 +197,13 @@ pub fn decode_image_any(
     if decoded && tmp_out.is_file() {
         let res = image::open(&tmp_out).map_err(MediaError::from);
         let _ = std::fs::remove_file(&tmp_out);
-        return res;
+        return res.or_else(|e| preview.ok_or(e));
     }
 
     let _ = std::fs::remove_file(&tmp_out);
+    if let Some(img) = preview {
+        return Ok(img); // smaller than wished, but the right picture
+    }
     // Final attempt with native image decoder in case file is misnamed
     image::open(path).map_err(|_| {
         MediaError::Unsupported(format!(
@@ -287,11 +323,7 @@ pub fn ensure_thumbnail(
         return Ok(out_path);
     }
 
-    let img = if matches!(format, "heic" | "raw") {
-        decode_image_any(src_path, format, cache_dir, custom_ffmpeg)?
-    } else {
-        decode_bytes(&std::fs::read(src_path)?, size.max_dim())?
-    };
+    let img = decode_image_for(src_path, format, cache_dir, custom_ffmpeg, size.max_dim())?;
     save_thumbnail_from_image(cache_dir, media_id, &img, size)
 }
 
@@ -347,8 +379,8 @@ pub fn ensure_preview(
     if let Some(parent) = out_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let img = decode_image_any(src_path, format, cache_dir, custom_ffmpeg)?;
-    let resized = fast_resize_fit(&img, 2560);
+    let img = decode_image_for(src_path, format, cache_dir, custom_ffmpeg, PREVIEW_DIM)?;
+    let resized = fast_resize_fit(&img, PREVIEW_DIM);
     let rgb = resized.to_rgb8();
     let mut out = File::create(&out_path)?;
     let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 92);
