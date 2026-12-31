@@ -1,6 +1,7 @@
 //! White letters with a soft shadow, in a font this computer has.
 
-use std::sync::OnceLock;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 
 use ab_glyph::{Font, FontVec, Glyph, PxScale, ScaleFont, point};
 use image::RgbImage;
@@ -13,6 +14,8 @@ const FONTS: &[&str] = &[
     "/System/Library/Fonts/STHeiti Medium.ttc",
     "/System/Library/Fonts/Hiragino Sans GB.ttc",
     "/System/Library/Fonts/PingFang.ttc",
+    "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+    "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
     "/System/Library/Fonts/Helvetica.ttc",
 ];
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -42,9 +45,18 @@ fn fonts() -> &'static [FontVec] {
     })
 }
 
-/// The first font with this letter. Pictures like emoji are left out.
+/// The first font that can draw this letter. Pictures like emoji are left out. Some fonts, like
+/// PingFang on newer Macs, have letters in a form that cannot be read here; they would be invisible.
 fn font_for(c: char) -> Option<&'static FontVec> {
-    fonts().iter().find(|f| f.glyph_id(c).0 != 0)
+    static KNOWN: Mutex<Option<HashMap<char, Option<usize>>>> = Mutex::new(None);
+    let find = || {
+        fonts().iter().position(|f| {
+            let id = f.glyph_id(c);
+            id.0 != 0 && (c.is_whitespace() || f.outline(id).is_some())
+        })
+    };
+    let mut known = KNOWN.lock().unwrap();
+    known.get_or_insert_default().entry(c).or_insert_with(find).map(|i| &fonts()[i])
 }
 
 fn width_of(text: &str, px: f32) -> f32 {

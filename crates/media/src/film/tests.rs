@@ -41,8 +41,13 @@ fn scenes_overlap_while_they_fade() {
 #[test]
 fn the_credit_is_seen_at_the_end_only() {
     let dir = tempfile::tempdir().unwrap();
-    let scene = Scene { length_ms: 9_000, ..photo(dir.path(), "a.png", (320, 180), [40, 40, 40]) };
-    let film = Film { credit: "\"Walk\" Someone\nCC BY 4.0".into(), ..film(vec![scene]) };
+    // Large enough for thin fonts, too.
+    let scene = Scene { length_ms: 9_000, ..photo(dir.path(), "a.png", (1280, 720), [40, 40, 40]) };
+    let credit = "\"Walk\" Someone\nCC BY 4.0".into();
+    let film = Film { width: 1280, height: 720, credit, ..film(vec![scene]) };
+    if text::credit(&film.credit, (1280, 720)).is_none() {
+        return; // no font here
+    }
     let bright = |ms| {
         let img = still(&film, ms, &tools(dir.path())).unwrap();
         let rows: Vec<u32> = img.enumerate_pixels().filter(|(.., p)| p.0[0] > 150).map(|(_, y, _)| y).collect();
@@ -50,7 +55,7 @@ fn the_credit_is_seen_at_the_end_only() {
     };
     assert_eq!(bright(4_000).0, 0);
     let (dots, lowest) = bright(7_000);
-    assert!(dots > 20 && lowest < 60, "{dots} {lowest}");
+    assert!(dots > 300 && lowest < 240, "{dots} {lowest}");
 }
 
 #[test]
@@ -79,18 +84,19 @@ fn titles_and_captions_are_readable_and_fit() {
         return; // no font here
     }
     let dir = tempfile::tempdir().unwrap();
-    let mut scene = photo(dir.path(), "a.png", (320, 180), [90, 120, 90]);
+    let mut scene = photo(dir.path(), "a.png", (1280, 720), [90, 120, 90]);
     scene.length_ms = 6_000;
     scene.caption = "A caption that is much too long for one line of this very small film, really".into();
-    let film = Film { title: "Kyoto 2026".into(), ..film(vec![scene]) };
+    let film = Film { width: 1280, height: 720, title: "Kyoto 2026".into(), ..film(vec![scene]) };
     let bright = |img: &RgbImage, rows: std::ops::Range<u32>| {
-        rows.flat_map(|y| (0..320).map(move |x| (x, y))).filter(|(x, y)| img.get_pixel(*x, *y).0[1] > 230).count()
+        rows.flat_map(|y| (0..1280).map(move |x| (x, y))).filter(|(x, y)| img.get_pixel(*x, *y).0[1] > 230).count()
     };
     let with_title = still(&film, 1_500, &tools(dir.path())).unwrap();
-    assert!(bright(&with_title, 70..110) > 60 && bright(&with_title, 135..175) > 60);
+    let (title, caption) = (bright(&with_title, 280..440), bright(&with_title, 540..700));
+    assert!(title > 1_000 && caption > 1_000, "{title} {caption}");
     let later = still(&film, 4_500, &tools(dir.path())).unwrap();
-    assert_eq!(bright(&later, 70..110), 0);
-    assert!((0..180).all(|y| close(later.get_pixel(1, y), [90, 120, 90], 3)), "nothing runs over the edge");
+    assert_eq!(bright(&later, 280..440), 0);
+    assert!((0..720).all(|y| close(later.get_pixel(1, y), [90, 120, 90], 3)), "nothing runs over the edge");
 }
 
 #[test]
