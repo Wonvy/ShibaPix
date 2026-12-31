@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.1 - 2026-12-31
+
+### English
+- Brand-new 3D Rose ShibaPix icon across desktop apps (Windows, macOS, Linux), sidebar, favicon, and installers.
+- Unified Windows NSIS installer UI with a full-bleed animated GIF hero banner, high-DPI scaling, localized Chinese shortcuts (“小柴相册”), and matching MSI banners.
+
+### 中文
+- 全面焕新 3D 玫瑰粉小柴相册（ShibaPix）应用图标、侧栏/网页图标及全平台安装包图标。
+- 升级 Windows NSIS 安装向导界面：顶部全程展示动态 GIF 横幅（支持高 DPI 自适应缩放与静态回退），并统一中文化窗口标题与「小柴相册」快捷方式，配套更新 MSI 安装横幅。
+
 ## 0.4.0 - 2026-12-31
 
 ### English

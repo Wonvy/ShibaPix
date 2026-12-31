@@ -58,8 +58,16 @@
     "windows": {
       "nsis": {
         "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "headerImage": "icons/nsis-header.bmp",
+        "sidebarImage": "icons/nsis-sidebar.bmp",
         "languages": ["SimpChinese", "English"],
-        "displayLanguageSelector": false
+        "displayLanguageSelector": false,
+        "installerHooks": "nsis/hooks.nsh"
+      },
+      "wix": {
+        "bannerPath": "icons/msi-banner.bmp",
+        "dialogImagePath": "icons/msi-dialog.bmp"
       }
     },
     "createUpdaterArtifacts": true
