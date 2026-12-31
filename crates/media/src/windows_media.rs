@@ -416,7 +416,8 @@ impl Writer {
                 kind.SetUINT64(&MF_MT_FRAME_SIZE, pair(w, h))?;
                 kind.SetUINT64(&MF_MT_FRAME_RATE, pair(fps, 1))?;
                 kind.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pair(1, 1))?;
-                kind.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
+                let matrix = if h >= 720 { MFVideoTransferMatrix_BT709 } else { MFVideoTransferMatrix_BT601 };
+                kind.SetUINT32(&MF_MT_YUV_MATRIX, matrix.0 as u32)?;
                 kind.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
                 kind.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
                 kind.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;

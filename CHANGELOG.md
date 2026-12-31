@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 - 2027-01-01
 
 ### English
 - Vlogs: pick an outing or select photos and videos, and get a short film with the best shots, a title, soft cuts, slow zooms and music. Change the order, lengths, captions and shape before you create the MP4. Needs nothing else on Windows; macOS and Linux need FFmpeg.
@@ -10,7 +10,8 @@
 - Import: drop files or folders on the window, or use the import button. They are copied into a folder of the library, sorted by month if you like and added to an album.
 - Export to folder shows its progress, can number the files and turn HEIC and RAW into JPEG.
 - AI access can also export, import and add to albums, tags and stars, once you allow it. It still cannot delete, move, rename or replace anything.
-- Fixed: cancelling a task now really stops it, and tasks show their progress.
+- Real-time face clustering: newly recognised faces are grouped into People incrementally during scanning and unclustered faces from interrupted scans recover automatically on startup.
+- Fixed: cancelling a task now really stops it (including on non-UTF-8 Windows locales), and tasks show their progress.
 - Fixed: copying or moving to another storage no longer replaces a different file with the same name there.
 - Fixed: a scan asked for shortly after the start is no longer skipped, which left new photos missing until the next scan.
 - Fixed: the same person could appear twice when faces were grouped from two places at once.
@@ -23,7 +24,8 @@
 - 导入：把文件或文件夹拖到窗口里，或点导入按钮。文件会复制到图库的文件夹里，可以按月份存放，并加入相册。
 - “导出到文件夹”会显示进度，可以给文件编号，也可以把 HEIC 和 RAW 转成 JPEG。
 - AI 助手在你允许后，还能导出、导入、加入相册、加标签和星级；仍然不能删除、移动、改名或覆盖任何文件。
-- 修复：取消任务现在会真正停下来，任务会显示进度。
+- 人脸识别实时聚类：扫描过程中会边识别边增量分组并在人物页即时刷新，中断扫描遗留的未归类人脸启动时自动补齐聚类。
+- 修复：取消任务现在会真正停下来（兼容中文 Windows 命令行输出编码），任务会显示进度。
 - 修复：复制或迁移到其他存储时，不再覆盖那里同名的其他文件。
 - 修复：刚启动时要求的扫描不再被跳过；以前新照片可能要等下一次扫描才出现。
 - 修复：同时从两处给人脸分组时，同一个人不会再变成两个人。

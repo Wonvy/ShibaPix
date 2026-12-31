@@ -10,9 +10,9 @@ use image::RgbImage;
 const FONTS: &[&str] = &["msyhbd.ttc", "msyh.ttc", "DENGB.TTF", "simhei.ttf", "seguisb.ttf", "segoeui.ttf", "arial.ttf"];
 #[cfg(target_os = "macos")]
 const FONTS: &[&str] = &[
-    "/System/Library/Fonts/PingFang.ttc",
-    "/System/Library/Fonts/Hiragino Sans GB.ttc",
     "/System/Library/Fonts/STHeiti Medium.ttc",
+    "/System/Library/Fonts/Hiragino Sans GB.ttc",
+    "/System/Library/Fonts/PingFang.ttc",
     "/System/Library/Fonts/Helvetica.ttc",
 ];
 #[cfg(not(any(windows, target_os = "macos")))]

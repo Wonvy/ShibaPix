@@ -62,9 +62,21 @@ pub fn run_stoppable(
     });
     let (send, lines) = channel::<String>();
     std::thread::spawn(move || {
-        for line in out.map(BufReader::new).into_iter().flat_map(|o| o.lines().map_while(|l| l.ok())) {
-            if send.send(line).is_err() {
-                break;
+        let Some(out) = out else { return };
+        let mut reader = BufReader::new(out);
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            match reader.read_until(b'\n', &mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    let line = String::from_utf8_lossy(&buf)
+                        .trim_end_matches(&['\r', '\n'][..])
+                        .to_string();
+                    if send.send(line).is_err() {
+                        break;
+                    }
+                }
             }
         }
     });

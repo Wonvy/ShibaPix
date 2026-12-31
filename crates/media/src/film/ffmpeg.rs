@@ -119,13 +119,14 @@ impl Writer {
         let ffmpeg = binary(tools)?;
         let sound = Sound(out.with_extension("sound"));
         std::fs::write(&sound.0, pcm.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>())?;
+        let cs = if h >= 720 { "bt709" } else { "smpte170m" };
         let mut child = tool_command(ffmpeg)
-            .args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "nv12", "-color_range", "tv", "-colorspace", "bt709"])
+            .args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "nv12", "-color_range", "tv", "-colorspace", cs])
             .args(["-s", &format!("{w}x{h}"), "-r", &FPS.to_string(), "-i", "pipe:0"])
             .args(["-f", "s16le", "-ar", &RATE.to_string(), "-ac", "2", "-i"])
             .arg(&sound.0)
             .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p"])
-            .args(["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"])
+            .args(["-colorspace", cs, "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"])
             .args(["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-f", "mp4"])
             .arg(out)
             .stdin(Stdio::piped())

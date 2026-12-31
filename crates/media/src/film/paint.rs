@@ -114,16 +114,20 @@ pub fn blend(under: &mut RgbImage, over: &RgbImage, part: f32) {
     });
 }
 
-/// Brightness of every pixel, then colour of every four, as HD video has them (BT.709, 16 to 235).
+/// Brightness of every pixel, then colour of every four (16 to 235: BT.709 for HD, BT.601 for SD).
 pub fn to_nv12(img: &RgbImage, out: &mut Vec<u8>) {
     let (w, h) = (img.width() as usize, img.height() as usize);
     out.resize(w * h * 3 / 2, 0);
     let (light, color) = out.split_at_mut(w * h);
     let row = w * 3;
+    let hd = h >= 720;
+    let (yr, yg, yb) = if hd { (47, 157, 16) } else { (66, 129, 25) };
+    let (ur, ug, ub) = if hd { (-26, -86, 112) } else { (-38, -74, 112) };
+    let (vr, vg, vb) = if hd { (112, -102, -10) } else { (112, -94, -18) };
     light.par_chunks_mut(w).zip(img.par_chunks(row)).for_each(|(line, rgb)| {
         for (y, p) in line.iter_mut().zip(rgb.chunks_exact(3)) {
             let (r, g, b) = (i32::from(p[0]), i32::from(p[1]), i32::from(p[2]));
-            *y = (16 + ((47 * r + 157 * g + 16 * b + 128) >> 8)) as u8;
+            *y = (16 + ((yr * r + yg * g + yb * b + 128) >> 8)) as u8;
         }
     });
     color.par_chunks_mut(w).zip(img.par_chunks(row * 2)).for_each(|(line, rgb)| {
@@ -131,8 +135,8 @@ pub fn to_nv12(img: &RgbImage, out: &mut Vec<u8>) {
         for ((uv, a), b) in line.chunks_exact_mut(2).zip(upper.chunks_exact(6)).zip(lower.chunks_exact(6)) {
             let sum = |i: usize| i32::from(a[i]) + i32::from(a[i + 3]) + i32::from(b[i]) + i32::from(b[i + 3]);
             let (r, g, b) = (sum(0), sum(1), sum(2));
-            uv[0] = (128 + ((-26 * r - 86 * g + 112 * b + 512) >> 10)) as u8;
-            uv[1] = (128 + ((112 * r - 102 * g - 10 * b + 512) >> 10)) as u8;
+            uv[0] = (128 + ((ur * r + ug * g + ub * b + 512) >> 10)) as u8;
+            uv[1] = (128 + ((vr * r + vg * g + vb * b + 512) >> 10)) as u8;
         }
     });
 }
