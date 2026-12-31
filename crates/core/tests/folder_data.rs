@@ -72,14 +72,14 @@ async fn computers_share_marks_through_the_folder() {
     two.sync();
     one.sync();
     assert_eq!(one.item("a.jpg").rating, 5, "without news of its own it leaves the disk alone");
-    one.core.sync_all_folders(false).unwrap();
+    one.core.sync_all_folders().unwrap();
     assert_eq!((one.item("a.jpg").rating, one.item("b.jpg").rating), (0, 3));
     assert!(std::fs::metadata(own).unwrap().modified().unwrap() > written);
     let times = || files(root).iter().map(|f| std::fs::metadata(f).unwrap().modified().unwrap()).collect::<Vec<_>>();
     let before = times();
-    one.core.sync_all_folders(false).unwrap();
-    two.core.sync_all_folders(false).unwrap();
-    one.core.sync_all_folders(false).unwrap();
+    one.core.sync_all_folders().unwrap();
+    two.core.sync_all_folders().unwrap();
+    one.core.sync_all_folders().unwrap();
     assert_eq!(times(), before, "once they agree, nobody writes any more");
 
     let status = one.core.rpc("folder_data.status", json!({})).await.unwrap();
@@ -90,7 +90,7 @@ async fn computers_share_marks_through_the_folder() {
     one.core.rpc("settings.set", json!({ "key": "folder_data", "value": false })).await.unwrap();
     one.rate("a.jpg", 1);
     one.sync();
-    one.core.sync_all_folders(false).unwrap();
+    one.core.sync_all_folders().unwrap();
     assert_eq!(times(), before, "switched off");
 }
 
@@ -110,7 +110,7 @@ async fn a_new_or_restored_library_loses_nothing() {
     let backups = one.core.backup_status().unwrap().files;
     one.core.restore_backup(&backups[0].path).unwrap();
     assert_eq!(one.item("a.jpg").rating, 2);
-    one.core.sync_all_folders(false).unwrap();
+    one.core.sync_all_folders().unwrap();
     assert_eq!(one.item("a.jpg").rating, 2);
     let two = pc(root).await;
     assert_eq!(two.item("a.jpg").rating, 2);
@@ -122,7 +122,7 @@ async fn a_new_or_restored_library_loses_nothing() {
     drop(file);
     one.core.store.lock().unwrap().remove_storage(&one.sid).unwrap();
     one.sid = connect(&one.core, root);
-    one.core.sync_all_folders(false).unwrap();
+    one.core.sync_all_folders().unwrap();
     assert_eq!(files(root).len(), 2, "not before the first scan");
     one.core.scan_storage(&one.sid).await.unwrap();
     assert_eq!(one.item("a.jpg").rating, 2, "back after removing and adding the folder");
@@ -138,7 +138,7 @@ async fn a_new_or_restored_library_loses_nothing() {
     // A damaged file of another computer is no reason to stop.
     std::fs::write(root.join(".shibapix/library-00000000.db"), "junk").unwrap();
     one.rate("a.jpg", 5);
-    one.core.sync_all_folders(false).unwrap();
-    two.core.sync_all_folders(false).unwrap();
+    one.core.sync_all_folders().unwrap();
+    two.core.sync_all_folders().unwrap();
     assert_eq!(two.item("a.jpg").rating, 5);
 }

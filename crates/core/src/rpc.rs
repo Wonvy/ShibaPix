@@ -357,7 +357,7 @@ impl Core {
                 Ok(serde_json::to_value(status)?)
             }
             "folder_data.sync" => {
-                let ok = self.in_background(|core| core.sync_all_folders(false)).await?;
+                let ok = self.in_background(|core| core.sync_all_folders()).await?;
                 Ok(json!({ "ok": ok }))
             }
             "backup.inspect" => {

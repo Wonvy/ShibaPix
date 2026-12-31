@@ -48,6 +48,13 @@ pub(crate) struct Pace {
     failed: Option<Instant>,
 }
 
+struct Synced {
+    /// Without problems.
+    fine: bool,
+    /// None was left out for now.
+    complete: bool,
+}
+
 #[derive(Debug, Serialize)]
 pub struct FolderDataStatus {
     pub on: bool,
@@ -277,19 +284,25 @@ impl Core {
     }
 
     /// Every folder, right now. Problems are told in the status.
-    pub fn sync_all_folders(&self, quick: bool) -> Result<bool> {
+    pub fn sync_all_folders(&self) -> Result<bool> {
+        Ok(self.sync_folders(false)?.fine)
+    }
+
+    fn sync_folders(&self, quick: bool) -> Result<Synced> {
         let storages = self.reader.lock().unwrap().list_storages()?;
-        let mut fine = true;
+        let (mut fine, mut complete) = (true, true);
         for storage in storages.iter().filter(|s| takes_part(s)) {
-            if self.scanning.lock().unwrap().contains(&storage.id) {
-                continue; // does it itself at the end
+            // While photos keep coming in, saving can wait, unless somebody asked for it.
+            if quick && self.scanning.lock().unwrap().contains(&storage.id) {
+                complete = false;
+                continue;
             }
             if let Err(e) = self.sync_folder(&storage.id, quick) {
                 tracing::warn!("Could not save to {}: {e}", storage.root_path);
                 fine = false;
             }
         }
-        Ok(fine)
+        Ok(Synced { fine, complete })
     }
 
     /// Saves once nobody has changed anything for a moment.
@@ -312,10 +325,16 @@ impl Core {
                 }
             }
         }
-        let fine = self.sync_all_folders(true)?;
+        let Synced { fine, complete } = self.sync_folders(true)?;
         let mark = self.reader.lock().unwrap().edits_mark()?;
         let failed = (!fine).then(Instant::now);
-        *self.folder_pace.lock().unwrap() = Pace { seen: Some(mark), done: Some(mark), since: None, failed };
+        *self.folder_pace.lock().unwrap() = Pace {
+            seen: Some(mark),
+            // What had to wait is made up for the next time.
+            done: complete.then_some(mark),
+            since: None,
+            failed,
+        };
         Ok(())
     }
 
@@ -333,5 +352,39 @@ impl Core {
                 .await;
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shibapix_store::NewStorage;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn what_waits_for_a_scan_is_saved_later() {
+        let (data, share) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(share.path().join("a.jpg"), "x").unwrap();
+        let core = Core::open(data.path().into()).unwrap();
+        let root_path = share.path().to_string_lossy().into_owned();
+        let input = NewStorage { name: "nas".into(), kind: StorageKind::Nas, root_path, config: json!({}) };
+        let sid = core.store.lock().unwrap().add_storage(input).unwrap().id;
+        core.scan_storage(&sid).await.unwrap();
+        let id = core.reader.lock().unwrap().list_media(&Default::default()).unwrap()[0].id.clone();
+        let rate = |stars| core.store.lock().unwrap().set_rating(&[id.clone()], stars).unwrap();
+        let saved = || core.folder_states.lock().unwrap()[&sid].digest.clone();
+
+        rate(3);
+        core.scanning.lock().unwrap().insert(sid.clone());
+        core.folder_data_tick().unwrap();
+        assert_eq!(saved(), None, "busy with a scan");
+        core.scanning.lock().unwrap().remove(&sid);
+        core.folder_data_tick().unwrap();
+        let first = saved();
+        assert!(first.is_some(), "made up for without another change");
+
+        rate(4);
+        core.scanning.lock().unwrap().insert(sid.clone());
+        core.sync_all_folders().unwrap();
+        assert_ne!(saved(), first, "at once if somebody asks for it");
     }
 }
