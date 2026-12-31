@@ -5235,7 +5235,7 @@ dependencies = [
 
 [[package]]
 name = "shibapix-core"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "argon2",
  "axum",
@@ -5266,7 +5266,7 @@ dependencies = [
 
 [[package]]
 name = "shibapix-desktop"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -5286,7 +5286,7 @@ dependencies = [
 
 [[package]]
 name = "shibapix-faces"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "futures-util",
  "image",
@@ -5302,7 +5302,7 @@ dependencies = [
 
 [[package]]
 name = "shibapix-media"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "fast_image_resize",
@@ -5326,7 +5326,7 @@ dependencies = [
 
 [[package]]
 name = "shibapix-storage"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "hex",
@@ -5344,7 +5344,7 @@ dependencies = [
 
 [[package]]
 name = "shibapix-store"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "rusqlite",
