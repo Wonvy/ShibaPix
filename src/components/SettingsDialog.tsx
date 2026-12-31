@@ -1,5 +1,6 @@
 import {
   Check,
+  DatabaseBackup,
   Download,
   Film,
   FolderOpen,
@@ -22,6 +23,7 @@ import { useLangPacks } from "../lib/langPacks";
 import { formatSize, pickFile, revealInDir, saveTextFile } from "../lib/platform";
 import { type LangPref, type SettingsTab, type ThemePref, useUi } from "../lib/store";
 import { checkForUpdate, useUpdater } from "../lib/updater";
+import { BackupSettings } from "./BackupSettings";
 import { toast } from "./Toast";
 import {
   Badge,
@@ -87,6 +89,7 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
     { id: "language", label: t("settings.language"), icon: Languages },
     { id: "media", label: t("settings.media"), icon: Film },
     { id: "faces", label: t("settings.faces"), icon: ScanFace },
+    { id: "backup", label: t("backup.title"), icon: DatabaseBackup },
     { id: "cache", label: t("settings.cache"), icon: HardDrive },
     { id: "about", label: t("settings.about"), icon: Info },
   ];
@@ -416,6 +419,8 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
               </div>
             </div>
           )}
+
+          {tab === "backup" && <BackupSettings />}
 
           {tab === "cache" && (
             <div>

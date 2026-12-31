@@ -53,6 +53,7 @@ fn orientation_of(bytes: &[u8]) -> u32 {
         .read_from_container(&mut std::io::Cursor::new(bytes))
         .ok()
         .and_then(|exif| exif.get_field(Tag::Orientation, In::PRIMARY)?.value.get_uint(0))
+        .or_else(|| crate::edit::raw_orientation(bytes))
         .unwrap_or(1)
 }
 

@@ -1,12 +1,14 @@
 import {
   ChevronLeft,
   ChevronRight,
+  CircleDot,
   Columns2,
   Heart,
   ImagePlus,
   Info,
   Maximize2,
   Play,
+  SlidersHorizontal,
   ScanFace,
   X,
   ZoomIn,
@@ -27,6 +29,7 @@ import { formatDateTime } from "../lib/format";
 import { useLang, useT } from "../lib/i18n";
 import { formatDuration, formatSize, hasWindowControls, WINDOW_CONTROLS_WIDTH } from "../lib/platform";
 import { useUi } from "../lib/store";
+import { LiveClip } from "./LivePhoto";
 import { PhotoInfoPanel } from "./PhotoInfoPanel";
 import { toast } from "./Toast";
 import { Button, cx, IconButton, isPageShortcut, Modal, Select, StarRating, TextInput } from "./ui";
@@ -51,7 +54,8 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
   const setInfoOpen = useUi((s) => s.setInfoOpen);
   const startSlideshow = useUi((s) => s.startSlideshow);
   const openStudio = useUi((s) => s.openStudio);
-  const covered = useUi((s) => s.slideshow !== null || s.studio !== null);
+  const openEditor = useUi((s) => s.openEditor);
+  const covered = useUi((s) => s.slideshow !== null || s.studio !== null || s.editing !== null);
 
   const index = useMemo(() => items.findIndex((x) => x.id === mediaId), [items, mediaId]);
   const item = index >= 0 ? items[index] : null;
@@ -63,6 +67,23 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
     else if (mediaId) openLightbox(items[Math.min(lastIndex.current, items.length - 1)]?.id ?? null);
     else lastIndex.current = -1;
   }, [index, mediaId, items, openLightbox]);
+
+  const [live, setLive] = useState(false);
+  const [livePlaying, setLivePlaying] = useState(false);
+  useEffect(() => {
+    setLivePlaying(false);
+    setLive(Boolean(item?.live));
+    if (!item || item.live || item.format !== "jpeg") return;
+    // Photos read by an older version may have a clip nobody looked for yet.
+    let alive = true;
+    void api
+      .checkLive(item.id)
+      .then((r) => alive && setLive(r.live))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [item?.id, item?.live, item?.format]);
 
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
@@ -148,6 +169,10 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
         onRate([item.id], Number(e.key));
       } else if (e.key.toLowerCase() === "s" && item.media_type === "image") {
         openStudio([item.id]);
+      } else if (e.key.toLowerCase() === "e" && item.media_type === "image") {
+        openEditor(item.id);
+      } else if (e.key.toLowerCase() === "l" && live) {
+        setLivePlaying((v) => !v);
       } else if (e.key === "Delete") {
         onDelete([item.id]);
       }
@@ -165,6 +190,8 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
     onRate,
     onDelete,
     openStudio,
+    openEditor,
+    live,
     setInfoOpen,
     startSlideshow,
   ]);
@@ -264,6 +291,21 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
             </IconButton>
           )}
 
+          {live && (
+            <button
+              type="button"
+              aria-pressed={livePlaying}
+              title={`${t("live.play")} (L)`}
+              onClick={() => setLivePlaying((v) => !v)}
+              className={cx(
+                "mr-1 flex h-7 items-center gap-1 rounded-full px-2.5 text-[11.5px] font-medium tracking-wide text-white transition",
+                livePlaying ? "bg-accent-strong" : "bg-white/15 hover:bg-white/25",
+              )}
+            >
+              <CircleDot size={13} /> LIVE
+            </button>
+          )}
+
           <IconButton
             label={t("slideshow.start")}
             shortcut="P"
@@ -272,6 +314,17 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
           >
             <Play size={15} />
           </IconButton>
+
+          {item.media_type === "image" && (
+            <IconButton
+              label={t("edit.title")}
+              shortcut="E"
+              onClick={() => openEditor(item.id)}
+              className="text-white/80 hover:bg-white/10 hover:text-white"
+            >
+              <SlidersHorizontal size={15} />
+            </IconButton>
+          )}
 
           {item.media_type === "image" && (
             <IconButton
@@ -467,7 +520,9 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
                 background: `url("${thumbUrl(item.id)}") center / 100% 100% no-repeat`,
               }}
             />
+            {livePlaying && <LiveClip item={item} onEnd={() => setLivePlaying(false)} />}
             {showFaces &&
+              !livePlaying &&
               faces.map((f) => (
                 <button
                   key={f.id}

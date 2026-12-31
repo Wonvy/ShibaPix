@@ -10,6 +10,7 @@ use shibapix_store::{FoundFile, MetaUpdate, PendingFile, classify_source};
 use uuid::Uuid;
 use walkdir::{DirEntry, WalkDir};
 
+use crate::live::says_motion_photo;
 use crate::resolve_binary;
 
 const IGNORED_DIRS: &[&str] = &[
@@ -102,23 +103,38 @@ pub fn discover_files(root: &Path, mut on_file: impl FnMut(FoundFile)) -> std::i
             report.unreadable.push(rel_path);
             continue;
         };
-        on_file(FoundFile {
-            id: Uuid::new_v4().to_string(),
-            abs_path: path.to_string_lossy().to_string(),
-            file_name: entry.file_name().to_string_lossy().to_string(),
-            rel_path,
-            media_type,
-            format,
-            mime_type,
-            size_bytes: meta.len() as i64,
-            modified_at: meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_secs() as i64),
-        });
+        on_file(found_file(rel_path, path, (media_type, format, mime_type), &meta));
     }
     Ok(report)
+}
+
+/// A single file of a storage, if it is one the library shows.
+pub fn look_at_file(root: &Path, path: &Path) -> Option<FoundFile> {
+    let class = path.extension().and_then(|s| s.to_str()).and_then(classify_extension)?;
+    Some(found_file(rel_path_of(root, path), path, class, &path.metadata().ok()?))
+}
+
+fn found_file(
+    rel_path: String,
+    path: &Path,
+    (media_type, format, mime_type): (&'static str, &'static str, &'static str),
+    meta: &std::fs::Metadata,
+) -> FoundFile {
+    FoundFile {
+        id: Uuid::new_v4().to_string(),
+        abs_path: path.to_string_lossy().to_string(),
+        file_name: path.file_name().unwrap_or_default().to_string_lossy().to_string(),
+        rel_path,
+        media_type,
+        format,
+        mime_type,
+        size_bytes: meta.len() as i64,
+        modified_at: meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_secs() as i64),
+    }
 }
 
 /// Bytes read from the start of an image for its metadata; enough for nearly every camera file.
@@ -152,6 +168,11 @@ pub(crate) fn read_exif(path: &Path, format: &str, head: &[u8]) -> Option<exif::
         }
     }
     exif::Reader::new().read_from_container(&mut BufReader::new(File::open(path).ok()?)).ok()
+}
+
+/// When a picture was taken, if the file says so.
+pub fn picture_date(path: &Path, format: &str) -> Option<i64> {
+    parse_exif(&read_exif(path, format, &read_head(path, HEAD_BYTES).ok()?)?).taken_at
 }
 
 #[derive(Default)]
@@ -443,6 +464,7 @@ pub fn read_metadata(file: &PendingFile, custom_ffmpeg: Option<&str>) -> std::io
             }
         }
         out.taken_at = info.taken_at.unwrap_or(file.modified_at);
+        out.embedded_clip = file.format == "jpeg" && says_motion_photo(&head);
         out.camera_make = info.camera_make;
         out.camera_model = info.camera_model;
         out.lens_model = info.lens_model;

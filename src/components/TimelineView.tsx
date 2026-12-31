@@ -2,6 +2,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ArrowRightLeft,
   Check,
+  CircleDot,
   Copy,
   FolderHeart,
   FolderInput,
@@ -14,8 +15,10 @@ import {
   Minimize2,
   Pencil,
   Play,
+  SlidersHorizontal,
   Sparkles,
   Star,
+  Tag,
   Trash2,
   X,
 } from "lucide-react";
@@ -23,8 +26,11 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { api, type GridItem, thumbUrl } from "../lib/api";
 import { groupMediaByDay } from "../lib/format";
 import { useLang, useT } from "../lib/i18n";
+import { dayStart, dayValue } from "../lib/filters";
+import { type Memory, onThisDay } from "../lib/memories";
 import { formatDuration, formatSize, revealInDir } from "../lib/platform";
 import { useUi } from "../lib/store";
+import { TagManager } from "./TagEditor";
 import { Button, ContextItem, ContextMenu, ContextSeparator, cx, EmptyState, IconButton, isPageShortcut, StarRating } from "./ui";
 
 interface TimelineViewProps {
@@ -34,13 +40,14 @@ interface TimelineViewProps {
   onQuickAddLocal: () => void;
   onOpenAddStorage: () => void;
   onToggleFavorite: (ids: string[], favorite: boolean) => void;
-  onBatchAction: (action: "album" | "compress" | "transfer" | "rename" | "move" | "copy" | "delete", ids: string[]) => void;
+  onBatchAction: (action: "album" | "compress" | "transfer" | "rename" | "move" | "copy" | "delete" | "tags", ids: string[]) => void;
   onRate: (ids: string[], rating: number) => void;
   onOpenStudio: (ids: string[]) => void;
   onPlay: (ids: string[]) => void;
 }
 
 type VirtualRow =
+  | { kind: "memories"; key: string; memories: Memory[] }
   | { kind: "header"; key: string; label: string; year: number; month: number; itemIds: string[] }
   | {
       kind: "photos";
@@ -50,6 +57,8 @@ type VirtualRow =
     };
 
 const GAP = 5;
+const MEMORIES_HEIGHT = 168;
+const pad = (n: number) => String(n).padStart(2, "0");
 
 export function TimelineView({
   items,
@@ -76,6 +85,19 @@ export function TimelineView({
   const clearFilters = useUi((s) => s.clearFilters);
   const categoryFilter = useUi((s) => s.categoryFilter);
   const ratingFilter = useUi((s) => s.ratingFilter);
+  const more = useUi((s) => s.moreFilters);
+  const filterNames = [
+    categoryFilter !== "all" && t(`category.${categoryFilter}`),
+    ratingFilter > 0 && t(ratingFilter === 5 ? "rating.exact" : "rating.atLeast", { n: ratingFilter }),
+    more.tag && `#${more.tag}`,
+    more.camera,
+    more.lens,
+    more.on_day && t("memories.onDay", { day: more.on_day.replace("-", "/") }),
+    (more.taken_from !== undefined || more.taken_to !== undefined) &&
+      `${dayValue(more.taken_from)} – ${dayValue(more.taken_to, -1)}`,
+    more.min_size && t("filter.larger", { size: formatSize(more.min_size) }),
+  ].filter(Boolean);
+  const filtered = filterNames.length > 0;
   const setInfoOpen = useUi((s) => s.setInfoOpen);
 
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -95,10 +117,15 @@ export function TimelineView({
   }, []);
 
   const totalBytes = useMemo(
-    () => (categoryFilter === "all" && !ratingFilter ? 0 : items.reduce((sum, m) => sum + m.size_bytes, 0)),
-    [items, categoryFilter, ratingFilter],
+    () => (!filtered ? 0 : items.reduce((sum, m) => sum + m.size_bytes, 0)),
+    [items, filtered],
   );
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+
+  const wholeLibrary = useUi(
+    (s) => s.activeView === "timeline" && !s.activeStorageId && !s.searchQuery.trim() && s.mediaTypeFilter === "all" && s.formatFilter === "all",
+  );
+  const memories = useMemo(() => (wholeLibrary && !filtered ? onThisDay(items, new Date()) : []), [items, wholeLibrary, filtered]);
 
   // Compute virtualized justified / square rows grouped by day
   const { rows, monthAnchors } = useMemo(() => {
@@ -107,6 +134,7 @@ export function TimelineView({
     const anchors: { label: string; year: number; month: number; rowIndex: number }[] = [];
     const seenYm = new Set<string>();
     const availW = Math.max(300, containerWidth);
+    if (memories.length > 0) out.push({ kind: "memories", key: "memories", memories });
 
     for (const g of groups) {
       const ymKey = `${g.year}-${g.month}`;
@@ -181,13 +209,14 @@ export function TimelineView({
       }
     }
     return { rows: out, monthAnchors: anchors };
-  }, [items, lang, containerWidth, gridMode, gridSize]);
+  }, [items, memories, lang, containerWidth, gridMode, gridSize]);
 
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: (i) => {
       const r = rows[i];
+      if (r?.kind === "memories") return MEMORIES_HEIGHT;
       return r?.kind === "header" ? 42 : (r?.height ?? gridSize + GAP);
     },
     overscan: 6,
@@ -228,6 +257,9 @@ export function TimelineView({
       } else if (key === "delete") {
         if (ids.length === 0) return;
         act.onBatchAction("delete", ids);
+      } else if (key === "t") {
+        if (ids.length === 0) return;
+        act.onBatchAction("tags", ids);
       } else if (key === "s") {
         if (ids.length === 0) return;
         act.onOpenStudio(ids);
@@ -319,6 +351,14 @@ export function TimelineView({
       <ContextItem onSelect={() => onBatchAction("album", targetIds)}>
         <FolderHeart size={14} /> {t("batch.addToAlbum")}
       </ContextItem>
+      <ContextItem onSelect={() => onBatchAction("tags", targetIds)}>
+        <Tag size={14} /> {t("tags.edit")}
+      </ContextItem>
+      {menuItem.media_type === "image" && (
+        <ContextItem onSelect={() => useUi.getState().openEditor(menuItem.id)}>
+          <SlidersHorizontal size={14} /> {t("edit.title")}
+        </ContextItem>
+      )}
       <ContextItem onSelect={() => onOpenStudio(targetIds)}>
         <ImagePlus size={14} /> {t("studio.open")}
       </ContextItem>
@@ -381,20 +421,16 @@ export function TimelineView({
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      {(categoryFilter !== "all" || ratingFilter > 0) && (
+      {filtered && (
         <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 px-6 pb-2 text-[12.5px]">
           <span className="font-medium text-fg">
-            {[
-              categoryFilter !== "all" && t(`category.${categoryFilter}`),
-              ratingFilter > 0 && t(ratingFilter === 5 ? "rating.exact" : "rating.atLeast", { n: ratingFilter }),
-            ]
-              .filter(Boolean)
-              .join(" · ")}
+            {filterNames.join(" · ")}
           </span>
           <span className="tabular text-fg-3">
             {t("category.summary", { n: items.length, size: formatSize(totalBytes) })}
           </span>
           <span className="min-w-0 flex-1 basis-60 text-[12px] text-fg-3">{categoryFilter !== "all" && t("category.hint")}</span>
+          {more.tag && <TagManager tag={more.tag} />}
           <Button size="sm" onClick={() => setSelectedIds(items.map((m) => m.id))}>
             {t("topbar.selectAll")}
           </Button>
@@ -421,6 +457,17 @@ export function TimelineView({
           {virtualizer.getVirtualItems().map((vRow) => {
             const row = rows[vRow.index];
             if (!row) return null;
+
+            if (row.kind === "memories") {
+              return (
+                <div
+                  key={row.key}
+                  style={{ position: "absolute", top: 0, left: 0, width: "100%", height: vRow.size, transform: `translateY(${vRow.start}px)` }}
+                >
+                  <Memories memories={row.memories} />
+                </div>
+              );
+            }
 
             if (row.kind === "header") {
               const allSelected = row.itemIds.every((id) => selectedSet.has(id));
@@ -545,6 +592,9 @@ export function TimelineView({
           <IconButton label={t("batch.addToAlbum")} onClick={() => onBatchAction("album", selectedIds)}>
             <FolderHeart size={15} />
           </IconButton>
+          <IconButton label={t("tags.edit")} shortcut="T" onClick={() => onBatchAction("tags", selectedIds)}>
+            <Tag size={15} />
+          </IconButton>
           <IconButton label={t("studio.open")} shortcut="S" onClick={() => onOpenStudio(selectedIds)}>
             <ImagePlus size={15} />
           </IconButton>
@@ -659,6 +709,11 @@ const Tile = memo(function Tile({
       {/* Format / Compressed / Video duration pills */}
       <div className="pointer-events-none absolute bottom-1.5 left-1.5 right-1.5 flex items-center justify-between gap-1">
         <div className="flex items-center gap-1">
+          {item.live && (
+            <span className="flex items-center rounded bg-black/45 px-1 py-1 text-white" title="LIVE">
+              <CircleDot size={10} />
+            </span>
+          )}
           {item.rating > 0 && (
             <span className="tabular flex items-center gap-0.5 rounded bg-black/45 px-1.5 py-0.5 text-[10.5px] font-medium text-white">
               {item.rating}
@@ -686,6 +741,52 @@ const Tile = memo(function Tile({
     </div>
   );
 });
+
+/** This day in earlier years, above the newest photos. */
+function Memories({ memories }: { memories: Memory[] }) {
+  const t = useT();
+  const setMoreFilters = useUi((s) => s.setMoreFilters);
+  const now = new Date();
+  const day = `${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  return (
+    <section aria-label={t("memories.title")} className="pt-3">
+      <div className="mb-2 flex items-baseline gap-3">
+        <h2 className="text-[13px] font-medium text-fg">{t("memories.title")}</h2>
+        {memories.length > 1 && (
+          <button type="button" className="text-[12px] text-fg-3 hover:text-accent" onClick={() => setMoreFilters({ on_day: day })}>
+            {t("memories.all")}
+          </button>
+        )}
+      </div>
+      <div className="no-scrollbar flex gap-2.5 overflow-x-auto">
+        {memories.map((m) => (
+          <button
+            key={m.year}
+            type="button"
+            onClick={() => {
+              const value = `${m.year}-${day}`;
+              setMoreFilters({ taken_from: dayStart(value), taken_to: dayStart(value, 1) });
+            }}
+            className="group relative h-[116px] w-[164px] shrink-0 overflow-hidden rounded-xl bg-surface text-left"
+          >
+            <img
+              src={thumbUrl(m.items[0]!.id)}
+              alt=""
+              className="size-full object-cover transition-transform duration-300 group-hover:scale-105"
+            />
+            <span className="absolute inset-0 bg-gradient-to-t from-black/60 via-black/5 to-transparent" />
+            <span className="absolute inset-x-3 bottom-2.5 flex items-baseline justify-between text-white">
+              <span className="text-[13px] font-semibold">{t(m.ago === 1 ? "memories.lastYear" : "memories.yearsAgo", { n: m.ago })}</span>
+              <span className="tabular text-[11.5px] text-white/80">
+                {m.year} · {m.items.length}
+              </span>
+            </span>
+          </button>
+        ))}
+      </div>
+    </section>
+  );
+}
 
 /** Small thumbnail at once; for large tiles the sharper one on top, kept once it is there. */
 function Thumb({ item, sharp }: { item: GridItem; sharp: boolean }) {

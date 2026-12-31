@@ -110,6 +110,14 @@ pub struct MediaFilter {
     pub query: Option<String>,
     pub year: Option<i32>,
     pub month: Option<i32>,
+    pub tag: Option<String>,
+    pub camera: Option<String>,
+    pub lens: Option<String>,
+    /// Unix seconds, from inclusive to exclusive.
+    pub taken_from: Option<i64>,
+    pub taken_to: Option<i64>,
+    /// "MM-DD" of any year.
+    pub on_day: Option<String>,
     /// "taken_desc" | "taken_asc" | "size_desc" | "name_asc"
     pub sort: Option<String>,
     pub limit: Option<i64>,
@@ -145,6 +153,8 @@ pub struct Album {
     pub item_count: i64,
     pub created_at: i64,
     pub updated_at: i64,
+    /// Set for albums that fill themselves with what matches.
+    pub rules: Option<MediaFilter>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -224,6 +234,8 @@ pub struct FormatBreakdown {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SpaceStats {
+    /// Photos in the recycle bin.
+    pub trash_count: i64,
     pub total_items: i64,
     pub image_count: i64,
     pub video_count: i64,

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { type Album, api, type GridItem, type StorageLocation } from "../lib/api";
 import { previewRename } from "../lib/format";
 import { useT } from "../lib/i18n";
+import { TagEditor } from "./TagEditor";
 import { toast } from "./Toast";
 import { Button, Field, Modal, Select, TextInput } from "./ui";
 
@@ -10,6 +11,7 @@ export type BatchModalState =
   | { kind: "rename"; ids: string[] }
   | { kind: "transfer"; ids: string[] }
   | { kind: "delete"; ids: string[] }
+  | { kind: "tags"; ids: string[] }
   | null;
 
 interface BatchDialogsProps {
@@ -24,11 +26,12 @@ interface BatchDialogsProps {
 export function BatchDialogs({
   modal,
   items,
-  albums,
+  albums: allAlbums,
   storages,
   onClose,
   onDone,
 }: BatchDialogsProps) {
+  const albums = allAlbums.filter((a) => !a.rules);
   const t = useT();
   const [albumId, setAlbumId] = useState(albums[0]?.id ?? "__new__");
   const [newAlbumName, setNewAlbumName] = useState("");
@@ -99,7 +102,7 @@ export function BatchDialogs({
     try {
       const res = await api.batchDelete(modal.ids, deleteMode);
       if (res.succeeded > 0) {
-        toast(t(res.nas_trashed > 0 ? "delete.doneNas" : "delete.done", { n: res.succeeded }));
+        toast(t(deleteMode !== "trash" || res.system_bin > 0 ? "delete.done" : "delete.doneTrash", { n: res.succeeded }));
       }
       if (res.failed.length > 0) {
         toast(t("delete.failed", { n: res.failed.length, error: res.failed[0] ?? "" }), "error");
@@ -149,6 +152,24 @@ export function BatchDialogs({
             />
           )}
         </div>
+      </Modal>
+    );
+  }
+
+  if (modal.kind === "tags") {
+    return (
+      <Modal
+        open
+        onClose={onClose}
+        title={t("tags.title", { n: modal.ids.length })}
+        width="max-w-sm"
+        footer={
+          <Button variant="primary" onClick={onClose}>
+            {t("common.done")}
+          </Button>
+        }
+      >
+        <TagEditor ids={modal.ids} autoFocus />
       </Modal>
     );
   }
@@ -278,8 +299,8 @@ export function BatchDialogs({
             <span className={val === "permanent" ? "text-danger" : "text-fg"}>{label}</span>
           </label>
         ))}
-        {deleteMode === "trash" && storages.some((s) => s.kind === "nas" || /^[\\/]{2}/.test(s.root_path)) && (
-          <p className="px-1 text-[12px] leading-relaxed text-fg-3">{t("delete.nasHint")}</p>
+        {deleteMode === "trash" && (
+          <p className="px-1 text-[12px] leading-relaxed text-fg-3">{t("delete.trashHint")}</p>
         )}
       </div>
     </Modal>

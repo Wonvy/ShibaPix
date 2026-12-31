@@ -32,6 +32,7 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 
 [dev-dependencies]
+rusqlite = { workspace = true }
 reqwest = { workspace = true }
 tempfile = "3"
 image = { workspace = true }

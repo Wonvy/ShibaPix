@@ -18,6 +18,7 @@ import { formatDateTime } from "../lib/format";
 import { useLang, useT } from "../lib/i18n";
 import { formatDuration, formatSize, revealInDir } from "../lib/platform";
 import { useUi } from "../lib/store";
+import { TagEditor } from "./TagEditor";
 import { Badge, Button, IconButton } from "./ui";
 
 interface InspectorDrawerProps {
@@ -190,6 +191,12 @@ export function InspectorDrawer({
                 ))}
               </div>
             )}
+          </section>
+
+          {/* Tags */}
+          <section className="space-y-1.5">
+            <div className="text-[11.5px] text-fg-3">{t("tags.label")}</div>
+            <TagEditor ids={[item.id]} />
           </section>
 
           {/* Albums */}

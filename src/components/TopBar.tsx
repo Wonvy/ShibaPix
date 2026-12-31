@@ -3,19 +3,18 @@ import {
   Grid2x2,
   Info,
   LayoutGrid,
-  ListFilter,
   Play,
   RefreshCw,
   Search,
   SlidersHorizontal,
-  Star,
   X,
 } from "lucide-react";
 import type { CategoryCounts } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { hasWindowControls, WINDOW_CONTROLS_WIDTH } from "../lib/platform";
-import { type CategoryFilter, type MediaSort, useUi } from "../lib/store";
-import { cx, IconButton, Menu, MenuItem, MenuSeparator, Slider, Spinner } from "./ui";
+import { type MediaSort, useUi } from "../lib/store";
+import { FilterPanel } from "./FilterPanel";
+import { cx, IconButton, Menu, MenuItem, Slider, Spinner } from "./ui";
 
 interface TopBarProps {
   title: string;
@@ -50,17 +49,6 @@ export function TopBar({
   const setMediaTypeFilter = useUi((s) => s.setMediaTypeFilter);
   const formatFilter = useUi((s) => s.formatFilter);
   const setFormatFilter = useUi((s) => s.setFormatFilter);
-  const categoryFilter = useUi((s) => s.categoryFilter);
-  const setCategoryFilter = useUi((s) => s.setCategoryFilter);
-  const ratingFilter = useUi((s) => s.ratingFilter);
-  const setRatingFilter = useUi((s) => s.setRatingFilter);
-  const chatShots = categoryCounts.chat_screenshot ?? 0;
-  const categories: [CategoryFilter, string, number | null][] = [
-    ["all", t("category.all"), null],
-    ["screenshot", t("category.screenshot"), (categoryCounts.screenshot ?? 0) + chatShots],
-    ["chat_screenshot", t("category.chat_screenshot"), chatShots],
-    ["chat_media", t("category.chat_media"), categoryCounts.chat_media ?? 0],
-  ];
   const sort = useUi((s) => s.sort);
   const setSort = useUi((s) => s.setSort);
   const gridMode = useUi((s) => s.gridMode);
@@ -135,39 +123,7 @@ export function TopBar({
             ))}
           </div>
 
-          <Menu
-            trigger={
-              <IconButton label={t("filter.label")} active={categoryFilter !== "all" || ratingFilter > 0}>
-                <ListFilter size={15} />
-              </IconButton>
-            }
-          >
-            {categories.map(([value, label, n]) => (
-              <MenuItem key={value} onSelect={() => setCategoryFilter(value)}>
-                <span className={cx("size-1.5 rounded-full", categoryFilter === value ? "bg-accent" : "bg-transparent")} />
-                {label}
-                {n !== null && <span className="tabular ml-auto pl-6 text-[11.5px] text-fg-3">{n}</span>}
-              </MenuItem>
-            ))}
-            <MenuSeparator />
-            {[0, 5, 4, 3, 2, 1].map((n) => (
-              <MenuItem key={n} onSelect={() => setRatingFilter(n)}>
-                <span className={cx("size-1.5 rounded-full", ratingFilter === n ? "bg-accent" : "bg-transparent")} />
-                {n === 0 ? (
-                  t("rating.all")
-                ) : (
-                  <>
-                    <span className="flex" aria-hidden>
-                      {Array.from({ length: n }, (_, i) => (
-                        <Star key={i} size={12} fill="currentColor" />
-                      ))}
-                    </span>
-                    <span className="text-[12px] text-fg-3">{t(n === 5 ? "rating.exact" : "rating.atLeast", { n })}</span>
-                  </>
-                )}
-              </MenuItem>
-            ))}
-          </Menu>
+          <FilterPanel categoryCounts={categoryCounts} />
         </>
       )}
 

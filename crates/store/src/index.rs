@@ -54,6 +54,8 @@ pub struct MetaUpdate {
     pub audio_codec: Option<String>,
     pub bitrate: Option<i64>,
     pub category: String,
+    /// The picture file has a clip inside.
+    pub embedded_clip: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -75,6 +77,10 @@ impl Store {
             // Rows from before staged indexing were fully read, so they default to done.
             ("indexed", "indexed INTEGER NOT NULL DEFAULT 1"),
             ("category", "category TEXT"),
+            ("trashed_at", "trashed_at INTEGER"),
+            ("trashed_from", "trashed_from TEXT"),
+            ("live", "live INTEGER NOT NULL DEFAULT 0"),
+            ("live_of", "live_of TEXT"),
             ("thumb_attempts", "thumb_attempts INTEGER NOT NULL DEFAULT 0"),
         ] {
             if !cols.contains(name) {
@@ -83,6 +89,7 @@ impl Store {
         }
         self.conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_media_category ON media_items(deleted, category);
+             CREATE INDEX IF NOT EXISTS idx_media_live_of ON media_items(live_of) WHERE live_of IS NOT NULL;
              CREATE INDEX IF NOT EXISTS idx_media_pending ON media_items(storage_id) WHERE indexed = 0;
              CREATE INDEX IF NOT EXISTS idx_media_unthumbed ON media_items(taken_at DESC) WHERE thumb_ready = 0;",
         )?;
@@ -178,6 +185,10 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    pub fn pending_file(&self, id: &str) -> Result<Option<PendingFile>> {
+        Ok(self.pending_query("m.id = ?1", params![id])?.pop())
+    }
+
     pub fn apply_metadata(&self, updates: &[MetaUpdate]) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         {
@@ -188,6 +199,7 @@ impl Store {
                     gps_lat = COALESCE(?13, gps_lat), gps_lon = COALESCE(?14, gps_lon),
                     video_codec = ?15, audio_codec = ?16, bitrate = ?17,
                     category = CASE WHEN category = 'chat_screenshot' AND ?18 = 'screenshot' THEN category ELSE ?18 END,
+                    live = CASE WHEN ?19 THEN 2 WHEN live = 2 THEN 0 ELSE live END,
                     indexed = 1
                  WHERE id = ?1",
             )?;
@@ -195,7 +207,7 @@ impl Store {
                 stmt.execute(params![
                     u.id, u.width, u.height, u.duration_ms, u.taken_at, u.camera_make, u.camera_model,
                     u.lens_model, u.iso, u.aperture, u.shutter_speed, u.focal_length, u.gps_lat, u.gps_lon,
-                    u.video_codec, u.audio_codec, u.bitrate, u.category
+                    u.video_codec, u.audio_codec, u.bitrate, u.category, u.embedded_clip
                 ])?;
             }
         }
@@ -275,8 +287,9 @@ impl Store {
     pub fn list_media_compact(&self, filter: &MediaFilter) -> Result<String> {
         const COLS: &str = "m.id, m.file_name, m.media_type = 'video', m.format, m.width, m.height, m.duration_ms,
             m.taken_at, m.size_bytes, m.is_favorite, m.compressed_path IS NOT NULL, m.compressed_size,
-            m.original_cleaned, COALESCE(m.category, ''), m.rating";
-        let (sql, values) = crate::media_query(COLS, filter);
+            m.original_cleaned, COALESCE(m.category, ''), m.rating, m.live";
+        let (filter, rules) = self.resolve_album(filter)?;
+        let (sql, values) = crate::media_query(COLS, &filter, rules.as_ref());
         let mut stmt = self.conn.prepare(&sql)?;
         let n = stmt.column_count();
         let mut rows = stmt.query(rusqlite::params_from_iter(values))?;

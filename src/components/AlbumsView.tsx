@@ -1,4 +1,4 @@
-import { ArrowLeft, FolderHeart, Pencil, Plus, Trash2 } from "lucide-react";
+import { ArrowLeft, FolderHeart, Pencil, Plus, Sparkles, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { type Album, api, thumbUrl } from "../lib/api";
 import { useT } from "../lib/i18n";
@@ -155,7 +155,14 @@ export function AlbumsView({
                 </div>
               </div>
               <div className="px-0.5 pt-2.5">
-                <div className="truncate text-[13px] font-medium text-fg">{album.name}</div>
+                <div className="flex items-center gap-1.5 text-[13px] font-medium text-fg">
+                  <span className="truncate">{album.name}</span>
+                  {album.rules && (
+                    <span title={t("smart.hint")} className="shrink-0 text-fg-3">
+                      <Sparkles size={12} aria-label={t("smart.badge")} />
+                    </span>
+                  )}
+                </div>
                 <div className="mt-0.5 flex items-center justify-between text-[12px] text-fg-3">
                   <span className="truncate">{album.description || " "}</span>
                   <span className="tabular shrink-0">{t("albums.items", { n: album.item_count })}</span>

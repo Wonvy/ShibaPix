@@ -1,6 +1,8 @@
 pub mod compress;
 pub mod dedup;
+pub mod edit;
 pub mod exif_info;
+pub mod live;
 pub mod scanner;
 pub mod thumbs;
 

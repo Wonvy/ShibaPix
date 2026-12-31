@@ -54,6 +54,13 @@ nav option { color:#17181c; background:#fff; }
 #caption div { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 #caption div + div { opacity:.7; font-size:12px; }
 .bar button, .bar a { flex:none; height:36px; padding:0 14px; border:0; border-radius:18px; background:#fff3; color:#fff; font-size:14px; line-height:36px; text-decoration:none; }
+.bar.bottom { bottom:0; justify-content:center; padding-bottom:calc(env(safe-area-inset-bottom) + 12px); background:linear-gradient(#0000,#0009); }
+.bar.bottom button { min-width:36px; padding:0 4px; background:none; font-size:22px; }
+.bar.bottom #heart[aria-pressed=true] { color:var(--accent); }
+.bar.bottom #clip { padding:0 12px; background:#fff3; font-size:12px; font-weight:600; }
+#stars { display:flex; }
+#view.film .bar.bottom { bottom:64px; background:none; }
+.tile i { position:absolute; left:5px; bottom:4px; color:#fff; font-size:11px; font-style:normal; text-shadow:0 0 3px #000; }
 </style>
 </head>
 <body>
@@ -77,14 +84,19 @@ nav option { color:#17181c; background:#fff; }
     <a id="save"></a>
   </div>
   <div id="stage"></div>
+  <div class="bar bottom">
+    <button id="clip" hidden>LIVE</button>
+    <button id="heart"></button>
+    <div id="stars" role="group"></div>
+  </div>
 </div>
 <script>
 "use strict";
 const zh = navigator.language.toLowerCase().startsWith("zh");
 const T = zh
-  ? { all:"全部", image:"照片", video:"视频", favorite:"收藏", album:"相册", close:"返回", save:"下载", empty:"这里还没有照片", lost:"连接断开了。请确认手机和电脑在同一网络，或在电脑上重新扫码。", loading:"加载中…",
+  ? { all:"全部", image:"照片", video:"视频", favorite:"收藏", album:"相册", month:"年月", like:"收藏", star:"{n} 星", unsaved:"没有保存，请重试", noclip:"这段实况无法播放", close:"返回", save:"下载", empty:"这里还没有照片", lost:"连接断开了。请确认手机和电脑在同一网络，或在电脑上重新扫码。", loading:"加载中…",
       add:"导入", importing:"正在导入 {a} / {b}", keep:"完成前请保持此页面打开、屏幕亮着", done:"已导入 {n} 个", exists:"{n} 个已存在，已跳过", failed:"{n} 个没有传完", refused:"{n} 个不是支持的照片或视频格式", off:"电脑上已关闭导入", retry:"重试", ok:"好" }
-  : { all:"All", image:"Photos", video:"Videos", favorite:"Favorites", album:"Albums", close:"Back", save:"Download", empty:"No photos here", lost:"Connection lost. Check that both devices share a network, or scan the code again.", loading:"Loading…",
+  : { all:"All", image:"Photos", video:"Videos", favorite:"Favorites", album:"Albums", month:"Month", like:"Favorite", star:"{n} stars", unsaved:"Not saved, please try again", noclip:"This clip cannot be played", close:"Back", save:"Download", empty:"No photos here", lost:"Connection lost. Check that both devices share a network, or scan the code again.", loading:"Loading…",
       add:"Import", importing:"Importing {a} of {b}", keep:"Keep this page open and the screen on until it is done", done:"{n} imported", exists:"{n} already there, skipped", failed:"{n} did not arrive", refused:"{n} in an unsupported format", off:"Importing was turned off on the computer", retry:"Try again", ok:"OK" };
 document.documentElement.lang = zh ? "zh" : "en";
 const $ = (id) => document.getElementById(id);
@@ -93,7 +105,7 @@ const dayName = new Intl.DateTimeFormat(locale, { year:"numeric", month:"long", 
 const monthName = new Intl.DateTimeFormat(locale, { year:"numeric", month:"long" });
 const fullTime = new Intl.DateTimeFormat(locale, { dateStyle:"medium", timeStyle:"short" });
 // Column order of list_media_compact in crates/store/src/index.rs.
-const ID = 0, NAME = 1, VIDEO = 2, W = 4, H = 5, DURATION = 6, TAKEN = 7;
+const ID = 0, NAME = 1, VIDEO = 2, W = 4, H = 5, DURATION = 6, TAKEN = 7, FAVORITE = 9, RATING = 14, LIVE = 15;
 
 let items = [], rows = [], total = 0, cell = 0, show = "all", album = "", raw = "", request = 0;
 const grid = $("grid"), note = $("note"), view = $("view"), stage = $("stage"), bar = $("thumb-bar");
@@ -131,6 +143,7 @@ function layout() {
     rows.push({ y, h:cell + gap, first:i, n }); y += cell + gap; i += n;
   }
   total = y;
+  listMonths();
   grid.style.height = `${y}px`;
   grid.replaceChildren(); shown.clear();
   paint();
@@ -161,6 +174,8 @@ function paint() {
       img.alt = m[NAME]; img.decoding = "async"; img.src = `/thumb/${m[ID]}?size=sm`;
       b.append(img);
       if (m[VIDEO]) { const s = document.createElement("span"); s.textContent = m[DURATION] ? `▶ ${duration(m[DURATION])}` : "▶"; b.append(s); }
+      const marks = [m[LIVE] && "◉", m[FAVORITE] && "♥", m[RATING] && `${m[RATING]}★`].filter(Boolean).join(" ");
+      if (marks) { const s = document.createElement("i"); s.textContent = marks; b.append(s); }
       els.push(b);
     }
     grid.append(...els); shown.set(k, els);
@@ -202,7 +217,7 @@ const filters = $("filters");
 function select(next, nextAlbum = "") {
   show = next; album = nextAlbum;
   for (const b of filters.querySelectorAll("button")) b.setAttribute("aria-pressed", String(b.value === show && !album));
-  const list = filters.querySelector("select");
+  const list = $("albums");
   if (list) { list.value = album; list.classList.toggle("on", !!album); }
   scrollTo(0, 0); load();
 }
@@ -210,10 +225,36 @@ for (const key of ["all", "image", "video", "favorite"]) {
   const b = document.createElement("button");
   b.value = key; b.textContent = T[key]; b.onclick = () => select(key); filters.append(b);
 }
+// Jump to a month of what is shown.
+const months = document.createElement("select");
+months.setAttribute("aria-label", T.month);
+months.onchange = () => {
+  const row = rows.find((r) => r.first === Number(months.value));
+  if (row) scrollTo(0, row.y + 1);
+  months.value = "";
+};
+filters.append(months);
+function listMonths() {
+  const groups = [];
+  let last = "";
+  for (const r of rows) {
+    if (!r.label) continue;
+    const d = new Date(items[r.first][TAKEN] * 1000), key = `${d.getFullYear()}-${d.getMonth()}`;
+    if (key === last) continue;
+    last = key;
+    const year = String(d.getFullYear());
+    if (groups.at(-1)?.label !== year) groups.push(Object.assign(document.createElement("optgroup"), { label:year }));
+    groups.at(-1).append(new Option(monthName.format(d), r.first));
+  }
+  const title = new Option(T.month, "", true, true);
+  title.hidden = true;
+  months.replaceChildren(title, ...groups);
+  months.hidden = groups.length === 0;
+}
 fetch("/api/albums").then((r) => r.ok ? r.json() : []).then((list) => {
   if (!list.length) return;
   const s = document.createElement("select");
-  s.setAttribute("aria-label", T.album);
+  s.id = "albums"; s.setAttribute("aria-label", T.album);
   s.append(new Option(T.album, ""), ...list.map(([id, name, n]) => new Option(`${name} (${n})`, id)));
   s.onchange = () => select("all", s.value);
   filters.append(s);
@@ -307,9 +348,51 @@ function open(i) {
   name.textContent = m[NAME];
   info.textContent = `${fullTime.format(new Date(m[TAKEN] * 1000))}${m[W] ? ` · ${m[W]}×${m[H]}` : ""}`;
   $("save").href = `/download/${m[ID]}`;
+  view.classList.toggle("film", !!m[VIDEO]);
+  $("clip").hidden = !m[LIVE];
+  showMarks();
 }
+
+// ---------------------------------------------------------------- hearts, stars and clips
+const heart = $("heart"), stars = $("stars");
+heart.setAttribute("aria-label", T.like);
+for (let n = 1; n <= 5; n++) {
+  const b = document.createElement("button");
+  b.setAttribute("aria-label", T.star.replace("{n}", n));
+  b.onclick = () => mark(RATING, items[at][RATING] === n ? 0 : n);
+  stars.append(b);
+}
+heart.onclick = () => mark(FAVORITE, items[at][FAVORITE] ? 0 : 1);
+function showMarks() {
+  const m = items[at];
+  heart.textContent = m[FAVORITE] ? "♥" : "♡"; heart.setAttribute("aria-pressed", String(!!m[FAVORITE]));
+  [...stars.children].forEach((b, i) => { b.textContent = i < m[RATING] ? "★" : "☆"; b.setAttribute("aria-pressed", String(i < m[RATING])); });
+}
+async function mark(column, value) {
+  const m = items[at], old = m[column];
+  m[column] = value; showMarks();
+  const change = column === RATING ? `rating=${value}` : `favorite=${!!value}`;
+  const ok = await fetch(`/mark?id=${encodeURIComponent(m[ID])}&${change}`, { method:"POST", headers:{ "x-shibapix":"1" } }).then((r) => r.ok, () => false);
+  if (!ok) { m[column] = old; if (items[at] === m) { showMarks(); $("caption").children[1].textContent = T.unsaved; } }
+  raw = "";
+}
+$("clip").onclick = () => {
+  if (stage.querySelector("video")) return;
+  const m = items[at], v = document.createElement("video");
+  let converted = false;
+  v.playsInline = true; v.autoplay = true; v.src = `/live/${m[ID]}`;
+  v.onended = () => v.remove();
+  v.onerror = () => {
+    if (!converted) { converted = true; v.src = `/live/${m[ID]}?converted`; return; }
+    v.remove();
+    if (items[at] === m) $("caption").children[1].textContent = T.noclip;
+  };
+  stage.append(v);
+};
 function closeView() {
   view.hidden = true; stage.replaceChildren(); document.body.style.overflow = ""; at = -1;
+  // Marks set in the viewer show on the tiles.
+  if (!raw) { shown.forEach((els) => els.forEach((e) => e.remove())); shown.clear(); paint(); }
 }
 $("close").onclick = () => history.back();
 addEventListener("popstate", () => { if (!view.hidden) closeView(); });

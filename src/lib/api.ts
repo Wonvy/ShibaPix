@@ -1,3 +1,4 @@
+import type { Edit } from "./edit";
 import { isTauri, isWindows } from "./platform";
 
 export type StorageKind = "local" | "nas" | "r2";
@@ -73,11 +74,13 @@ export interface GridItem {
   category: string;
   /** 0 = not rated, 1-5 stars. */
   rating: number;
+  /** A photo with a short clip. */
+  live: boolean;
 }
 
 /** Column order of `list_media_compact` in crates/store/src/index.rs. */
 type CompactRow = [
-  string, string, 0 | 1, string, number, number, number | null, number, number, 0 | 1, 0 | 1, number | null, 0 | 1, string, number,
+  string, string, 0 | 1, string, number, number, number | null, number, number, 0 | 1, 0 | 1, number | null, 0 | 1, string, number, number,
 ];
 
 const fromCompact = (r: CompactRow): GridItem => ({
@@ -96,6 +99,7 @@ const fromCompact = (r: CompactRow): GridItem => ({
   original_cleaned: r[12] === 1,
   category: r[13],
   rating: r[14],
+  live: r[15] > 0,
 });
 
 export interface PhotoInfo {
@@ -114,12 +118,47 @@ export interface PhotoInfo {
   tags: { group: string; name: string; value: string }[];
 }
 
+export interface TrashItem {
+  id: string;
+  storage_id: string;
+  storage_name: string;
+  file_name: string;
+  is_video: boolean;
+  size_bytes: number;
+  duration_ms: number | null;
+  trashed_at: number;
+  original_path: string;
+}
+
+export interface TrashStatus {
+  items: TrashItem[];
+  /** 0 keeps everything. */
+  days: number;
+}
+
+export interface BackupStatus {
+  dir: string | null;
+  files: { path: string; created_at: number; size_bytes: number; external: boolean; own: boolean }[];
+  error: string | null;
+  recovered: boolean | null;
+}
+
+export interface BackupContents {
+  created_at: number | null;
+  app_version: string | null;
+  photos: number;
+  albums: number;
+  people: number;
+  marked: number;
+  storages: string[];
+}
+
 export interface LanStatus {
   running: boolean;
   addresses: { interface: string; ip: string; url: string; login_url: string; qr: string[] }[];
   devices: number;
   password_set: boolean;
-  upload: { enabled: boolean; dir: string | null };
+  upload: { enabled: boolean; dir: string | null; by_month: boolean };
 }
 
 export type CategoryCounts = Partial<Record<"screenshot" | "chat_screenshot" | "chat_media", number>>;
@@ -137,6 +176,14 @@ export interface MediaFilter {
   query?: string;
   year?: number;
   month?: number;
+  tag?: string;
+  camera?: string;
+  lens?: string;
+  /** Unix seconds, from inclusive to exclusive. */
+  taken_from?: number;
+  taken_to?: number;
+  /** "MM-DD" of any year. */
+  on_day?: string;
   sort?: string;
   limit?: number;
   offset?: number;
@@ -179,6 +226,19 @@ export interface Album {
   item_count: number;
   created_at: number;
   updated_at: number;
+  /** Set for albums that fill themselves with what matches. */
+  rules: MediaFilter | null;
+}
+
+export interface NameCount {
+  name: string;
+  count: number;
+}
+
+export interface Facets {
+  tags: NameCount[];
+  cameras: NameCount[];
+  lenses: NameCount[];
 }
 
 export interface Person {
@@ -242,6 +302,7 @@ export interface FormatBreakdown {
 }
 
 export interface SpaceStats {
+  trash_count: number;
   total_items: number;
   image_count: number;
   video_count: number;
@@ -314,14 +375,34 @@ function schemeOrigin(): string {
   return isWindows ? "http://shibapix.localhost" : "shibapix://localhost";
 }
 
+const VERSIONS_KEY = "shibapix.photo-versions";
+const versions: Record<string, number> = (() => {
+  try {
+    return JSON.parse(localStorage.getItem(VERSIONS_KEY) ?? "{}");
+  } catch {
+    return {};
+  }
+})();
+
+/** After an edit in place: pictures are cached for good under their address, so it has to change. */
+export function renewPhoto(mediaId: string): void {
+  versions[mediaId] = Math.floor(Date.now() / 1000);
+  localStorage.setItem(VERSIONS_KEY, JSON.stringify(versions));
+}
+
 export function thumbUrl(mediaId: string, size: "sm" | "md" | "lg" = "sm"): string {
   if (!isTauri) return `https://picsum.photos/seed/${encodeURIComponent(mediaId)}/480/360`;
-  return `${schemeOrigin()}/thumb/${encodeURIComponent(mediaId)}?size=${size}`;
+  return `${schemeOrigin()}/thumb/${encodeURIComponent(mediaId)}?size=${size}${versions[mediaId] ? `&v=${versions[mediaId]}` : ""}`;
 }
 
 export function mediaUrl(mediaId: string): string {
   if (!isTauri) return `https://picsum.photos/seed/${encodeURIComponent(mediaId)}/1600/1080`;
-  return `${schemeOrigin()}/media/${encodeURIComponent(mediaId)}`;
+  return `${schemeOrigin()}/media/${encodeURIComponent(mediaId)}${versions[mediaId] ? `?v=${versions[mediaId]}` : ""}`;
+}
+
+/** `converted` asks for a version that plays everywhere. */
+export function liveUrl(mediaId: string, converted: boolean): string {
+  return `${schemeOrigin()}/live/${encodeURIComponent(mediaId)}${converted ? "?converted" : ""}`;
 }
 
 export function compressedUrl(mediaId: string): string {
@@ -354,6 +435,8 @@ export const api = {
   listStorages: () => rpc<StorageLocation[]>("storages.list"),
   addStorage: (input: { name: string; kind: StorageKind; root_path: string; config?: Record<string, unknown> }) =>
     rpc<StorageLocation>("storages.add", input),
+  /** Resolves to `ok: false` if none of the storage's photos are in that folder. */
+  relocateStorage: (id: string, path: string) => rpc<{ ok: boolean }>("storages.relocate", { id, path }),
   removeStorage: (id: string) => rpc<{ ok: boolean }>("storages.remove", { id }),
   testStorage: (input: { id?: string; name?: string; kind?: StorageKind; root_path?: string; config?: Record<string, unknown> }) =>
     rpc<{ ok: boolean; message: string; writable: boolean }>("storages.test", input),
@@ -365,6 +448,9 @@ export const api = {
     const raw = await rpc<string>("media.list_compact", filter as Record<string, unknown>);
     return raw === previous ? null : { raw, items: (JSON.parse(raw) as CompactRow[]).map(fromCompact) };
   },
+  /** `edit` goes to crates/media/src/edit.rs; the answer names the edited photo. */
+  editPhoto: (id: string, edit: Edit, replace: boolean) => rpc<{ id: string }>("media.edit", { id, edit, replace }),
+  checkLive: (id: string) => rpc<{ live: boolean }>("media.live", { id }),
   photoInfo: (id: string) => rpc<PhotoInfo>("media.exif", { id }),
   categoryCounts: (storage_id?: string | null) =>
     rpc<CategoryCounts>("media.category_counts", storage_id ? { storage_id } : undefined),
@@ -385,10 +471,32 @@ export const api = {
   batchRename: (ids: string[], pattern: string) =>
     rpc<{ succeeded: number; failed: string[] }>("media.batch_rename", { ids, pattern }),
   batchDelete: (ids: string[], mode: "trash" | "index_only" | "permanent") =>
-    rpc<{ succeeded: number; failed: string[]; nas_trashed: number }>("media.batch_delete", { ids, mode }),
+    rpc<{ succeeded: number; failed: string[]; system_bin: number }>("media.batch_delete", { ids, mode }),
+
+  /** `look` also checks the trash folders themselves, which takes longer on a NAS. */
+  listTrash: (look: boolean) => rpc<TrashStatus>("trash.list", { look }),
+  restoreTrash: (ids: string[]) => rpc<{ succeeded: number; failed: string[] }>("trash.restore", { ids }),
+  purgeTrash: (ids: string[]) => rpc<{ succeeded: number; failed: string[] }>("trash.purge", { ids }),
+  emptyTrash: () => rpc<{ succeeded: number; failed: string[] }>("trash.empty"),
+
+  backupStatus: () => rpc<BackupStatus>("backup.status"),
+  backupNow: () => rpc<{ ok: boolean }>("backup.now"),
+  setBackupDir: (dir: string | null) => rpc<{ ok: boolean }>("backup.set_dir", { dir }),
+  inspectBackup: (path: string) =>
+    rpc<{ backup: BackupContents; current: BackupContents }>("backup.inspect", { path }),
+  restoreBackup: (path: string) => rpc<{ ok: boolean }>("backup.restore", { path }),
 
   listAlbums: () => rpc<Album[]>("albums.list"),
-  createAlbum: (name: string, description = "") => rpc<Album>("albums.create", { name, description }),
+  /** With `rules` the album fills itself with what matches. */
+  createAlbum: (name: string, description = "", rules?: MediaFilter) =>
+    rpc<Album>("albums.create", { name, description, rules }),
+  facets: () => rpc<Facets>("media.facets"),
+  /** `count` is how many of the given photos have the tag. */
+  tagsOf: (ids: string[]) => rpc<NameCount[]>("tags.of", { ids }),
+  updateTags: (ids: string[], add: string[], remove: string[]) =>
+    rpc<{ ok: boolean }>("tags.update", { ids, add, remove }),
+  renameTag: (from: string, to: string) => rpc<{ ok: boolean }>("tags.rename", { from, to }),
+  deleteTag: (tag: string) => rpc<{ ok: boolean }>("tags.delete", { tag }),
   renameAlbum: (id: string, name: string, description?: string) =>
     rpc<Album>("albums.rename", { id, name, description }),
   deleteAlbum: (id: string) => rpc<{ ok: boolean }>("albums.delete", { id }),
@@ -441,7 +549,8 @@ export const api = {
   lanStop: () => rpc<LanStatus>("lan.stop"),
   /** An empty password turns password sign-in off. */
   lanSetPassword: (password: string) => rpc<LanStatus>("lan.set_password", { password }),
-  lanSetUpload: (enabled: boolean, dir?: string) => rpc<LanStatus>("lan.set_upload", { enabled, dir }),
+  lanSetUpload: (enabled: boolean, more: { dir?: string; by_month?: boolean } = {}) =>
+    rpc<LanStatus>("lan.set_upload", { enabled, ...more }),
 
   getSettings: () => rpc<Record<string, unknown>>("settings.get"),
   setSetting: (key: string, value: unknown) => rpc<{ ok: boolean }>("settings.set", { key, value }),
@@ -504,8 +613,13 @@ function browserMockRpc(method: string, _params?: Record<string, unknown>): unkn
     };
   }
   if (method === "media.list_compact") return "[]";
+  if (method === "media.facets") return { tags: [], cameras: [], lenses: [] };
+  if (method === "tags.of") return [];
+  if (method === "media.live") return { live: false };
+  if (method.startsWith("trash.")) return { items: [], days: 30, succeeded: 0, failed: [] };
+  if (method === "backup.status") return { dir: null, files: [], error: null, recovered: null };
   if (method.startsWith("lan.")) return {
-    running: false, addresses: [], devices: 0, password_set: false, upload: { enabled: false, dir: null },
+    running: false, addresses: [], devices: 0, password_set: false, upload: { enabled: false, dir: null, by_month: false },
   };
   if (method === "settings.get" || method === "media.category_counts") return {};
   if (

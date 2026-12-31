@@ -15,10 +15,12 @@ import { SettingsDialog } from "./components/SettingsDialog";
 import { ShortcutsDialog } from "./components/ShortcutsDialog";
 import { Slideshow } from "./components/Slideshow";
 import { StorageView } from "./components/StorageView";
+import { EditDialog } from "./components/EditDialog";
 import { StudioDialog } from "./components/StudioDialog";
 import { TaskQueueDrawer } from "./components/TaskQueueDrawer";
 import { TimelineView } from "./components/TimelineView";
 import { toast, ToastHost } from "./components/Toast";
+import { TrashView } from "./components/TrashView";
 import { TopBar } from "./components/TopBar";
 import { isPageShortcut } from "./components/ui";
 import { UpdateDialog, UpdateNotice } from "./components/UpdateDialog";
@@ -37,6 +39,7 @@ import {
   type StorageLocation,
   subscribeEvents,
 } from "./lib/api";
+import { currentFilter } from "./lib/filters";
 import { useT } from "./lib/i18n";
 import { pickDirectory } from "./lib/platform";
 import { useUi } from "./lib/store";
@@ -77,6 +80,7 @@ export function App() {
   const formatFilter = useUi((s) => s.formatFilter);
   const categoryFilter = useUi((s) => s.categoryFilter);
   const ratingFilter = useUi((s) => s.ratingFilter);
+  const moreFilters = useUi((s) => s.moreFilters);
   const sort = useUi((s) => s.sort);
   const searchQuery = useUi((s) => s.searchQuery);
   const navigate = useUi((s) => s.navigate);
@@ -89,6 +93,7 @@ export function App() {
   const slideshow = useUi((s) => s.slideshow);
   const startSlideshow = useUi((s) => s.startSlideshow);
   const studio = useUi((s) => s.studio);
+  const editing = useUi((s) => s.editing);
   const openStudio = useUi((s) => s.openStudio);
 
   const [status, setStatus] = useState<AppStatus | null>(null);
@@ -170,31 +175,39 @@ export function App() {
     }
   }, [activeStorageId]);
 
+  const filterState = useMemo(
+    () => ({
+      activeView,
+      activeStorageId,
+      activeAlbumId,
+      activePersonId,
+      mediaTypeFilter,
+      formatFilter,
+      categoryFilter,
+      ratingFilter,
+      moreFilters,
+      searchQuery,
+    }),
+    [
+      activeView,
+      activeStorageId,
+      activeAlbumId,
+      activePersonId,
+      mediaTypeFilter,
+      formatFilter,
+      categoryFilter,
+      ratingFilter,
+      moreFilters,
+      searchQuery,
+    ],
+  );
   const lastRaw = useRef<string | undefined>(undefined);
   const lastRequest = useRef(0);
   const refreshMedia = useCallback(async () => {
-    const isMap = activeView === "map";
     const request = ++lastRequest.current;
     try {
       const result = await api.listGrid(
-        {
-          storage_id: isMap ? null : activeStorageId,
-          album_id: activeView === "albums" ? activeAlbumId : null,
-          person_id: activeView === "people" ? activePersonId : null,
-          media_type: isMap
-            ? null
-            : activeView === "videos"
-              ? "video"
-              : mediaTypeFilter === "all"
-                ? null
-                : mediaTypeFilter,
-          format: isMap || formatFilter === "all" ? null : formatFilter,
-          category: isMap || categoryFilter === "all" ? null : categoryFilter,
-          min_rating: isMap || !ratingFilter ? undefined : ratingFilter,
-          favorites_only: activeView === "favorites" ? true : undefined,
-          query: isMap ? undefined : searchQuery.trim() || undefined,
-          sort,
-        },
+        { ...currentFilter(filterState), sort },
         lastRaw.current,
       );
       // A slower answer to an older question must not replace the current one.
@@ -207,23 +220,23 @@ export function App() {
       console.error(err);
     }
     if (request === lastRequest.current) setLoading(false);
-  }, [
-    activeView,
-    activeStorageId,
-    activeAlbumId,
-    activePersonId,
-    mediaTypeFilter,
-    formatFilter,
-    categoryFilter,
-    ratingFilter,
-    searchQuery,
-    sort,
-  ]);
+  }, [filterState, sort]);
 
   const refreshAll = useCallback(() => {
     void refreshMetadata();
     void refreshMedia();
   }, [refreshMetadata, refreshMedia]);
+
+  // Told once at startup, in the language that is set then.
+  const startupText = useRef(t);
+  useEffect(() => {
+    void api
+      .backupStatus()
+      .then((s) => {
+        if (s.recovered !== null) toast(startupText.current(s.recovered ? "backup.recovered" : "backup.lost"), "error");
+      })
+      .catch(console.error);
+  }, []);
 
   useEffect(() => {
     void initUpdater();
@@ -361,7 +374,7 @@ export function App() {
   }, []);
 
   const handleBatchAction = async (
-    action: "album" | "compress" | "transfer" | "rename" | "move" | "copy" | "delete",
+    action: "album" | "compress" | "transfer" | "rename" | "move" | "copy" | "delete" | "tags",
     ids: string[],
   ) => {
     if (ids.length === 0) return;
@@ -439,8 +452,12 @@ export function App() {
         return t("nav.duplicates");
       case "storage":
         return t("nav.storage");
+      case "trash":
+        return t("trash.title");
     }
   }, [activeView, activeStorageId, storages, t]);
+
+  const editedItem = useMemo(() => (editing ? items.find((m) => m.id === editing) : undefined), [editing, items]);
 
   const galleryElement = (
     <TimelineView
@@ -535,6 +552,8 @@ export function App() {
               />
             ) : activeView === "duplicates" ? (
               <DuplicatesView onRefreshLibrary={refreshAll} />
+            ) : activeView === "trash" ? (
+              <TrashView onRefreshLibrary={refreshAll} />
             ) : activeView === "storage" ? (
               <StorageView
                 stats={stats}
@@ -573,6 +592,17 @@ export function App() {
 
         {slideshow && items.length > 0 && <Slideshow items={items} />}
         {studio && <StudioDialog items={items} />}
+        {editedItem && (
+          <EditDialog
+            key={editedItem.id}
+            item={editedItem}
+            onSaved={() => {
+              // Draw everything anew, since an edited photo keeps its id.
+              lastRaw.current = undefined;
+              refreshAll();
+            }}
+          />
+        )}
 
         {/* Dialogs & Overlays */}
         <AddStorageDialog

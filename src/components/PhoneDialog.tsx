@@ -51,11 +51,11 @@ function PhoneOptions({
 }) {
   const t = useT();
   const [password, setPassword] = useState<string | null>(null);
-  const { enabled, dir } = status.upload;
+  const { enabled, dir, by_month } = status.upload;
 
   const chooseFolder = async () => {
     const picked = await pickDirectory(dir ?? undefined);
-    if (picked) await act(() => api.lanSetUpload(true, picked));
+    if (picked) await act(() => api.lanSetUpload(true, { dir: picked }));
   };
 
   return (
@@ -117,9 +117,19 @@ function PhoneOptions({
         />
       </Option>
       {enabled && (
-        <Button size="sm" onClick={() => void chooseFolder()}>
-          {t("phone.changeFolder")}
-        </Button>
+        <>
+          <Button size="sm" onClick={() => void chooseFolder()}>
+            {t("phone.changeFolder")}
+          </Button>
+          <Option label={t("phone.byMonth")} hint={t("phone.byMonthHint")}>
+            <Switch
+              label={t("phone.byMonth")}
+              checked={by_month}
+              disabled={busy}
+              onChange={(on) => void act(() => api.lanSetUpload(true, { by_month: on }))}
+            />
+          </Option>
+        </>
       )}
     </div>
   );

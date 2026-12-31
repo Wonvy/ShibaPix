@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.3.0 - 2026-12-31
+
+### English
+- Recycle bin: deleted photos stay in a folder of their storage for 30 days (adjustable) and come back with their stars, albums and tags.
+- Backup: ratings, albums, people and tags are saved every day, also to a folder you choose, and can be restored. A damaged library is recovered from the last backup when the app starts.
+- Tags, filters by tag, camera, lens, date and size, and smart albums that fill themselves from a filter.
+- On this day: photos taken on the same day in earlier years, on top of the timeline.
+- Live Photos and Android motion photos: one item with a LIVE button. The clip is moved, renamed, deleted and restored together with its photo.
+- Editing: rotate, mirror, crop, light and colour. Saved as a new photo, or in place of the original, which moves to the recycle bin.
+- Phone access: add hearts and stars, play Live Photos, jump to a month, and sort imports into folders by month.
+
+### 中文
+- 回收站：删除的照片在原存储里保留 30 天（可调整），恢复后星级、相册和标签都在。
+- 备份：每天自动备份星级、相册、人物和标签，可另存到你选的文件夹，随时还原；图库文件损坏时，启动时自动用最近的备份恢复。
+- 标签；按标签、相机、镜头、日期和大小筛选；智能相册按筛选条件自动收录照片。
+- 那年今日：时间轴顶部显示往年同一天拍的照片。
+- 实况照片和安卓动态照片：合并成一项，点 LIVE 播放；移动、改名、删除和恢复时，照片与短片始终在一起。
+- 编辑：旋转、镜像、裁剪、调整光线和色彩。可存为新照片，也可替换原图，原图会移到回收站。
+- 手机访问：可收藏、打星、播放实况、跳到指定年月，导入的照片可按年月分文件夹。
+
 ## 0.2.0 - 2026-12-31
 
 ### English

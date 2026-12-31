@@ -1,6 +1,7 @@
 import {
   Cloud,
   FolderOpen,
+  FolderSync,
   HardDrive,
   Plus,
   RefreshCw,
@@ -11,7 +12,7 @@ import {
 import { useState } from "react";
 import { api, type SpaceStats, type StorageLocation } from "../lib/api";
 import { useT } from "../lib/i18n";
-import { formatSize, revealInDir } from "../lib/platform";
+import { formatSize, pickDirectory, revealInDir } from "../lib/platform";
 import { toast } from "./Toast";
 import { Badge, Button, Modal, PageHeader } from "./ui";
 
@@ -36,6 +37,18 @@ export function StorageView({ stats, onAddStorage, onRefresh }: StorageViewProps
       toast(String(err), "error");
     } finally {
       setTestingId(null);
+    }
+  };
+
+  const relocate = async (st: StorageLocation) => {
+    const path = await pickDirectory();
+    if (!path) return;
+    try {
+      const { ok } = await api.relocateStorage(st.id, path);
+      toast(t(ok ? "storage.moved" : "storage.notThere"), ok ? "normal" : "error");
+      onRefresh();
+    } catch (err) {
+      toast(String(err), "error");
     }
   };
 
@@ -150,6 +163,11 @@ export function StorageView({ stats, onAddStorage, onRefresh }: StorageViewProps
                     >
                       <RefreshCw size={12} /> {t("storage.scan")}
                     </Button>
+                    {st.kind !== "r2" && (
+                      <Button size="sm" variant="ghost" title={t("storage.moveHint")} onClick={() => void relocate(st)}>
+                        <FolderSync size={12} /> {t("storage.move")}
+                      </Button>
+                    )}
                     {st.kind !== "r2" && (
                       <Button size="sm" variant="ghost" onClick={() => void revealInDir(st.root_path)}>
                         <FolderOpen size={12} />

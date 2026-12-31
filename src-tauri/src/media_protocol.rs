@@ -58,6 +58,10 @@ pub fn handle_media_request(core: &Arc<Core>, request: Request<Vec<u8>>) -> Resp
 
     let resolved: Result<(std::path::PathBuf, String), String> = match kind {
         "media" => core.resolve_media_file(id).map_err(|e| e.to_string()),
+        "live" => core
+            .resolve_live_clip(id, query == "converted")
+            .map(|p| (p, "video/mp4".to_string()))
+            .map_err(|e| e.to_string()),
         "compressed" => core.resolve_compressed_file(id).map_err(|e| e.to_string()),
         "face" => core
             .resolve_face_crop(id)

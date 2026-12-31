@@ -96,6 +96,7 @@ impl Core {
         tokio::task::spawn_blocking(move || {
             let changed = core.list_files(&storage)?;
             core.read_pending_metadata(&storage)?;
+            core.store.lock().unwrap().pair_live_photos(&storage.id)?;
             core.store.lock().unwrap().update_storage_scanned(&storage.id)?;
             Ok(changed)
         })
@@ -309,7 +310,12 @@ impl Core {
             if !is_online(Path::new(&storage.root_path)) || !self.scanning.lock().unwrap().insert(storage.id.clone()) {
                 continue;
             }
-            let result = self.read_pending_metadata(storage);
+            let result = self.read_pending_metadata(storage).and_then(|()| {
+                if self.store.lock().unwrap().pair_live_photos(&storage.id)? {
+                    self.emit(Event::LibraryChanged);
+                }
+                Ok(())
+            });
             self.scanning.lock().unwrap().remove(&storage.id);
             self.emit(Event::ScanProgress {
                 storage_id: storage.id.clone(),

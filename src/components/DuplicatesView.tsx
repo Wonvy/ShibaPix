@@ -47,7 +47,7 @@ export function DuplicatesView({ onRefreshLibrary }: DuplicatesViewProps) {
     if (selected.length === 0) return;
     try {
       const res = await api.batchDelete(selected, "trash");
-      toast(`${res.succeeded} moved to trash`);
+      toast(t("delete.doneTrash", { n: res.succeeded }));
       setSelected([]);
       onRefreshLibrary();
       await runScan();

@@ -1,3 +1,5 @@
+mod backup;
+mod edit;
 pub mod file_ops;
 mod indexer;
 mod lan;
@@ -5,6 +7,8 @@ mod lan_upload;
 pub mod queue;
 pub mod rpc;
 pub mod thumb_cache;
+mod live;
+mod trash_bin;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -106,13 +110,19 @@ pub struct Core {
     cache_bytes: AtomicI64,
     /// Set while phones on the local network may read the library.
     pub(crate) lan: Mutex<Option<lan::LanServer>>,
+    /// Held while files move into or out of the recycle bin, until the index agrees.
+    pub(crate) trash_lock: Mutex<()>,
+    pub(crate) backup_lock: Mutex<()>,
+    pub(crate) backup_error: Mutex<Option<String>>,
+    /// Set if the library file was damaged at this start: whether a backup could be restored.
+    pub(crate) recovered: Option<bool>,
 }
 
 impl Core {
     pub fn open(data_dir: PathBuf) -> Result<Arc<Self>> {
         std::fs::create_dir_all(&data_dir)?;
         let db_path = data_dir.join("shibapix.db");
-        let store = Store::open(&db_path)?;
+        let (store, recovered) = backup::open_or_recover(&data_dir)?;
         let reader = Store::open(&db_path)?;
         let _ = store.recover_interrupted_jobs();
 
@@ -131,10 +141,15 @@ impl Core {
             warm_requested: AtomicBool::new(false),
             cache_bytes: AtomicI64::new(-1),
             lan: Mutex::new(None),
+            trash_lock: Mutex::new(()),
+            backup_lock: Mutex::new(()),
+            backup_error: Mutex::new(None),
+            recovered,
         });
 
         queue::spawn_worker(Arc::clone(&core));
         core.resume_indexing();
+        core.start_housekeeping();
         Ok(core)
     }
 
@@ -296,11 +311,23 @@ impl Core {
     }
 
     pub fn resolve_face_crop(&self, face_id: &str) -> Result<PathBuf> {
-        let store = self.store.lock().unwrap();
-        let path = store
-            .get_face_crop_path(face_id)?
-            .ok_or_else(|| CoreError::BadRequest("Face crop not found".into()))?;
-        Ok(PathBuf::from(path))
+        let not_found = || CoreError::BadRequest("Face crop not found".into());
+        let (item, bbox, custom_ffmpeg) = {
+            let store = self.reader.lock().unwrap();
+            if let Some(path) = store.get_face_crop_path(face_id)?.map(PathBuf::from).filter(|p| p.is_file()) {
+                return Ok(path);
+            }
+            let (media_id, bbox) = store.face_position(face_id)?.ok_or_else(not_found)?;
+            (store.get_media(&media_id)?, bbox, self.custom_ffmpeg_locked(&store))
+        };
+        // After a restore on another computer, or a cleared cache: cut it out again.
+        let _slot = self.thumb_cache.acquire_decode_slot();
+        let cache = self.cache_dir();
+        let img = decode_image_any(Path::new(&item.abs_path), &item.format, &cache, custom_ffmpeg.as_deref())
+            .map_err(|_| not_found())?;
+        let path = save_face_crop(&cache, face_id, &img, bbox).map_err(|_| not_found())?;
+        self.store.lock().unwrap().set_face_crop_path(face_id, &path.to_string_lossy())?;
+        Ok(path)
     }
 
     fn get_or_load_face_session(&self) -> Result<Arc<OnnxFaceSession>> {

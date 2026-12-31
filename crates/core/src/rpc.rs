@@ -64,6 +64,21 @@ impl Core {
                 self.emit(Event::LibraryChanged);
                 Ok(json!({ "ok": true }))
             }
+            "storages.relocate" => {
+                let (id, path) = (req_str(&params, "id")?, req_str(&params, "path")?);
+                let scan_id = id.clone();
+                let ok = self.in_background(move |core| core.relocate_storage(&id, &path)).await?;
+                if ok {
+                    self.emit(Event::LibraryChanged);
+                    let core = Arc::clone(self);
+                    tokio::spawn(async move {
+                        if let Err(e) = core.scan_storage(&scan_id).await {
+                            tracing::warn!("scan after moving a storage failed: {e}");
+                        }
+                    });
+                }
+                Ok(json!({ "ok": ok }))
+            }
             "storages.test" => {
                 let storage = if let Some(id) = params.get("id").and_then(|v| v.as_str()) {
                     let store = self.store.lock().unwrap();
@@ -133,6 +148,40 @@ impl Core {
                 // One string instead of a million small JSON values; the UI parses it natively.
                 Ok(Value::String(rows))
             }
+            "media.live" => {
+                let id = req_str(&params, "id")?;
+                Ok(json!({ "live": self.in_background(move |core| core.check_live(&id)).await? }))
+            }
+            "media.edit" => {
+                let id = req_str(&params, "id")?;
+                let edit: shibapix_media::edit::Edit = serde_json::from_value(params["edit"].clone())?;
+                let replace = params.get("replace").and_then(|v| v.as_bool()).unwrap_or(false);
+                let id = self.in_background(move |core| core.save_edit(&id, &edit, replace)).await?;
+                Ok(json!({ "id": id }))
+            }
+            "media.facets" => Ok(serde_json::to_value(self.reader.lock().unwrap().facets()?)?),
+            "tags.of" => {
+                let ids = req_str_vec(&params, "ids")?;
+                Ok(serde_json::to_value(self.reader.lock().unwrap().tags_of(&ids)?)?)
+            }
+            "tags.update" => {
+                let ids = req_str_vec(&params, "ids")?;
+                let (add, remove) = (req_str_vec(&params, "add")?, req_str_vec(&params, "remove")?);
+                self.store.lock().unwrap().update_tags(&ids, &add, &remove)?;
+                self.emit(Event::LibraryChanged);
+                Ok(json!({ "ok": true }))
+            }
+            "tags.rename" => {
+                let (from, to) = (req_str(&params, "from")?, req_str(&params, "to")?);
+                self.store.lock().unwrap().rename_tag(&from, &to)?;
+                self.emit(Event::LibraryChanged);
+                Ok(json!({ "ok": true }))
+            }
+            "tags.delete" => {
+                self.store.lock().unwrap().delete_tag(&req_str(&params, "tag")?)?;
+                self.emit(Event::LibraryChanged);
+                Ok(json!({ "ok": true }))
+            }
             "media.category_counts" => {
                 let storage_id = params.get("storage_id").and_then(|v| v.as_str());
                 Ok(serde_json::to_value(self.reader.lock().unwrap().category_counts(storage_id)?)?)
@@ -154,7 +203,8 @@ impl Core {
                 let item = store.get_media(&id)?;
                 let albums = store.albums_for_media(&id)?;
                 let faces = store.list_faces_for_media(&id)?;
-                Ok(json!({ "item": item, "albums": albums, "faces": faces }))
+                let tags = store.tags_of(&[id])?;
+                Ok(json!({ "item": item, "albums": albums, "faces": faces, "tags": tags }))
             }
             "media.timeline_buckets" => {
                 let store = self.reader.lock().unwrap();
@@ -199,18 +249,25 @@ impl Core {
             "media.batch_copy" => {
                 let ids = req_str_vec(&params, "ids")?;
                 let target_dir = req_str(&params, "target_dir")?;
-                let items = self.fetch_items(&ids)?;
-                let res = file_ops::batch_copy(&items, std::path::Path::new(&target_dir))?;
+                let (items, clips) = self.fetch_with_clips(&ids)?;
+                let mut res = file_ops::batch_copy(&items, std::path::Path::new(&target_dir))?;
+                res.succeeded = res.succeeded.saturating_sub(clips);
                 Ok(serde_json::to_value(res)?)
             }
             "media.batch_move" => {
                 let ids = req_str_vec(&params, "ids")?;
                 let target_dir = req_str(&params, "target_dir")?;
-                let items = self.fetch_items(&ids)?;
-                let res = {
+                let (items, clips) = self.fetch_with_clips(&ids)?;
+                let mut res = {
                     let store = self.store.lock().unwrap();
-                    file_ops::batch_move(&store, &items, std::path::Path::new(&target_dir))?
+                    let res = file_ops::batch_move(&store, &items, std::path::Path::new(&target_dir))?;
+                    // A name that was taken there may have separated them.
+                    for (photo, clip) in store.live_clips(&ids)? {
+                        file_ops::rename_clip(&store, &store.get_media(&photo)?, &clip)?;
+                    }
+                    res
                 };
+                res.succeeded = res.succeeded.saturating_sub(clips);
                 self.emit(Event::LibraryChanged);
                 Ok(serde_json::to_value(res)?)
             }
@@ -220,7 +277,11 @@ impl Core {
                 let items = self.fetch_items(&ids)?;
                 let res = {
                     let store = self.store.lock().unwrap();
-                    file_ops::batch_rename(&store, &items, &pattern)?
+                    let res = file_ops::batch_rename(&store, &items, &pattern)?;
+                    for (photo, clip) in store.live_clips(&ids)? {
+                        file_ops::rename_clip(&store, &store.get_media(&photo)?, &clip)?;
+                    }
+                    res
                 };
                 self.emit(Event::LibraryChanged);
                 Ok(serde_json::to_value(res)?)
@@ -231,29 +292,75 @@ impl Core {
                     .get("mode")
                     .and_then(|v| v.as_str())
                     .unwrap_or("trash");
-                let items = self.fetch_items(&ids)?;
+                let (items, _) = self.fetch_with_clips(&ids)?;
                 let mode = mode.to_string();
-                let roots: std::collections::HashMap<String, std::path::PathBuf> = {
-                    let store = self.reader.lock().unwrap();
-                    let storages = store.list_storages()?;
-                    storages
-                        .into_iter()
-                        .filter(|s| s.kind != shibapix_store::StorageKind::R2)
-                        .map(|s| (s.id, s.root_path.into()))
-                        .collect()
-                };
-                let res = tokio::task::spawn_blocking(move || {
-                    file_ops::delete_files(&items, &mode, |id| roots.get(id).cloned())
-                })
-                .await
-                .map_err(|e| CoreError::Internal(e.to_string()))?;
-                self.store.lock().unwrap().mark_media_deleted(&res.removed_ids)?;
-                self.emit(Event::LibraryChanged);
+                let res = self.in_background(move |core| core.delete_media(&items, &mode)).await?;
                 Ok(json!({
-                    "succeeded": res.removed_ids.len(),
+                    "succeeded": res.trashed.iter().map(|t| &t.id).chain(&res.gone).filter(|id| ids.contains(id)).count(),
                     "failed": res.failed,
-                    "nas_trashed": res.nas_trashed,
+                    "system_bin": res.system_bin,
                 }))
+            }
+
+            // ---------------------------------------------------------------
+            // Recycle bin
+            // ---------------------------------------------------------------
+            "trash.list" => {
+                let look = params.get("look").and_then(|v| v.as_bool()).unwrap_or(false);
+                let status = self
+                    .in_background(move |core| {
+                        if look {
+                            core.sync_trash()?;
+                        }
+                        core.trash_status()
+                    })
+                    .await?;
+                Ok(serde_json::to_value(status)?)
+            }
+            "trash.restore" => {
+                let ids = req_str_vec(&params, "ids")?;
+                let res = self.in_background(move |core| core.restore_trash(&ids)).await?;
+                Ok(serde_json::to_value(res)?)
+            }
+            "trash.purge" => {
+                let ids = req_str_vec(&params, "ids")?;
+                let res = self.in_background(move |core| core.purge_trash(Some(&ids))).await?;
+                Ok(serde_json::to_value(res)?)
+            }
+            "trash.empty" => {
+                let res = self.in_background(|core| core.purge_trash(None)).await?;
+                Ok(serde_json::to_value(res)?)
+            }
+
+            // ---------------------------------------------------------------
+            // Backup of the library data
+            // ---------------------------------------------------------------
+            "backup.status" => {
+                let status = self.in_background(|core| core.backup_status()).await?;
+                Ok(serde_json::to_value(status)?)
+            }
+            "backup.now" => {
+                self.in_background(|core| core.back_up(true)).await?;
+                Ok(json!({ "ok": true }))
+            }
+            "backup.set_dir" => {
+                let dir = params.get("dir").and_then(|v| v.as_str()).map(String::from);
+                self.in_background(move |core| {
+                    core.set_backup_dir(dir.as_deref())?;
+                    core.back_up(false)
+                })
+                .await?;
+                Ok(json!({ "ok": true }))
+            }
+            "backup.inspect" => {
+                let path = req_str(&params, "path")?;
+                let (backup, current) = self.in_background(move |core| core.inspect_backup(&path)).await?;
+                Ok(json!({ "backup": backup, "current": current }))
+            }
+            "backup.restore" => {
+                let path = req_str(&params, "path")?;
+                self.in_background(move |core| core.restore_backup(&path)).await?;
+                Ok(json!({ "ok": true }))
             }
 
             // ---------------------------------------------------------------
@@ -271,7 +378,11 @@ impl Core {
                     .unwrap_or("");
                 let album = {
                     let store = self.store.lock().unwrap();
-                    store.create_album(&name, description)?
+                    let album = store.create_album(&name, description)?;
+                    match params.get("rules").filter(|r| !r.is_null()) {
+                        Some(rules) => store.set_album_rules(&album.id, &serde_json::from_value(rules.clone())?)?,
+                        None => album,
+                    }
                 };
                 self.emit(Event::LibraryChanged);
                 Ok(serde_json::to_value(album)?)
@@ -523,9 +634,10 @@ impl Core {
                 };
                 let mut jobs = Vec::new();
                 {
+                    let (items, _) = self.fetch_with_clips(&media_ids)?;
                     let store = self.store.lock().unwrap();
-                    for mid in media_ids {
-                        if let Ok(item) = store.get_media(&mid) {
+                    for item in items {
+                        {
                             let j = store.create_job(
                                 kind,
                                 Some(&item.id),
@@ -648,6 +760,9 @@ impl Core {
             "lan.set_upload" => {
                 let enabled = params.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
                 self.lan_set_upload(enabled, params.get("dir").and_then(|v| v.as_str()))?;
+                if let Some(by_month) = params.get("by_month").and_then(|v| v.as_bool()) {
+                    self.lan_set_upload_by_month(by_month)?;
+                }
                 Ok(serde_json::to_value(self.lan_status()?)?)
             }
             "lan.status" => Ok(serde_json::to_value(self.lan_status()?)?),
@@ -668,6 +783,31 @@ impl Core {
 
             _ => Err(CoreError::BadRequest(format!("Unknown RPC method: {method}"))),
         }
+    }
+
+    /// Runs work that touches files away from the threads that answer requests.
+    async fn in_background<T: Send + 'static>(
+        self: &Arc<Self>,
+        work: impl FnOnce(&Arc<Core>) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let core = Arc::clone(self);
+        tokio::task::spawn_blocking(move || work(&core)).await.map_err(|e| CoreError::Internal(e.to_string()))?
+    }
+
+    /// Points a storage at a new folder. Returns false if none of its photos are there.
+    fn relocate_storage(&self, id: &str, path: &str) -> Result<bool> {
+        let root = std::path::Path::new(path);
+        if self.scanning.lock().unwrap().contains(id) {
+            return Err(CoreError::BadRequest("This folder is being scanned, try again afterwards".into()));
+        }
+        let samples = self.reader.lock().unwrap().sample_paths(id, 200)?;
+        if !root.is_dir() || (!samples.is_empty() && !samples.iter().any(|rel| root.join(rel).is_file())) {
+            return Ok(false);
+        }
+        // Same form as paths found by a scan.
+        let abs_of = |rel: &str| rel.split('/').fold(root.to_path_buf(), |p, part| p.join(part)).to_string_lossy().into_owned();
+        self.store.lock().unwrap().relocate_storage(id, path, abs_of)?;
+        Ok(true)
     }
 
     fn fetch_items(&self, ids: &[String]) -> Result<Vec<shibapix_store::MediaItem>> {

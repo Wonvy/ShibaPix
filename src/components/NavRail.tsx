@@ -1,4 +1,4 @@
-import { Activity, Cloud, CopyCheck, Film, FolderHeart, FolderPlus, HardDrive, Heart, Images, Keyboard, MapPin, Minimize2, PanelLeftClose, PanelLeftOpen, Server, Settings, Smartphone, Users } from "lucide-react";
+import { Activity, Cloud, CopyCheck, Film, FolderHeart, FolderPlus, HardDrive, Heart, Images, Keyboard, MapPin, Minimize2, PanelLeftClose, PanelLeftOpen, Server, Settings, Smartphone, Trash2, Users } from "lucide-react";
 import type { Job, SpaceStats, StorageLocation } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { hasInsetTitlebar } from "../lib/platform";
@@ -46,10 +46,11 @@ export function NavRail({
     { view: "videos", label: t("nav.videos"), icon: Film, count: stats?.video_count },
   ];
 
-  const studioItems: { view: ActiveView; label: string; icon: typeof Minimize2 }[] = [
+  const studioItems: { view: ActiveView; label: string; icon: typeof Minimize2; count?: number }[] = [
     { view: "compress", label: t("nav.compress"), icon: Minimize2 },
     { view: "duplicates", label: t("nav.duplicates"), icon: CopyCheck },
     { view: "storage", label: t("nav.storage"), icon: HardDrive },
+    { view: "trash", label: t("trash.title"), icon: Trash2, count: stats?.trash_count },
   ];
 
   const StorageIcon = (kind: StorageLocation["kind"]) =>
@@ -139,7 +140,7 @@ export function NavRail({
           <div className="px-2 pb-1.5 pt-6 text-[11.5px] text-fg-3">{t("nav.tools")}</div>
         )}
         <nav aria-label={t("nav.tools")} className="flex flex-col gap-0.5">
-          {studioItems.map(({ view, label, icon: Icon }) => {
+          {studioItems.map(({ view, label, icon: Icon, count }) => {
             const active = activeView === view;
             const btn = (
               <button
@@ -154,6 +155,7 @@ export function NavRail({
               >
                 <Icon size={16} strokeWidth={1.75} className={cx("shrink-0", active && "text-accent")} />
                 {!collapsed && <span className="min-w-0 flex-1 truncate text-left">{label}</span>}
+                {!collapsed && Boolean(count) && <span className="tabular text-[11px] text-fg-3">{count}</span>}
               </button>
             );
             return collapsed ? (

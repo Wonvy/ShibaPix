@@ -1,14 +1,22 @@
+mod backup;
 mod classify;
 mod index;
+mod live;
 pub mod models;
+mod tags;
+mod trash;
 
 use std::collections::HashMap;
 use std::path::Path;
 
 use chrono::Utc;
+pub use backup::{BackupInfo, read_backup_info, write_backup};
 pub use classify::*;
 pub use index::*;
+pub use live::{LIVE_CLIP, LIVE_EMBEDDED};
 pub use models::*;
+pub use tags::{Facets, NameCount};
+pub use trash::{TrashItem, Trashed};
 use rusqlite::{Connection, OptionalExtension, params};
 use thiserror::Error;
 use uuid::Uuid;
@@ -19,11 +27,21 @@ pub enum StoreError {
     Sqlite(#[from] rusqlite::Error),
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),
+    #[error("{0}")]
+    InvalidBackup(String),
     #[error("not found: {0}")]
     NotFound(String),
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
+
+impl StoreError {
+    /// The database file itself is broken, as opposed to busy, locked or out of reach.
+    pub fn is_damaged_file(&self) -> bool {
+        use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+        matches!(self, Self::Sqlite(e) if matches!(e.sqlite_error_code(), Some(DatabaseCorrupt | NotADatabase)))
+    }
+}
 
 pub struct Store {
     conn: Connection,
@@ -188,6 +206,7 @@ impl Store {
             );
             "#,
         )?;
+        self.migrate_tags()?;
         self.migrate_index_columns()
     }
 
@@ -213,7 +232,7 @@ impl Store {
                 r#"
                 SELECT s.id, s.name, s.kind, s.mode, s.root_path, s.config_json,
                        s.enabled, s.last_scanned_at, s.created_at,
-                       COUNT(m.id) AS item_count,
+                       COUNT(m.id) - COUNT(m.live_of) AS item_count,
                        COALESCE(SUM(m.size_bytes), 0) AS total_bytes
                 FROM storages s
                 LEFT JOIN media_items m ON m.storage_id = s.id AND m.deleted = 0
@@ -232,7 +251,7 @@ impl Store {
             r#"
             SELECT s.id, s.name, s.kind, s.mode, s.root_path, s.config_json,
                    s.enabled, s.last_scanned_at, s.created_at,
-                   COUNT(m.id) AS item_count,
+                   COUNT(m.id) - COUNT(m.live_of) AS item_count,
                    COALESCE(SUM(m.size_bytes), 0) AS total_bytes
             FROM storages s
             LEFT JOIN media_items m ON m.storage_id = s.id AND m.deleted = 0
@@ -394,7 +413,8 @@ impl Store {
     }
 
     pub fn list_media(&self, filter: &MediaFilter) -> Result<Vec<MediaItem>> {
-        let (sql, values) = media_query(MEDIA_COLS, filter);
+        let (filter, rules) = self.resolve_album(filter)?;
+        let (sql, values) = media_query(MEDIA_COLS, &filter, rules.as_ref());
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(values), row_to_media)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -528,6 +548,41 @@ impl Store {
         Ok(())
     }
 
+    /// The file of an item was replaced by an edited one. Everything read from the old one is stale.
+    pub fn replace_file(&self, id: &str, file: &FoundFile, moved_pixels: bool) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE media_items SET rel_path = ?2, abs_path = ?3, file_name = ?4, format = ?5, mime_type = ?6,
+                size_bytes = ?7, modified_at = ?8, indexed = 0, thumb_ready = 0, thumb_attempts = 0, sha256 = NULL,
+                dhash = NULL, compressed_path = NULL, compressed_size = NULL, original_cleaned = 0
+             WHERE id = ?1",
+            params![id, file.rel_path, file.abs_path, file.file_name, file.format, file.mime_type, file.size_bytes, file.modified_at],
+        )?;
+        if moved_pixels {
+            tx.execute("DELETE FROM faces WHERE media_id = ?1", params![id])?;
+            tx.execute("UPDATE media_items SET faces_scanned = 0 WHERE id = ?1", params![id])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Give a copy the stars, heart, albums and tags of the original.
+    pub fn copy_marks(&self, from: &str, to: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE media_items SET (is_favorite, rating) = (SELECT is_favorite, rating FROM media_items WHERE id = ?1)
+             WHERE id = ?2",
+            params![from, to],
+        )?;
+        for sql in [
+            "INSERT OR IGNORE INTO album_media (album_id, media_id, added_at)
+                SELECT album_id, ?2, added_at FROM album_media WHERE media_id = ?1",
+            "INSERT OR IGNORE INTO media_tags (tag, media_id) SELECT tag, ?2 FROM media_tags WHERE media_id = ?1",
+        ] {
+            self.conn.execute(sql, params![from, to])?;
+        }
+        Ok(())
+    }
+
     pub fn mark_media_compressed(&self, id: &str, compressed_path: &str, compressed_size: i64) -> Result<()> {
         self.conn.execute(
             "UPDATE media_items SET compressed_path = ?1, compressed_size = ?2, original_cleaned = 0 WHERE id = ?3",
@@ -609,7 +664,8 @@ impl Store {
     }
 
     pub fn get_album(&self, id: &str) -> Result<Album> {
-        self.conn
+        let mut album = self
+            .conn
             .query_row(
                 r#"
                 SELECT a.id, a.name, a.description,
@@ -618,8 +674,8 @@ impl Store {
                            JOIN media_items m2 ON m2.id = am2.media_id AND m2.deleted = 0
                            WHERE am2.album_id = a.id ORDER BY am2.added_at DESC LIMIT 1
                        )) AS cover_id,
-                       COUNT(m.id) AS item_count,
-                       a.created_at, a.updated_at
+                       COUNT(m.id) - COUNT(m.live_of) AS item_count,
+                       a.created_at, a.updated_at, a.rules
                 FROM albums a
                 LEFT JOIN album_media am ON am.album_id = a.id
                 LEFT JOIN media_items m ON m.id = am.media_id AND m.deleted = 0
@@ -630,7 +686,9 @@ impl Store {
                 row_to_album,
             )
             .optional()?
-            .ok_or_else(|| StoreError::NotFound(format!("album {id}")))
+            .ok_or_else(|| StoreError::NotFound(format!("album {id}")))?;
+        self.fill_smart_album(&mut album)?;
+        Ok(album)
     }
 
     pub fn list_albums(&self) -> Result<Vec<Album>> {
@@ -642,8 +700,8 @@ impl Store {
                        JOIN media_items m2 ON m2.id = am2.media_id AND m2.deleted = 0
                        WHERE am2.album_id = a.id ORDER BY am2.added_at DESC LIMIT 1
                    )) AS cover_id,
-                   COUNT(m.id) AS item_count,
-                   a.created_at, a.updated_at
+                   COUNT(m.id) - COUNT(m.live_of) AS item_count,
+                   a.created_at, a.updated_at, a.rules
             FROM albums a
             LEFT JOIN album_media am ON am.album_id = a.id
             LEFT JOIN media_items m ON m.id = am.media_id AND m.deleted = 0
@@ -652,7 +710,11 @@ impl Store {
             "#,
         )?;
         let rows = stmt.query_map([], row_to_album)?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        let mut albums = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        for album in &mut albums {
+            self.fill_smart_album(album)?;
+        }
+        Ok(albums)
     }
 
     pub fn rename_album(&self, id: &str, name: &str, description: Option<&str>) -> Result<Album> {
@@ -713,7 +775,7 @@ impl Store {
             r#"
             SELECT a.id, a.name, a.description, a.cover_media_id,
                    (SELECT COUNT(*) FROM album_media am2 WHERE am2.album_id = a.id) AS item_count,
-                   a.created_at, a.updated_at
+                   a.created_at, a.updated_at, a.rules
             FROM albums a
             JOIN album_media am ON am.album_id = a.id
             WHERE am.media_id = ?1
@@ -841,6 +903,7 @@ impl Store {
                        p.is_hidden, p.created_at, p.updated_at
                 FROM persons p
                 LEFT JOIN faces f ON f.person_id = p.id
+                    AND EXISTS (SELECT 1 FROM media_items m WHERE m.id = f.media_id AND m.deleted = 0)
                 WHERE p.id = ?1
                 GROUP BY p.id
                 "#,
@@ -866,6 +929,7 @@ impl Store {
                    p.is_hidden, p.created_at, p.updated_at
             FROM persons p
             LEFT JOIN faces f ON f.person_id = p.id
+                    AND EXISTS (SELECT 1 FROM media_items m WHERE m.id = f.media_id AND m.deleted = 0)
             {where_clause}
             GROUP BY p.id
             HAVING face_count > 0
@@ -1076,7 +1140,7 @@ impl Store {
 
     pub fn list_media_for_dedup(&self) -> Result<Vec<MediaItem>> {
         let mut stmt = self.conn.prepare(&format!(
-            "SELECT {MEDIA_COLS} FROM media_items m WHERE m.deleted = 0 ORDER BY m.taken_at ASC"
+            "SELECT {MEDIA_COLS} FROM media_items m WHERE m.deleted = 0 AND m.live_of IS NULL ORDER BY m.taken_at ASC"
         ))?;
         let rows = stmt.query_map([], row_to_media)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -1087,9 +1151,9 @@ impl Store {
             self.conn.query_row(
                 r#"
                 SELECT
-                    COUNT(*),
+                    COUNT(*) - COUNT(live_of),
                     COALESCE(SUM(CASE WHEN media_type = 'image' THEN 1 ELSE 0 END), 0),
-                    COALESCE(SUM(CASE WHEN media_type = 'video' THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN media_type = 'video' AND live_of IS NULL THEN 1 ELSE 0 END), 0),
                     COALESCE(SUM(CASE WHEN is_favorite = 1 THEN 1 ELSE 0 END), 0),
                     COALESCE(SUM(size_bytes), 0)
                 FROM media_items WHERE deleted = 0
@@ -1100,7 +1164,8 @@ impl Store {
 
         let album_count: i64 = self.conn.query_row("SELECT COUNT(*) FROM albums", [], |r| r.get(0))?;
         let person_count: i64 = self.conn.query_row(
-            "SELECT COUNT(DISTINCT person_id) FROM faces WHERE person_id IS NOT NULL",
+            "SELECT COUNT(DISTINCT f.person_id) FROM faces f WHERE f.person_id IS NOT NULL
+                AND EXISTS (SELECT 1 FROM media_items m WHERE m.id = f.media_id AND m.deleted = 0)",
             [],
             |r| r.get(0),
         )?;
@@ -1141,6 +1206,7 @@ impl Store {
         let storages = self.list_storages()?;
 
         Ok(SpaceStats {
+            trash_count: self.trash_count()?,
             total_items,
             image_count,
             video_count,
@@ -1189,21 +1255,56 @@ impl Store {
     }
 }
 
-/// Build the filtered, sorted library query for the given columns (table alias `m`).
-pub(crate) fn media_query(cols: &str, filter: &MediaFilter) -> (String, Vec<rusqlite::types::Value>) {
-    let mut sql = format!("SELECT {cols} FROM media_items m");
-    let mut joins = Vec::new();
-    let mut conds = vec!["m.deleted = 0".to_string()];
+/// Build the filtered, sorted library query for the given columns (table alias `m`). `also` narrows it
+/// further, for albums defined by rules.
+pub(crate) fn media_query(
+    cols: &str,
+    filter: &MediaFilter,
+    also: Option<&MediaFilter>,
+) -> (String, Vec<rusqlite::types::Value>) {
+    let mut conds = vec!["m.deleted = 0".to_string(), "m.live_of IS NULL".to_string()];
     let mut values: Vec<rusqlite::types::Value> = Vec::new();
-
-    if let Some(album_id) = &filter.album_id {
-        joins.push("JOIN album_media am ON am.media_id = m.id".to_string());
-        conds.push("am.album_id = ?".to_string());
-        values.push(album_id.clone().into());
+    for f in [Some(filter), also].into_iter().flatten() {
+        add_conditions(f, &mut conds, &mut values);
     }
-    if let Some(person_id) = &filter.person_id {
-        joins.push("JOIN (SELECT DISTINCT media_id FROM faces WHERE person_id = ?) pf ON pf.media_id = m.id".to_string());
-        values.push(person_id.clone().into());
+    let mut sql = format!("SELECT {cols} FROM media_items m WHERE {}", conds.join(" AND "));
+
+    let order = match filter.sort.as_deref() {
+        Some("taken_asc") => "m.taken_at ASC, m.file_name ASC",
+        Some("size_desc") => "m.size_bytes DESC, m.taken_at DESC",
+        Some("name_asc") => "m.file_name ASC",
+        _ => "m.taken_at DESC, m.created_at DESC",
+    };
+    sql.push_str(" ORDER BY ");
+    sql.push_str(order);
+
+    if filter.limit.is_some() || filter.offset.is_some() {
+        let limit = filter.limit.unwrap_or(-1);
+        let offset = filter.offset.unwrap_or(0).max(0);
+        sql.push_str(&format!(" LIMIT {limit} OFFSET {offset}"));
+    }
+    (sql, values)
+}
+
+fn add_conditions(filter: &MediaFilter, conds: &mut Vec<String>, values: &mut Vec<rusqlite::types::Value>) {
+    for (sql, value) in [
+        ("m.id IN (SELECT media_id FROM album_media WHERE album_id = ?)", &filter.album_id),
+        ("m.id IN (SELECT media_id FROM faces WHERE person_id = ?)", &filter.person_id),
+        ("m.id IN (SELECT media_id FROM media_tags WHERE tag = ?)", &filter.tag),
+        ("m.camera_model = ?", &filter.camera),
+        ("m.lens_model = ?", &filter.lens),
+        ("strftime('%m-%d', m.taken_at, 'unixepoch', 'localtime') = ?", &filter.on_day),
+    ] {
+        if let Some(value) = value.as_ref().filter(|v| !v.is_empty()) {
+            conds.push(sql.to_string());
+            values.push(value.clone().into());
+        }
+    }
+    for (sql, value) in [("m.taken_at >= ?", filter.taken_from), ("m.taken_at < ?", filter.taken_to)] {
+        if let Some(value) = value {
+            conds.push(sql.to_string());
+            values.push(value.into());
+        }
     }
     if let Some(storage_id) = &filter.storage_id {
         conds.push("m.storage_id = ?".to_string());
@@ -1245,10 +1346,10 @@ pub(crate) fn media_query(cols: &str, filter: &MediaFilter) -> (String, Vec<rusq
         if !trimmed.is_empty() {
             let pattern = format!("%{trimmed}%");
             conds.push(
-                "(m.file_name LIKE ? OR m.rel_path LIKE ? OR COALESCE(m.camera_model,'') LIKE ? OR COALESCE(m.camera_make,'') LIKE ? OR EXISTS (SELECT 1 FROM faces f JOIN persons p ON p.id = f.person_id WHERE f.media_id = m.id AND p.name LIKE ?))"
+                "(m.file_name LIKE ? OR m.rel_path LIKE ? OR COALESCE(m.camera_model,'') LIKE ? OR COALESCE(m.camera_make,'') LIKE ? OR EXISTS (SELECT 1 FROM faces f JOIN persons p ON p.id = f.person_id WHERE f.media_id = m.id AND p.name LIKE ?) OR m.id IN (SELECT media_id FROM media_tags WHERE tag LIKE ?))"
                     .to_string(),
             );
-            for _ in 0..5 {
+            for _ in 0..6 {
                 values.push(pattern.clone().into());
             }
         }
@@ -1261,29 +1362,6 @@ pub(crate) fn media_query(cols: &str, filter: &MediaFilter) -> (String, Vec<rusq
         conds.push("CAST(strftime('%m', m.taken_at, 'unixepoch', 'localtime') AS INTEGER) = ?".to_string());
         values.push((month as i64).into());
     }
-
-    if !joins.is_empty() {
-        sql.push(' ');
-        sql.push_str(&joins.join(" "));
-    }
-    sql.push_str(" WHERE ");
-    sql.push_str(&conds.join(" AND "));
-
-    let order = match filter.sort.as_deref() {
-        Some("taken_asc") => "m.taken_at ASC, m.file_name ASC",
-        Some("size_desc") => "m.size_bytes DESC, m.taken_at DESC",
-        Some("name_asc") => "m.file_name ASC",
-        _ => "m.taken_at DESC, m.created_at DESC",
-    };
-    sql.push_str(" ORDER BY ");
-    sql.push_str(order);
-
-    if filter.limit.is_some() || filter.offset.is_some() {
-        let limit = filter.limit.unwrap_or(-1);
-        let offset = filter.offset.unwrap_or(0).max(0);
-        sql.push_str(&format!(" LIMIT {limit} OFFSET {offset}"));
-    }
-    (sql, values)
 }
 
 const MEDIA_COLS: &str = r#"
@@ -1364,6 +1442,7 @@ fn row_to_album(r: &rusqlite::Row<'_>) -> rusqlite::Result<Album> {
         item_count: r.get(4)?,
         created_at: r.get(5)?,
         updated_at: r.get(6)?,
+        rules: r.get::<_, Option<String>>(7)?.and_then(|json| serde_json::from_str(&json).ok()),
     })
 }
 

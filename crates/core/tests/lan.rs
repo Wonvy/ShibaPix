@@ -8,7 +8,7 @@ use shibapix_core::Core;
 use shibapix_store::{NewStorage, StorageKind};
 
 #[tokio::test(flavor = "multi_thread")]
-async fn phones_need_the_key_and_can_only_read() {
+async fn phones_need_the_key_and_can_only_look_and_mark() {
     let (data, photos) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let file = photos.path().join("合影 1.jpg");
     image::RgbImage::from_fn(800, 600, |x, y| image::Rgb([x as u8, y as u8, 90])).save(&file).unwrap();
@@ -75,6 +75,18 @@ async fn phones_need_the_key_and_can_only_read() {
     }
     let delete = http.delete(format!("{base}/media/{id}")).header("cookie", &cookie).send().await.unwrap();
     assert_eq!(delete.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+    // Hearts and stars, and only from the own page.
+    let mark = |query: &str, header: &str| {
+        http.post(format!("{base}/mark?{query}")).header("cookie", &cookie).header(header, "1").send()
+    };
+    let query = format!("id={id}&favorite=true&rating=4");
+    assert_eq!(mark(&query, "x-other").await.unwrap().status(), StatusCode::FORBIDDEN);
+    assert_eq!(mark(&query, "x-shibapix").await.unwrap().status(), StatusCode::NO_CONTENT);
+    let marked = core.reader.lock().unwrap().get_media(&id).unwrap();
+    assert_eq!((marked.is_favorite, marked.rating), (true, 4));
+    assert_eq!(mark("id=nope&rating=1", "x-shibapix").await.unwrap().status(), StatusCode::NOT_FOUND);
+    assert_ne!(get(&format!("/live/{id}")).send().await.unwrap().status(), StatusCode::OK, "has no clip");
 
     // Stopping cuts off devices at once, and the old code never works again.
     core.lan_stop();
@@ -158,16 +170,24 @@ async fn password_sign_in_and_import() {
     assert_eq!(files, ["合影 (2).jpg", "合影.jpg"], "no overwriting, nothing left over");
     assert_eq!(std::fs::read(inbox.path().join("合影.jpg")).unwrap(), picture);
 
+    // Sorted by month: what is already there is still recognised, new pictures go into folders.
+    core.lan_set_upload_by_month(true).unwrap();
+    assert!(outcome("合影.jpg", picture.clone()).await.contains("exists"));
+    other.push(1);
+    assert!(outcome("new.jpg", other.clone()).await.contains("saved"));
+    assert!(outcome("new.jpg", other.clone()).await.contains("exists"));
+    assert!(inbox.path().join("2020/2020-09/new.jpg").is_file());
+
     // The library picks them up by itself, dated like on the phone.
     let mut items = Vec::new();
     for _ in 0..60 {
         items = core.reader.lock().unwrap().list_media(&Default::default()).unwrap();
-        if items.len() == 2 && items.iter().all(|m| m.width == 64) {
+        if items.len() == 3 && items.iter().all(|m| m.width == 64) {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
-    assert_eq!(items.len(), 2);
+    assert_eq!(items.len(), 3);
     assert!(items.iter().all(|m| m.taken_at == 1_600_000_000));
 
     // A new password signs everybody out; guessing is stopped after a few tries.

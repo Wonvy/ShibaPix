@@ -1,3 +1,4 @@
+import type { MoreFilters } from "./filters";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { DEFAULT_ACCENT } from "./accent";
@@ -13,13 +14,14 @@ export type ActiveView =
   | "videos"
   | "compress"
   | "duplicates"
+  | "trash"
   | "storage";
 
 export type GridMode = "justified" | "square";
 export type MediaSort = "taken_desc" | "taken_asc" | "size_desc" | "name_asc";
 /** Where a picture came from, as guessed by the indexer. */
 export type CategoryFilter = "all" | "screenshot" | "chat_screenshot" | "chat_media";
-export type SettingsTab = "appearance" | "language" | "media" | "faces" | "cache" | "about";
+export type SettingsTab = "appearance" | "language" | "media" | "faces" | "backup" | "cache" | "about";
 
 interface UiState {
   theme: ThemePref;
@@ -38,6 +40,7 @@ interface UiState {
   categoryFilter: CategoryFilter;
   /** Show items with at least this many stars; 0 shows all. */
   ratingFilter: number;
+  moreFilters: MoreFilters;
   sort: MediaSort;
   searchQuery: string;
   selectedIds: string[];
@@ -58,6 +61,8 @@ interface UiState {
   slideshowShuffle: boolean;
   fullscreen: boolean;
   studio: { ids: string[] } | null;
+  /** The photo being edited. */
+  editing: string | null;
   shortcutsOpen: boolean;
   phoneOpen: boolean;
   /** Phones on the local network can currently read the library. */
@@ -75,6 +80,8 @@ interface UiState {
   setFormatFilter: (f: "all" | "heic" | "raw" | "jpeg" | "png") => void;
   setCategoryFilter: (f: CategoryFilter) => void;
   setRatingFilter: (min: number) => void;
+  /** Changes only the given ones; `undefined` removes one. */
+  setMoreFilters: (patch: MoreFilters) => void;
   clearFilters: () => void;
   setSort: (sort: MediaSort) => void;
   setSearchQuery: (q: string) => void;
@@ -95,6 +102,8 @@ interface UiState {
   setSlideshowShuffle: (on: boolean) => void;
   openStudio: (ids: string[]) => void;
   closeStudio: () => void;
+  openEditor: (id: string) => void;
+  closeEditor: () => void;
   setShortcutsOpen: (open: boolean) => void;
   setPhoneOpen: (open: boolean) => void;
   setPhoneRunning: (running: boolean) => void;
@@ -118,6 +127,7 @@ export const useUi = create<UiState>()(
       formatFilter: "all",
       categoryFilter: "all",
       ratingFilter: 0,
+      moreFilters: {},
       sort: "taken_desc",
       searchQuery: "",
       selectedIds: [],
@@ -136,6 +146,7 @@ export const useUi = create<UiState>()(
       slideshowShuffle: false,
       fullscreen: false,
       studio: null,
+      editing: null,
       shortcutsOpen: false,
       phoneOpen: false,
       phoneRunning: false,
@@ -159,8 +170,10 @@ export const useUi = create<UiState>()(
       setFormatFilter: (formatFilter) => set({ formatFilter }),
       setCategoryFilter: (categoryFilter) => set({ categoryFilter, selectedIds: [] }),
       setRatingFilter: (ratingFilter) => set({ ratingFilter, selectedIds: [] }),
+      setMoreFilters: (patch) =>
+        set((s) => ({ moreFilters: { ...s.moreFilters, ...patch }, selectedIds: [] })),
       clearFilters: () =>
-        set({ searchQuery: "", mediaTypeFilter: "all", formatFilter: "all", categoryFilter: "all", ratingFilter: 0 }),
+        set({ searchQuery: "", mediaTypeFilter: "all", formatFilter: "all", categoryFilter: "all", ratingFilter: 0, moreFilters: {} }),
       setSort: (sort) => set({ sort }),
       setSearchQuery: (searchQuery) => set({ searchQuery }),
       setSelectedIds: (selectedIds) => set({ selectedIds }),
@@ -191,6 +204,8 @@ export const useUi = create<UiState>()(
       setSlideshowShuffle: (slideshowShuffle) => set({ slideshowShuffle }),
       openStudio: (ids) => set({ studio: { ids } }),
       closeStudio: () => set({ studio: null }),
+      openEditor: (id) => set({ editing: id }),
+      closeEditor: () => set({ editing: null }),
       setShortcutsOpen: (shortcutsOpen) => set({ shortcutsOpen }),
       setPhoneOpen: (phoneOpen) => set({ phoneOpen }),
       setPhoneRunning: (phoneRunning) => set({ phoneRunning }),

@@ -26,7 +26,7 @@ use tower_http::compression::CompressionLayer;
 use tower_http::services::ServeFile;
 
 use crate::lan_upload::{self, UploadStatus, Uploads};
-use crate::{Core, CoreError, Result};
+use crate::{Core, CoreError, Event, Result};
 
 const PREFERRED_PORT: u16 = 8688;
 const COOKIE: &str = "shibapix";
@@ -250,6 +250,8 @@ fn router(shared: Arc<Shared>) -> axum::Router {
         .route("/", get(|| async { ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], PAGE) }))
         .route("/api/info", get(info))
         .route("/login", post(login).layer(DefaultBodyLimit::max(1024)))
+        .route("/mark", post(mark))
+        .route("/live/{id}", get(live))
         .route("/upload", post(lan_upload::upload))
         .route("/thumb/{id}", get(thumb))
         .route("/media/{id}", get(media))
@@ -433,6 +435,50 @@ async fn media(State(app): App, Path(id): Path<String>, request: Request) -> Res
     let core = Arc::clone(&app.core);
     match blocking(move || core.resolve_media_file(&id)).await {
         Ok((path, mime)) => serve(&path, &mime, request).await,
+        Err(e) => failed(e),
+    }
+}
+
+/// The clip of a Live Photo.
+async fn live(State(app): App, Path(id): Path<String>, request: Request) -> Response {
+    let core = Arc::clone(&app.core);
+    let converted = request.uri().query() == Some("converted");
+    match blocking(move || core.resolve_live_clip(&id, converted)).await {
+        Ok(path) => serve(&path, "video/mp4", request).await,
+        Err(e) => failed(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct Mark {
+    id: String,
+    favorite: Option<bool>,
+    rating: Option<i64>,
+}
+
+/// The heart and the stars are all a phone can change in the library.
+async fn mark(State(app): App, Query(q): Query<Mark>, headers: HeaderMap) -> Response {
+    if !from_own_page(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let core = Arc::clone(&app.core);
+    let done = blocking(move || {
+        let ids = [q.id];
+        let store = core.store.lock().unwrap();
+        let mut changed = 0;
+        if let Some(favorite) = q.favorite {
+            changed += store.set_favorite(&ids, favorite)?;
+        }
+        if let Some(rating) = q.rating {
+            changed += store.set_rating(&ids, rating)?;
+        }
+        drop(store);
+        core.emit(Event::LibraryChanged);
+        Ok(changed)
+    });
+    match done.await {
+        Ok(0) => StatusCode::NOT_FOUND.into_response(),
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => failed(e),
     }
 }

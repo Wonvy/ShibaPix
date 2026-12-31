@@ -14,7 +14,7 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use shibapix_media::scanner::{classify_extension, compute_sha256};
+use shibapix_media::scanner::{classify_extension, compute_sha256, picture_date};
 use shibapix_store::{NewStorage, StorageKind};
 use tokio::io::AsyncWriteExt;
 
@@ -23,6 +23,7 @@ use crate::{Core, CoreError, Event, Result};
 
 const DIR_KEY: &str = "lan_upload_dir";
 const ENABLED_KEY: &str = "lan_upload";
+const BY_MONTH_KEY: &str = "lan_upload_by_month";
 const PART_PREFIX: &str = ".shibapix-";
 const PART_SUFFIX: &str = ".part";
 /// The library is updated once no further file has arrived for this long.
@@ -32,6 +33,8 @@ const SETTLE: Duration = Duration::from_secs(3);
 pub struct UploadStatus {
     pub enabled: bool,
     pub dir: Option<String>,
+    /// Sorted into `2026/2026-12` instead of all in one folder.
+    pub by_month: bool,
 }
 
 #[derive(Default)]
@@ -47,6 +50,7 @@ impl Core {
         UploadStatus {
             enabled: settings.get(ENABLED_KEY).and_then(|v| v.as_bool()).unwrap_or(false),
             dir: settings.get(DIR_KEY).and_then(|v| v.as_str()).map(String::from),
+            by_month: settings.get(BY_MONTH_KEY).and_then(|v| v.as_bool()).unwrap_or(false),
         }
     }
 
@@ -81,6 +85,10 @@ impl Core {
         store.set_setting(DIR_KEY, &json!(dir))?;
         store.set_setting(ENABLED_KEY, &json!(enabled))?;
         Ok(())
+    }
+
+    pub fn lan_set_upload_by_month(&self, by_month: bool) -> Result<()> {
+        Ok(self.store.lock().unwrap().set_setting(BY_MONTH_KEY, &json!(by_month))?)
     }
 
     fn storage_containing(&self, dir: &Path) -> Result<Option<String>> {
@@ -152,6 +160,23 @@ enum Outcome {
     Exists,
 }
 
+/// `2026/2026-12`, from the date inside the picture or else the one the phone gave.
+fn month_folder(part: &Path, name: &str, modified: Option<SystemTime>) -> PathBuf {
+    let ext = name.rsplit_once('.').map_or("", |(_, ext)| ext);
+    let inside = classify_extension(ext)
+        .filter(|(kind, ..)| *kind == "image")
+        .and_then(|(_, format, _)| picture_date(part, format))
+        .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
+        .map(|t| t.with_timezone(&chrono::Local));
+    let time = inside.unwrap_or_else(|| modified.unwrap_or_else(SystemTime::now).into());
+    PathBuf::from(time.format("%Y").to_string()).join(time.format("%Y-%m").to_string())
+}
+
+fn is_same_file(path: &Path, size: u64, sha256: &str) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() == size)
+        && compute_sha256(path).as_deref() == Some(sha256)
+}
+
 /// Moves a complete upload to its name, or the next free "name (2)", without ever replacing a file.
 fn place(dir: &Path, part: &Path, name: &str, size: u64, sha256: &str) -> Result<Outcome> {
     let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
@@ -163,9 +188,7 @@ fn place(dir: &Path, part: &Path, name: &str, size: u64, sha256: &str) -> Result
                 return Ok(Outcome::Saved);
             }
             Err(e) => return Err(e.into()),
-            Ok(m) if m.is_file() && m.len() == size && compute_sha256(&target).as_deref() == Some(sha256) => {
-                return Ok(Outcome::Exists);
-            }
+            Ok(_) if is_same_file(&target, size, sha256) => return Ok(Outcome::Exists),
             Ok(_) => {}
         }
     }
@@ -192,7 +215,8 @@ pub(crate) async fn upload(
     let Some(name) = safe_name(&q.name) else {
         return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
     };
-    match receive(&app.uploads, dir.clone(), name, q.modified, body).await {
+    let by_month = app.core.lan_upload_status().by_month;
+    match receive(&app.uploads, dir.clone(), name, q.modified, by_month, body).await {
         Ok(outcome) => {
             if outcome == Outcome::Saved {
                 scan_when_settled(Arc::clone(&app), dir);
@@ -211,6 +235,7 @@ async fn receive(
     dir: PathBuf,
     name: String,
     modified: Option<u64>,
+    by_month: bool,
     body: Body,
 ) -> Result<Outcome> {
     let part = dir.join(format!("{PART_PREFIX}{}{PART_SUFFIX}", uuid::Uuid::new_v4().simple()));
@@ -234,14 +259,21 @@ async fn receive(
     let placing = Arc::clone(&uploads.placing);
     blocking(move || {
         let taken = modified.and_then(|ms| SystemTime::UNIX_EPOCH.checked_add(Duration::from_millis(ms)));
-        if let Some(time) = taken.filter(|t| *t <= SystemTime::now()) {
+        let taken = taken.filter(|t| *t <= SystemTime::now());
+        if let Some(time) = taken {
             let _ = file.set_modified(time);
         }
         // People delete pictures from the phone once they are imported, so they must really be on disk.
         file.sync_all()?;
         drop(file);
         let _one_at_a_time = placing.lock().unwrap();
-        let outcome = place(&dir, &part, &name, size, &sha256);
+        // Before sorting was turned on, it may have arrived in the folder itself.
+        if by_month && is_same_file(&dir.join(&name), size, &sha256) {
+            return Ok(Outcome::Exists);
+        }
+        let target = if by_month { dir.join(month_folder(&part, &name, taken)) } else { dir };
+        std::fs::create_dir_all(&target)?;
+        let outcome = place(&target, &part, &name, size, &sha256);
         drop(cleanup);
         outcome
     })
