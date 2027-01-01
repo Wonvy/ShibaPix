@@ -352,6 +352,10 @@ impl Core {
         let _ = self.events.send(ev);
     }
 
+    pub fn is_warming(&self) -> bool {
+        self.warming.load(Ordering::SeqCst)
+    }
+
     pub fn cache_dir(&self) -> PathBuf {
         self.cache_dir.read().unwrap().clone()
     }

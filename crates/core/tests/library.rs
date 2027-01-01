@@ -170,6 +170,14 @@ async fn audio_files_are_indexed_filtered_deduped_and_skipped_by_visual_jobs() {
     assert_eq!((stats.total_items, stats.image_count, stats.video_count, stats.audio_count), (3, 1, 0, 2));
 
     // Visual background queues (thumbnails, faces, pets, semantic) must skip audio files.
+    // `scan_storage` kicks off async thumbnail warmup, which may already be running or done;
+    // wait for it to finish, then reset_thumbs() for a deterministic, race-free assertion.
+    while core.is_warming() {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let worker = Arc::clone(&core);
+    tokio::task::spawn_blocking(move || while worker.warm_thumbnails().unwrap() > 0 {}).await.unwrap();
+    core.store.lock().unwrap().reset_thumbs().unwrap();
     {
         let reader = core.reader.lock().unwrap();
         assert_eq!(reader.count_unthumbed().unwrap(), 1);
@@ -180,6 +188,7 @@ async fn audio_files_are_indexed_filtered_deduped_and_skipped_by_visual_jobs() {
     let worker = Arc::clone(&core);
     tokio::task::spawn_blocking(move || while worker.warm_thumbnails().unwrap() > 0 {}).await.unwrap();
     assert_eq!(core.reader.lock().unwrap().count_unthumbed().unwrap(), 0);
+    assert!(core.reader.lock().unwrap().list_media(&audio_filter).unwrap().iter().all(|a| !a.thumb_ready));
 
     // Exact duplicate detection works for audio files too.
     let dup_groups = core.rpc("duplicates.scan", json!({ "max_hamming": 6 })).await.unwrap();
