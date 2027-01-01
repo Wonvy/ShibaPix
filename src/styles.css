@@ -292,10 +292,17 @@
   -webkit-backdrop-filter: blur(18px) saturate(140%);
 }
 
+/* Lightweight translucent surface for map overlays (avoids 15+ backdrop-filter blur readbacks during zoom) */
+.map-surface {
+  background: color-mix(in srgb, var(--surface) 93%, transparent);
+  border: 1px solid var(--line);
+}
+
 /* Map View Photo Pin Markers (Leaflet divIcon) */
 .shiba-map-icon {
   background: transparent;
   border: 0;
+  contain: layout style;
 }
 .shiba-map-pin {
   position: relative;
@@ -304,7 +311,7 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  transition: transform 0.16s cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition: transform 0.14s cubic-bezier(0.2, 0.8, 0.2, 1);
   cursor: pointer;
 }
 .shiba-map-pin:hover,
@@ -319,11 +326,11 @@
   overflow: hidden;
   border: 2px solid #ffffff;
   background: var(--surface);
-  box-shadow: 0 2px 8px rgb(0 0 0 / 0.28);
+  box-shadow: 0 2px 6px rgb(0 0 0 / 0.28);
 }
 .shiba-map-pin.is-active .shiba-map-pin-frame {
   border-color: var(--accent);
-  box-shadow: 0 6px 20px color-mix(in srgb, var(--accent) 45%, black);
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 45%, black);
 }
 .shiba-map-pin-frame img {
   width: 100%;
@@ -346,7 +353,7 @@
   line-height: 18px;
   text-align: center;
   font-variant-numeric: tabular-nums;
-  box-shadow: 0 2px 6px rgb(0 0 0 / 0.35);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.35);
 }
 .shiba-map-pin-tip {
   width: 0;
@@ -355,18 +362,17 @@
   border-left: 6px solid transparent;
   border-right: 6px solid transparent;
   border-top: 7px solid #ffffff;
-  filter: drop-shadow(0 2px 2px rgb(0 0 0 / 0.25));
 }
 .shiba-map-pin.is-active .shiba-map-pin-tip {
   border-top-color: var(--accent);
 }
 
-/* One street map, recoloured to stay in the background of the photos */
-.leaflet-tile-pane .map-dark {
-  filter: invert(1) hue-rotate(180deg) saturate(0.35) brightness(0.85) contrast(0.88);
+/* Browser-preview fallback only (Tauri pre-tints tiles once in Rust for zero zoom lag) */
+.leaflet-tile-pane .map-dark-fallback {
+  filter: invert(1) hue-rotate(180deg) saturate(0.4) brightness(0.84) contrast(0.94);
 }
-.leaflet-tile-pane .map-light {
-  filter: saturate(0.4) brightness(1.04) contrast(0.92);
+.leaflet-tile-pane .map-light-fallback {
+  filter: saturate(0.48) brightness(1.03) contrast(0.94);
 }
 
 /* Make Leaflet attribution subtle and theme-matched */

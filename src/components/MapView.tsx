@@ -9,37 +9,115 @@ import {
   Play,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { type GeoMediaPoint, mapTileUrl, thumbUrl } from "../lib/api";
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { type GeoMediaPoint, type MapTileProvider, mapTileUrl, thumbUrl } from "../lib/api";
 import { formatDateTime, formatLocation, shortCityName } from "../lib/format";
 import { clusterGeoPoints, type GeoCluster } from "../lib/geoCluster";
+import { isInGcj02Region, projectDisplayCoord } from "../lib/geoCoord";
 import { useLang, useT } from "../lib/i18n";
-import { openExternal } from "../lib/platform";
+import { isTauri, openExternal } from "../lib/platform";
 import { useUi } from "../lib/store";
-import { Badge, Button, cx, IconButton, isPageShortcut, Menu, MenuItem } from "./ui";
+import { Badge, Button, cx, IconButton, isPageShortcut, Menu, MenuItem, MenuSeparator } from "./ui";
 
 type TileStyle = "auto" | "light" | "dark" | "voyager" | "satellite";
+type MapSourcePref = "auto" | "amap" | "osm";
 
-const OSM = {
-  url: mapTileUrl(),
-  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>',
-  maxZoom: 19,
-};
+const MAP_STYLE_KEY = "shibapix.map.style";
+const MAP_SOURCE_KEY = "shibapix.map.source";
 
-/** `tone` recolours the one street map there is; see `styles.css`. */
-const TILE_LAYERS: Record<
-  Exclude<TileStyle, "auto">,
-  { url: string; attribution: string; maxZoom: number; tone?: string }
-> = {
-  dark: { ...OSM, tone: "map-dark" },
-  light: { ...OSM, tone: "map-light" },
-  voyager: OSM,
-  satellite: {
-    url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-    attribution: "Tiles &copy; Esri",
-    maxZoom: 18,
-  },
-};
+interface TileConfig {
+  provider: MapTileProvider;
+  overlayProvider?: MapTileProvider;
+  attribution: string;
+  maxZoom: number;
+  useGcj02: boolean;
+  /** CSS filter fallback used only in browser preview; Tauri pre-tints tiles once in Rust. */
+  browserTone?: string;
+}
+
+const AMAP_ATTR = "&copy; 高德地图 AutoNavi";
+const OSM_ATTR = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>';
+const ESRI_ATTR = "Tiles &copy; Esri";
+
+function resolveTileConfig(
+  style: Exclude<TileStyle, "auto">,
+  source: "amap" | "osm",
+): TileConfig {
+  if (source === "amap") {
+    switch (style) {
+      case "dark":
+        return {
+          provider: "amap_dark",
+          attribution: AMAP_ATTR,
+          maxZoom: 18,
+          useGcj02: true,
+          browserTone: "map-dark-fallback",
+        };
+      case "light":
+        return {
+          provider: "amap_light",
+          attribution: AMAP_ATTR,
+          maxZoom: 18,
+          useGcj02: true,
+          browserTone: "map-light-fallback",
+        };
+      case "satellite":
+        return {
+          provider: "amap_sat",
+          overlayProvider: "amap_label",
+          attribution: AMAP_ATTR,
+          maxZoom: 18,
+          useGcj02: true,
+        };
+      case "voyager":
+      default:
+        return {
+          provider: "amap",
+          attribution: AMAP_ATTR,
+          maxZoom: 18,
+          useGcj02: true,
+        };
+    }
+  }
+  switch (style) {
+    case "dark":
+      return {
+        provider: "osm_dark",
+        attribution: OSM_ATTR,
+        maxZoom: 19,
+        useGcj02: false,
+        browserTone: "map-dark-fallback",
+      };
+    case "light":
+      return {
+        provider: "osm_light",
+        attribution: OSM_ATTR,
+        maxZoom: 19,
+        useGcj02: false,
+        browserTone: "map-light-fallback",
+      };
+    case "satellite":
+      return {
+        provider: "esri_sat",
+        attribution: ESRI_ATTR,
+        maxZoom: 18,
+        useGcj02: false,
+      };
+    case "voyager":
+    default:
+      return {
+        provider: "osm",
+        attribution: OSM_ATTR,
+        maxZoom: 19,
+        useGcj02: false,
+      };
+  }
+}
+
+interface MarkerEntry {
+  marker: L.Marker;
+  cluster: GeoCluster;
+}
 
 interface MapViewProps {
   points: GeoMediaPoint[];
@@ -63,14 +141,68 @@ export function MapView({
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
   const tileLayerRef = useRef<L.TileLayer | null>(null);
+  const overlayLayerRef = useRef<L.TileLayer | null>(null);
   const markersLayerRef = useRef<L.LayerGroup | null>(null);
+  const markersByIdRef = useRef<Map<string, MarkerEntry>>(new Map());
+  const activeMarkerIdRef = useRef<string | null>(null);
 
-  const [tileStyle, setTileStyle] = useState<TileStyle>("auto");
+  const [tileStyle, setTileStyle] = useState<TileStyle>(() => {
+    const saved = localStorage.getItem(MAP_STYLE_KEY);
+    return saved === "light" || saved === "dark" || saved === "voyager" || saved === "satellite"
+      ? saved
+      : "auto";
+  });
+  const [sourcePref, setSourcePref] = useState<MapSourcePref>(() => {
+    const saved = localStorage.getItem(MAP_SOURCE_KEY);
+    return saved === "amap" || saved === "osm" ? saved : "auto";
+  });
   const [zoom, setZoom] = useState(4);
   const [bounds, setBounds] = useState<L.LatLngBounds | null>(null);
   const [selectedCluster, setSelectedCluster] = useState<GeoCluster | null>(null);
   const [activeCity, setActiveCity] = useState<string | null>(null);
   const hasAutoFittedRef = useRef(false);
+
+  const updateTileStyle = (next: TileStyle) => {
+    setTileStyle(next);
+    localStorage.setItem(MAP_STYLE_KEY, next);
+  };
+  const updateSourcePref = (next: MapSourcePref) => {
+    setSourcePref(next);
+    localStorage.setItem(MAP_SOURCE_KEY, next);
+  };
+
+  // Detect whether most geotagged photos are inside mainland China for automatic high-detail map selection.
+  const mostlyChina = useMemo(() => {
+    if (points.length === 0) return lang === "zh";
+    let inCn = 0;
+    const step = Math.max(1, Math.floor(points.length / 200));
+    let sampled = 0;
+    for (let i = 0; i < points.length; i += step) {
+      const p = points[i]!;
+      if (isInGcj02Region(p.gps_lat, p.gps_lon)) inCn++;
+      sampled++;
+    }
+    return sampled > 0 ? inCn * 2 >= sampled : lang === "zh";
+  }, [points, lang]);
+
+  const resolvedSource: "amap" | "osm" =
+    sourcePref !== "auto" ? sourcePref : mostlyChina || lang === "zh" ? "amap" : "osm";
+
+  const resolvedTileKey = useMemo<Exclude<TileStyle, "auto">>(() => {
+    if (tileStyle !== "auto") return tileStyle;
+    if (theme === "paper") return "voyager";
+    if (theme === "light") return "light";
+    if (theme === "system") {
+      return window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+    }
+    return "dark";
+  }, [tileStyle, theme]);
+
+  const tileCfg = useMemo(
+    () => resolveTileConfig(resolvedTileKey, resolvedSource),
+    [resolvedTileKey, resolvedSource],
+  );
+  const useGcj02 = tileCfg.useGcj02;
 
   // Top cities aggregated offline from reverse-geocoded coordinates for quick jumping.
   const cityBuckets = useMemo(() => {
@@ -88,17 +220,7 @@ export function MapView({
     return [...map.values()].sort((a, b) => b.points.length - a.points.length).slice(0, 14);
   }, [points, lang]);
 
-  const resolvedTileKey = useMemo<Exclude<TileStyle, "auto">>(() => {
-    if (tileStyle !== "auto") return tileStyle;
-    if (theme === "paper") return "voyager";
-    if (theme === "light") return "light";
-    if (theme === "system") {
-      return window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
-    }
-    return "dark";
-  }, [tileStyle, theme]);
-
-  // Initialize Leaflet map once
+  // Initialize Leaflet map once with smooth wheel zoom & canvas rendering.
   useEffect(() => {
     const el = mapContainerRef.current;
     if (!el || mapRef.current) return;
@@ -109,94 +231,165 @@ export function MapView({
       zoomControl: false,
       attributionControl: true,
       worldCopyJump: true,
+      preferCanvas: true,
+      wheelDebounceTime: 80,
+      wheelPxPerZoomLevel: 90,
+      zoomSnap: 1,
+      zoomDelta: 1,
+      inertiaDeceleration: 3200,
     });
 
     const markers = L.layerGroup().addTo(map);
     mapRef.current = map;
     markersLayerRef.current = markers;
 
+    let rafId = 0;
     const syncViewport = () => {
-      setZoom(map.getZoom());
-      setBounds(map.getBounds());
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        if (!mapRef.current) return;
+        setZoom(map.getZoom());
+        setBounds(map.getBounds());
+      });
     };
     map.on("moveend zoomend", syncViewport);
     syncViewport();
 
-    const ro = new ResizeObserver(() => map.invalidateSize());
+    const ro = new ResizeObserver(() => map.invalidateSize({ animate: false }));
     ro.observe(el);
 
     return () => {
+      if (rafId) cancelAnimationFrame(rafId);
       ro.disconnect();
+      markersByIdRef.current.clear();
+      activeMarkerIdRef.current = null;
       map.remove();
       mapRef.current = null;
       tileLayerRef.current = null;
+      overlayLayerRef.current = null;
       markersLayerRef.current = null;
     };
   }, []);
 
-  // Swap tile layer smoothly when theme or style changes
+  // Swap tile layer cleanly when theme, style, or map provider changes.
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
     if (tileLayerRef.current) {
       map.removeLayer(tileLayerRef.current);
+      tileLayerRef.current = null;
     }
-    const cfg = TILE_LAYERS[resolvedTileKey];
-    const layer = L.tileLayer(cfg.url, {
-      attribution: cfg.attribution,
-      maxZoom: cfg.maxZoom,
-      className: cfg.tone,
-    }).addTo(map);
+    if (overlayLayerRef.current) {
+      map.removeLayer(overlayLayerRef.current);
+      overlayLayerRef.current = null;
+    }
+    const baseOpts: L.TileLayerOptions = {
+      attribution: tileCfg.attribution,
+      maxZoom: tileCfg.maxZoom,
+      // Avoid firing dozens of transient intermediate-zoom fetches while wheel-zooming.
+      updateWhenZooming: false,
+      updateWhenIdle: true,
+      keepBuffer: 4,
+      className: !isTauri ? tileCfg.browserTone : undefined,
+    };
+    const layer = L.tileLayer(mapTileUrl(tileCfg.provider), baseOpts).addTo(map);
     tileLayerRef.current = layer;
-  }, [resolvedTileKey]);
 
-  // Auto-fit bounds once when geotagged points first arrive
+    if (tileCfg.overlayProvider) {
+      const overlay = L.tileLayer(mapTileUrl(tileCfg.overlayProvider), {
+        maxZoom: tileCfg.maxZoom,
+        updateWhenZooming: false,
+        updateWhenIdle: true,
+        keepBuffer: 4,
+        opacity: 0.9,
+      }).addTo(map);
+      overlayLayerRef.current = overlay;
+    }
+  }, [tileCfg]);
+
+  // Auto-fit bounds once when geotagged points first arrive.
   useEffect(() => {
     const map = mapRef.current;
     if (!map || points.length === 0 || hasAutoFittedRef.current) return;
     hasAutoFittedRef.current = true;
-    const latLngs = points.map((p) => [p.gps_lat, p.gps_lon] as [number, number]);
+    const latLngs = points.map((p) => projectDisplayCoord(p.gps_lat, p.gps_lon, useGcj02));
     if (latLngs.length === 1) {
-      map.setView(latLngs[0]!, 13);
+      map.setView(latLngs[0]!, 14);
     } else {
       map.fitBounds(L.latLngBounds(latLngs), { padding: [64, 64], maxZoom: 14 });
     }
-  }, [points]);
+  }, [points, useGcj02]);
 
-  // Fly to a specific photo coordinate when navigated from Inspector
+  // Fly to a specific photo coordinate when navigated from Inspector.
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !focusCoord) return;
     hasAutoFittedRef.current = true;
-    map.flyTo([focusCoord.lat, focusCoord.lon], 15, { duration: 0.7 });
+    const [lat, lon] = projectDisplayCoord(focusCoord.lat, focusCoord.lon, useGcj02);
+    map.flyTo([lat, lon], 16, { duration: 0.65 });
     onClearFocus();
-  }, [focusCoord, onClearFocus]);
+  }, [focusCoord, onClearFocus, useGcj02]);
 
-  // Filter points roughly within visible bounds (with buffer) before clustering
+  // Pre-filter points within padded viewport bounds in display CRS before clustering.
   const visiblePoints = useMemo(() => {
     if (!bounds) return points;
     const padded = bounds.pad(0.25);
-    return points.filter((p) => padded.contains([p.gps_lat, p.gps_lon]));
-  }, [points, bounds]);
+    const s = padded.getSouth();
+    const n = padded.getNorth();
+    const w = padded.getWest();
+    const e = padded.getEast();
+    const out: GeoMediaPoint[] = [];
+    for (let i = 0; i < points.length; i++) {
+      const p = points[i]!;
+      const [lat, lon] = projectDisplayCoord(p.gps_lat, p.gps_lon, useGcj02);
+      if (lat >= s && lat <= n && lon >= w && lon <= e) {
+        out.push(p);
+      }
+    }
+    return out;
+  }, [points, bounds, useGcj02]);
 
   const clusters = useMemo(
-    () => clusterGeoPoints(visiblePoints, zoom, 62),
-    [visiblePoints, zoom],
+    () => clusterGeoPoints(visiblePoints, zoom, 56, useGcj02),
+    [visiblePoints, zoom, useGcj02],
   );
 
-  // Render crisp photo-pin DOM markers onto Leaflet layer
+  // Incremental keyed marker reconciliation: only add/remove changed clusters instead of clearing
+  // and recreating every DOM node & thumbnail <img> on every pan/zoom/click.
   useEffect(() => {
     const layer = markersLayerRef.current;
     const map = mapRef.current;
     if (!layer || !map) return;
-    layer.clearLayers();
 
+    const existing = markersByIdRef.current;
+    const nextIds = new Set<string>();
+    for (const c of clusters) nextIds.add(c.id);
+
+    for (const [id, entry] of existing) {
+      if (!nextIds.has(id)) {
+        layer.removeLayer(entry.marker);
+        existing.delete(id);
+      }
+    }
+
+    const activeId = activeMarkerIdRef.current;
     for (const cluster of clusters) {
+      const found = existing.get(cluster.id);
+      if (found) {
+        found.cluster = cluster;
+        const pos = found.marker.getLatLng();
+        if (Math.abs(pos.lat - cluster.lat) > 1e-6 || Math.abs(pos.lng - cluster.lon) > 1e-6) {
+          found.marker.setLatLng([cluster.lat, cluster.lon]);
+        }
+        continue;
+      }
+
       const count = cluster.items.length;
       const src = thumbUrl(cluster.cover.id, "sm");
-      const active = selectedCluster?.id === cluster.id;
+      const isActive = activeId === cluster.id;
       const html = `
-        <div class="shiba-map-pin ${active ? "is-active" : ""}" data-map-media-id="${cluster.cover.id}">
+        <div class="shiba-map-pin ${isActive ? "is-active" : ""}" data-map-media-id="${cluster.cover.id}">
           <div class="shiba-map-pin-frame">
             <img src="${src}" alt="" loading="lazy" decoding="async" />
           </div>
@@ -212,34 +405,70 @@ export function MapView({
         iconAnchor: [26, 56],
       });
 
-      const marker = L.marker([cluster.lat, cluster.lon], { icon });
+      const marker = L.marker([cluster.lat, cluster.lon], {
+        icon,
+        zIndexOffset: isActive ? 500 : 0,
+      });
+      const entry: MarkerEntry = { marker, cluster };
       marker.on("click", () => {
-        if (count === 1) {
-          setSelectedCluster(cluster);
-          setInspectorOpen(useUi.getState().inspectorOpen, cluster.cover.id);
-        } else if (map.getZoom() < 14 && (cluster.bounds.maxLat - cluster.bounds.minLat > 0.002 || cluster.bounds.maxLon - cluster.bounds.minLon > 0.002)) {
+        const cur = entry.cluster;
+        const n = cur.items.length;
+        const maxZ = map.getMaxZoom() || 18;
+        if (n === 1) {
+          setSelectedCluster(cur);
+          setInspectorOpen(useUi.getState().inspectorOpen, cur.cover.id);
+        } else if (
+          map.getZoom() < Math.min(18, maxZ) &&
+          (cur.bounds.maxLat - cur.bounds.minLat > 0.00012 ||
+            cur.bounds.maxLon - cur.bounds.minLon > 0.00012)
+        ) {
           map.fitBounds(
             [
-              [cluster.bounds.minLat, cluster.bounds.minLon],
-              [cluster.bounds.maxLat, cluster.bounds.maxLon],
+              [cur.bounds.minLat, cur.bounds.minLon],
+              [cur.bounds.maxLat, cur.bounds.maxLon],
             ],
-            { padding: [80, 80], maxZoom: 16 },
+            { padding: [80, 80], maxZoom: Math.min(18, maxZ), animate: true, duration: 0.45 },
           );
-          setSelectedCluster(cluster);
+          setSelectedCluster(cur);
         } else {
-          setSelectedCluster(cluster);
+          setSelectedCluster(cur);
         }
       });
       marker.addTo(layer);
+      existing.set(cluster.id, entry);
     }
-  }, [clusters, selectedCluster, setInspectorOpen]);
+  }, [clusters, setInspectorOpen]);
+
+  // O(1) active-pin highlight toggle without recreating any markers.
+  useEffect(() => {
+    const prevId = activeMarkerIdRef.current;
+    const nextId = selectedCluster?.id ?? null;
+    if (prevId === nextId) return;
+
+    const map = markersByIdRef.current;
+    if (prevId) {
+      const prev = map.get(prevId);
+      if (prev) {
+        prev.marker.getElement()?.querySelector(".shiba-map-pin")?.classList.remove("is-active");
+        prev.marker.setZIndexOffset(0);
+      }
+    }
+    if (nextId) {
+      const next = map.get(nextId);
+      if (next) {
+        next.marker.getElement()?.querySelector(".shiba-map-pin")?.classList.add("is-active");
+        next.marker.setZIndexOffset(500);
+      }
+    }
+    activeMarkerIdRef.current = nextId;
+  }, [selectedCluster]);
 
   const fitAll = () => {
     const map = mapRef.current;
     if (!map || points.length === 0) return;
-    const latLngs = points.map((p) => [p.gps_lat, p.gps_lon] as [number, number]);
+    const latLngs = points.map((p) => projectDisplayCoord(p.gps_lat, p.gps_lon, useGcj02));
     if (latLngs.length === 1) {
-      map.flyTo(latLngs[0]!, 13, { duration: 0.6 });
+      map.flyTo(latLngs[0]!, 14, { duration: 0.5 });
     } else {
       map.fitBounds(L.latLngBounds(latLngs), { padding: [64, 64], maxZoom: 14 });
     }
@@ -251,20 +480,23 @@ export function MapView({
     const map = mapRef.current;
     if (!map || bucket.points.length === 0) return;
     setActiveCity(bucket.raw);
-    const latLngs = bucket.points.map((p) => [p.gps_lat, p.gps_lon] as [number, number]);
+    const latLngs = bucket.points.map((p) => projectDisplayCoord(p.gps_lat, p.gps_lon, useGcj02));
     if (latLngs.length === 1) {
-      map.flyTo(latLngs[0]!, 13, { duration: 0.6 });
+      map.flyTo(latLngs[0]!, 14, { duration: 0.5 });
     } else {
-      map.fitBounds(L.latLngBounds(latLngs), { padding: [72, 72], maxZoom: 14 });
+      map.fitBounds(L.latLngBounds(latLngs), { padding: [72, 72], maxZoom: 15 });
     }
     setSelectedCluster(null);
   };
 
-  const stripItems = selectedCluster
-    ? selectedCluster.items
-    : activeCity
-      ? points.filter((p) => p.location_name === activeCity).slice(0, 80)
-      : visiblePoints.slice(0, 60);
+  // Defer strip updates slightly so zooming/panning never waits on rendering 60 strip thumbnails.
+  const deferredVisiblePoints = useDeferredValue(visiblePoints);
+  const stripItems = useMemo(() => {
+    if (selectedCluster) return selectedCluster.items.slice(0, 120);
+    if (activeCity) return points.filter((p) => p.location_name === activeCity).slice(0, 80);
+    return deferredVisiblePoints.slice(0, 60);
+  }, [selectedCluster, activeCity, points, deferredVisiblePoints]);
+
   const activePlaceLabel = selectedCluster
     ? formatLocation(selectedCluster.cover.location_name, lang)
     : activeCity
@@ -314,15 +546,12 @@ export function MapView({
             void openExternal(link.href);
           }
         }}
-        className={cx(
-          "size-full flex-1",
-          theme === "paper" && resolvedTileKey === "voyager" && "sepia-[0.18] contrast-[0.98]",
-        )}
+        className="size-full flex-1"
       />
 
       {/* Top-Left Floating Footprint Stats & City Quick-Jump Pills */}
       <div className="pointer-events-none absolute left-4 right-36 top-4 z-[400] flex flex-col items-start gap-2">
-        <div className="glass-bar pointer-events-auto flex min-h-9 items-center gap-2.5 rounded-xl px-3.5 py-1 shadow-pop">
+        <div className="map-surface pointer-events-auto flex min-h-9 items-center gap-2.5 rounded-xl px-3.5 py-1 shadow-pop">
           <MapPin size={15} className="text-accent" />
           <span className="tabular text-[12.5px] font-medium text-fg">
             {t("map.stats", { photos: points.length, spots: clusters.length })}
@@ -346,8 +575,10 @@ export function MapView({
                   type="button"
                   onClick={() => (active ? fitAll() : focusCity(c))}
                   className={cx(
-                    "glass-bar flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px] font-medium shadow-sm transition-colors",
-                    active ? "bg-accent-strong text-white" : "text-fg hover:text-accent",
+                    "flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px] font-medium shadow-sm transition-colors",
+                    active
+                      ? "bg-accent-strong text-white"
+                      : "map-surface text-fg hover:text-accent",
                   )}
                 >
                   <span>{c.label}</span>
@@ -362,7 +593,7 @@ export function MapView({
       </div>
 
       {/* Top-Right Floating Map Layer & Zoom Controls */}
-      <div className="glass-bar absolute right-4 top-4 z-[400] flex items-center gap-1 rounded-xl p-1 shadow-pop">
+      <div className="map-surface absolute right-4 top-4 z-[400] flex items-center gap-1 rounded-xl p-1 shadow-pop">
         <Menu
           align="end"
           trigger={
@@ -380,8 +611,21 @@ export function MapView({
               ["satellite", t("map.layerSatellite")],
             ] as [TileStyle, string][]
           ).map(([val, label]) => (
-            <MenuItem key={val} onSelect={() => setTileStyle(val)}>
+            <MenuItem key={val} onSelect={() => updateTileStyle(val)}>
               <span className={cx("size-1.5 rounded-full", tileStyle === val ? "bg-accent" : "bg-transparent")} />
+              {label}
+            </MenuItem>
+          ))}
+          <MenuSeparator />
+          {(
+            [
+              ["auto", t("map.sourceAuto")],
+              ["amap", t("map.sourceAmap")],
+              ["osm", t("map.sourceOsm")],
+            ] as [MapSourcePref, string][]
+          ).map(([val, label]) => (
+            <MenuItem key={val} onSelect={() => updateSourcePref(val)}>
+              <span className={cx("size-1.5 rounded-full", sourcePref === val ? "bg-accent" : "bg-transparent")} />
               {label}
             </MenuItem>
           ))}
@@ -404,7 +648,7 @@ export function MapView({
       {/* Empty state overlay when no photos have GPS EXIF */}
       {points.length === 0 && (
         <div className="pointer-events-none absolute inset-0 z-[400] flex items-center justify-center p-6">
-          <div className="glass-bar pointer-events-auto max-w-md rounded-2xl p-8 text-center shadow-pop">
+          <div className="map-surface pointer-events-auto max-w-md rounded-2xl p-8 text-center shadow-pop">
             <div className="mb-3 flex justify-center text-fg-3">
               <Compass size={32} strokeWidth={1.25} />
             </div>
@@ -418,7 +662,7 @@ export function MapView({
 
       {/* Bottom Floating Cluster / Viewport Photo Strip */}
       {stripItems.length > 0 && (
-        <div className="glass-bar anim-pop absolute bottom-4 left-4 right-4 z-[400] rounded-xl p-3 shadow-pop">
+        <div className="map-surface anim-pop absolute bottom-4 left-4 right-4 z-[400] rounded-xl p-3 shadow-pop">
           <div className="mb-2 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Badge>
@@ -433,7 +677,7 @@ export function MapView({
               )}
               {selectedCluster && (
                 <span className="tabular hidden font-mono text-[11px] text-fg-3 sm:inline">
-                  {selectedCluster.lat.toFixed(4)}, {selectedCluster.lon.toFixed(4)}
+                  {selectedCluster.rawLat.toFixed(5)}, {selectedCluster.rawLon.toFixed(5)}
                 </span>
               )}
             </div>

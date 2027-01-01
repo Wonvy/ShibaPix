@@ -482,22 +482,57 @@ impl Core {
                 Ok(serde_json::to_value(shibapix_faces::model_status(&self.data_dir))?)
             }
             "faces.download_models" => {
+                let prev_preset = shibapix_faces::active_preset(&self.data_dir);
+                let target_preset = match params.get("preset").and_then(|v| v.as_str()) {
+                    Some(raw) => shibapix_faces::FaceModelPreset::from_str(raw)
+                        .ok_or_else(|| CoreError::BadRequest(format!("Unknown face model preset: {raw}")))?,
+                    None => prev_preset,
+                };
+                if target_preset != prev_preset {
+                    self.stop_face_scan();
+                }
                 let core = Arc::clone(self);
                 let data_dir = self.data_dir.clone();
-                let status = shibapix_faces::download_models(&data_dir, |model, got, total| {
-                    core.emit(Event::ModelDownloadProgress {
-                        model: model.to_string(),
-                        downloaded: got,
-                        total,
-                    });
-                })
+                let status = shibapix_faces::download_models_for_preset(
+                    &data_dir,
+                    target_preset,
+                    |model, got, total| {
+                        core.emit(Event::ModelDownloadProgress {
+                            model: model.to_string(),
+                            downloaded: got,
+                            total,
+                        });
+                    },
+                )
                 .await
                 .map_err(|e| CoreError::Internal(e.to_string()))?;
                 // Reset cached session so new models load cleanly
                 *self.face_session.lock().unwrap() = None;
-                self.face_scan_stop.store(false, Ordering::SeqCst);
                 self.emit(Event::LibraryChanged);
-                self.recognise_new();
+                // Only auto-start incremental scan when staying on the same embedder space (or empty DB)
+                // so we never silently mix MobileFaceNet & ResNet50 embeddings.
+                let has_existing_faces = self
+                    .reader
+                    .lock()
+                    .unwrap()
+                    .space_stats(0)
+                    .map(|s| s.face_count > 0)
+                    .unwrap_or(false);
+                if target_preset == prev_preset || !has_existing_faces {
+                    self.face_scan_stop.store(false, Ordering::SeqCst);
+                    self.recognise_new();
+                }
+                Ok(serde_json::to_value(status)?)
+            }
+            "faces.select_preset" => {
+                let raw = req_str(&params, "preset")?;
+                let preset = shibapix_faces::FaceModelPreset::from_str(&raw)
+                    .ok_or_else(|| CoreError::BadRequest(format!("Unknown face model preset: {raw}")))?;
+                self.stop_face_scan();
+                let status = shibapix_faces::select_preset(&self.data_dir, preset)
+                    .map_err(|e| CoreError::Internal(e.to_string()))?;
+                *self.face_session.lock().unwrap() = None;
+                self.emit(Event::LibraryChanged);
                 Ok(serde_json::to_value(status)?)
             }
             "faces.import_model" => {
@@ -566,10 +601,20 @@ impl Core {
                 Ok(json!({ "ok": true }))
             }
             "faces.recluster" => {
+                if let Some(mode) = params.get("mode").and_then(|v| v.as_str()) {
+                    if matches!(mode, "loose" | "balanced" | "strict") {
+                        let _ = self
+                            .store
+                            .lock()
+                            .unwrap()
+                            .set_setting("face_cluster_mode", &json!(mode));
+                    }
+                }
                 let threshold = params
                     .get("threshold")
                     .and_then(|v| v.as_f64())
-                    .unwrap_or(crate::DEFAULT_FACE_THRESHOLD as f64) as f32;
+                    .map(|v| v as f32)
+                    .unwrap_or_else(|| self.face_cluster_threshold());
                 let (assigned, merged) = self
                     .in_background(move |core| core.recluster_faces(threshold))
                     .await?;

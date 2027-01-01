@@ -13,8 +13,8 @@ struct Place {
     lon: f64,
 }
 
-const CITY_RADIUS_KM: f64 = 120.0;
-const REGION_RADIUS_KM: f64 = 340.0;
+const CITY_RADIUS_KM: f64 = 85.0;
+const REGION_RADIUS_KM: f64 = 320.0;
 
 macro_rules! cn {
     ($zh:expr, $en:expr, $rz:expr, $re:expr, $lat:expr, $lon:expr) => {
@@ -71,7 +71,15 @@ const PLACES: &[Place] = &[
     cn!("惠州", "Huizhou", "广东", "Guangdong", 23.1118, 114.4162),
     cn!("汕头", "Shantou", "广东", "Guangdong", 23.3541, 116.6819),
     cn!("潮州", "Chaozhou", "广东", "Guangdong", 23.6570, 116.6226),
+    cn!("揭阳", "Jieyang", "广东", "Guangdong", 23.5499, 116.3728),
+    cn!("汕尾", "Shanwei", "广东", "Guangdong", 22.7862, 115.3753),
+    cn!("梅州", "Meizhou", "广东", "Guangdong", 24.2886, 116.1225),
+    cn!("河源", "Heyuan", "广东", "Guangdong", 23.7435, 114.7004),
+    cn!("清远", "Qingyuan", "广东", "Guangdong", 23.6818, 113.0560),
+    cn!("肇庆", "Zhaoqing", "广东", "Guangdong", 23.0472, 112.4651),
     cn!("湛江", "Zhanjiang", "广东", "Guangdong", 21.2707, 110.3594),
+    cn!("茂名", "Maoming", "广东", "Guangdong", 21.6630, 110.9254),
+    cn!("阳江", "Yangjiang", "广东", "Guangdong", 21.8580, 111.9822),
     cn!("江门", "Jiangmen", "广东", "Guangdong", 22.5787, 113.0819),
     cn!("韶关", "Shaoguan", "广东", "Guangdong", 24.8104, 113.5975),
     // --- China: Zhejiang ---
@@ -94,6 +102,9 @@ const PLACES: &[Place] = &[
     cn!("南通", "Nantong", "江苏", "Jiangsu", 31.9802, 120.8943),
     cn!("扬州", "Yangzhou", "江苏", "Jiangsu", 32.3942, 119.4129),
     cn!("镇江", "Zhenjiang", "江苏", "Jiangsu", 32.1878, 119.4258),
+    cn!("泰州", "Taizhou", "江苏", "Jiangsu", 32.4558, 119.9231),
+    cn!("淮安", "Huai'an", "江苏", "Jiangsu", 33.6104, 119.0153),
+    cn!("宿迁", "Suqian", "江苏", "Jiangsu", 33.9630, 118.2755),
     cn!("徐州", "Xuzhou", "江苏", "Jiangsu", 34.2058, 117.2841),
     cn!("连云港", "Lianyungang", "江苏", "Jiangsu", 34.5967, 119.2216),
     cn!("盐城", "Yancheng", "江苏", "Jiangsu", 33.3474, 120.1636),
@@ -119,15 +130,40 @@ const PLACES: &[Place] = &[
     cn!("福州", "Fuzhou", "福建", "Fujian", 26.0745, 119.2965),
     cn!("厦门", "Xiamen", "福建", "Fujian", 24.4798, 118.0894),
     cn!("泉州", "Quanzhou", "福建", "Fujian", 24.8741, 118.6757),
+    cn!("莆田", "Putian", "福建", "Fujian", 25.4541, 119.0078),
+    cn!("宁德", "Ningde", "福建", "Fujian", 26.6657, 119.5479),
+    cn!("福鼎", "Fuding", "福建", "Fujian", 27.3245, 120.2169),
+    cn!("三明", "Sanming", "福建", "Fujian", 26.2634, 117.6387),
+    cn!("南平", "Nanping", "福建", "Fujian", 26.6418, 118.1785),
     cn!("武夷山", "Wuyishan", "福建", "Fujian", 27.7565, 118.0352),
+    cn!("龙岩", "Longyan", "福建", "Fujian", 25.0751, 117.0177),
+    cn!("长汀", "Changting", "福建", "Fujian", 25.8336, 116.3578),
     cn!("漳州", "Zhangzhou", "福建", "Fujian", 24.5130, 117.6471),
     cn!("合肥", "Hefei", "安徽", "Anhui", 31.8206, 117.2272),
     cn!("黄山", "Huangshan", "安徽", "Anhui", 29.7147, 118.3375),
     cn!("芜湖", "Wuhu", "安徽", "Anhui", 31.3529, 118.4329),
+    cn!("马鞍山", "Ma'anshan", "安徽", "Anhui", 31.6705, 118.5061),
+    cn!("宣城", "Xuancheng", "安徽", "Anhui", 30.9407, 118.7588),
+    cn!("池州", "Chizhou", "安徽", "Anhui", 30.6648, 117.4916),
+    cn!("安庆", "Anqing", "安徽", "Anhui", 30.5429, 117.0635),
+    cn!("滁州", "Chuzhou", "安徽", "Anhui", 32.3016, 118.3171),
+    cn!("蚌埠", "Bengbu", "安徽", "Anhui", 32.9163, 117.3897),
+    cn!("淮南", "Huainan", "安徽", "Anhui", 32.6255, 116.9999),
+    cn!("宿州", "Suzhou (Anhui)", "安徽", "Anhui", 33.6461, 116.9641),
+    cn!("淮北", "Huaibei", "安徽", "Anhui", 33.9558, 116.7983),
+    cn!("阜阳", "Fuyang", "安徽", "Anhui", 32.8896, 115.8142),
+    cn!("六安", "Lu'an", "安徽", "Anhui", 31.7337, 116.5197),
     cn!("南昌", "Nanchang", "江西", "Jiangxi", 28.6820, 115.8579),
     cn!("景德镇", "Jingdezhen", "江西", "Jiangxi", 29.2688, 117.1784),
     cn!("九江", "Jiujiang", "江西", "Jiangxi", 29.7051, 116.0019),
     cn!("上饶", "Shangrao", "江西", "Jiangxi", 28.4549, 117.9434),
+    cn!("鄱阳", "Poyang", "江西", "Jiangxi", 29.0002, 116.6736),
+    cn!("鹰潭", "Yingtan", "江西", "Jiangxi", 28.2602, 117.0692),
+    cn!("抚州", "Fuzhou (Jiangxi)", "江西", "Jiangxi", 27.9492, 116.3583),
+    cn!("宜春", "Yichun", "江西", "Jiangxi", 27.8156, 114.4168),
+    cn!("吉安", "Ji'an", "江西", "Jiangxi", 27.1130, 114.9929),
+    cn!("赣州", "Ganzhou", "江西", "Jiangxi", 25.8318, 114.9350),
+    cn!("萍乡", "Pingxiang", "江西", "Jiangxi", 27.6229, 113.8543),
     // --- China: Hubei, Hunan, Henan ---
     cn!("武汉", "Wuhan", "湖北", "Hubei", 30.5928, 114.3055),
     cn!("宜昌", "Yichang", "湖北", "Hubei", 30.6920, 111.2865),
@@ -328,7 +364,12 @@ fn haversine_km(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
 
 /// Resolve GPS coordinates offline to a bilingual searchable label `"<zh> | <en>"`.
 pub fn reverse_geocode(lat: f64, lon: f64) -> Option<String> {
-    if !lat.is_finite() || !lon.is_finite() || !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
+    if !lat.is_finite()
+        || !lon.is_finite()
+        || !(-90.0..=90.0).contains(&lat)
+        || !(-180.0..=180.0).contains(&lon)
+        || (lat.abs() < 1e-4 && lon.abs() < 1e-4)
+    {
         return None;
     }
     let mut best: Option<(&Place, f64)> = None;
@@ -391,7 +432,14 @@ mod tests {
         let bj = reverse_geocode(39.91, 116.40).unwrap();
         assert!(bj.contains("北京") && bj.contains("Beijing"));
 
-        // Middle of the Pacific Ocean should return None
+        // Middle of the Pacific Ocean & Null Island (0, 0) should return None
         assert_eq!(reverse_geocode(0.0, -150.0), None);
+        assert_eq!(reverse_geocode(0.0, 0.0), None);
+
+        // Expanded prefecture-level cities (e.g. Ningde & Fuding)
+        let nd = reverse_geocode(26.663, 119.521).unwrap();
+        assert!(nd.contains("宁德") && nd.contains("Ningde"), "got {nd}");
+        let fd = reverse_geocode(27.292, 119.955).unwrap();
+        assert!(fd.contains("福鼎") && fd.contains("Fuding"), "got {fd}");
     }
 }

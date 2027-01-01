@@ -267,9 +267,25 @@ impl Core {
     }
 
     fn backfill_locations_async(self: &Arc<Self>) {
+        const GAZETTEER_VERSION: i64 = 2;
         let core = Arc::clone(self);
         tokio::task::spawn_blocking(move || {
             thumb_cache::lower_current_thread_priority();
+            let current_v = core
+                .bg_reader
+                .lock()
+                .unwrap()
+                .get_settings()
+                .ok()
+                .and_then(|s| s.get("geo_gazetteer_v").and_then(|v| v.as_i64()))
+                .unwrap_or(1);
+            if current_v < GAZETTEER_VERSION {
+                if let Ok(reset) = core.store.lock().unwrap().reset_media_locations() {
+                    if reset > 0 {
+                        tracing::info!(reset, "Refreshing offline place names with expanded gazetteer");
+                    }
+                }
+            }
             let mut total = 0usize;
             loop {
                 let batch = match core.bg_reader.lock().unwrap().list_media_missing_location(500) {
@@ -290,6 +306,13 @@ impl Core {
                         break;
                     }
                 }
+            }
+            if current_v < GAZETTEER_VERSION {
+                let _ = core
+                    .store
+                    .lock()
+                    .unwrap()
+                    .set_setting("geo_gazetteer_v", &serde_json::json!(GAZETTEER_VERSION));
             }
             if total > 0 {
                 tracing::info!(count = total, "Backfilled offline place names for geotagged media");
@@ -575,6 +598,24 @@ impl Core {
         Ok((plan.newly_assigned, plan.consolidated_persons))
     }
 
+    /// Active face clustering strictness mode (`"loose" | "balanced" | "strict"`).
+    pub fn face_cluster_mode(&self) -> String {
+        self.bg_reader
+            .lock()
+            .unwrap()
+            .get_settings()
+            .ok()
+            .and_then(|s| s.get("face_cluster_mode").and_then(|v| v.as_str()).map(String::from))
+            .filter(|m| matches!(m.as_str(), "loose" | "balanced" | "strict"))
+            .unwrap_or_else(|| "balanced".to_string())
+    }
+
+    /// Calibrated cosine threshold for the currently active face model preset and strictness mode.
+    pub fn face_cluster_threshold(&self) -> f32 {
+        let preset = shibapix_faces::active_preset(&self.data_dir);
+        preset.cluster_threshold(&self.face_cluster_mode())
+    }
+
     /// On startup, cluster any faces left ungrouped from a previous interrupted scan.
     pub(crate) fn heal_unclustered_faces_async(self: &Arc<Self>) {
         let core = Arc::clone(self);
@@ -587,7 +628,8 @@ impl Core {
                 .count_unclustered_faces()
                 .unwrap_or(0);
             if pending > 0 {
-                if let Ok(assigned) = core.cluster_faces(DEFAULT_FACE_THRESHOLD) {
+                let thresh = core.face_cluster_threshold();
+                if let Ok(assigned) = core.cluster_faces(thresh) {
                     if assigned > 0 {
                         core.emit(Event::LibraryChanged);
                     }

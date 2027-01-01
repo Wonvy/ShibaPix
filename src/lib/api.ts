@@ -399,6 +399,21 @@ export interface ToolStatus {
   oxipng_builtin: boolean;
 }
 
+export type FaceModelPresetId = "buffalo_s" | "buffalo_l" | "antelopev2";
+export type FaceClusterMode = "loose" | "balanced" | "strict";
+
+export interface FacePresetInfo {
+  id: FaceModelPresetId;
+  detector_label: string;
+  embedder_label: string;
+  approx_mb: number;
+  detector_ready: boolean;
+  embedder_ready: boolean;
+  detector_bytes: number;
+  embedder_bytes: number;
+  ready: boolean;
+}
+
 export interface FaceModelStatus {
   models_dir: string;
   detector_ready: boolean;
@@ -407,6 +422,10 @@ export interface FaceModelStatus {
   embedder_ready: boolean;
   embedder_bytes: number;
   ready: boolean;
+  active_preset?: FaceModelPresetId;
+  detector_label?: string;
+  embedder_label?: string;
+  presets?: FacePresetInfo[];
 }
 
 export interface SemanticModelStatus {
@@ -588,9 +607,34 @@ export function thumbUrl(mediaId: string, size: "sm" | "md" | "lg" = "sm"): stri
   return `${schemeOrigin()}/thumb/${encodeURIComponent(mediaId)}?size=${size}${versions[mediaId] ? `&v=${versions[mediaId]}` : ""}`;
 }
 
-/** Address pattern of the street map. The app loads and keeps the pictures itself. */
-export function mapTileUrl(): string {
-  return isTauri ? `${schemeOrigin()}/map/{z}/{x}/{y}` : "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+export type MapTileProvider =
+  | "amap"
+  | "amap_dark"
+  | "amap_light"
+  | "amap_sat"
+  | "amap_label"
+  | "osm"
+  | "osm_dark"
+  | "osm_light"
+  | "esri_sat";
+
+/** Address pattern of cached map tiles. The app fetches, tints, and caches tiles locally. */
+export function mapTileUrl(provider: MapTileProvider = "osm"): string {
+  if (isTauri) return `${schemeOrigin()}/map/${provider}/{z}/{x}/{y}`;
+  switch (provider) {
+    case "amap":
+    case "amap_dark":
+    case "amap_light":
+      return "https://webrd01.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}";
+    case "amap_sat":
+      return "https://webst01.is.autonavi.com/appmaptile?style=6&x={x}&y={y}&z={z}";
+    case "amap_label":
+      return "https://webst01.is.autonavi.com/appmaptile?style=8&x={x}&y={y}&z={z}";
+    case "esri_sat":
+      return "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}";
+    default:
+      return "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+  }
 }
 
 export function mediaUrl(mediaId: string): string {
@@ -723,16 +767,16 @@ export const api = {
     rpc<Album>("albums.set_cover", { album_id, media_id }),
 
   faceModelStatus: () => rpc<FaceModelStatus>("faces.model_status"),
-  downloadFaceModels: () => rpc<FaceModelStatus>("faces.download_models"),
+  downloadFaceModels: (preset?: FaceModelPresetId) =>
+    rpc<FaceModelStatus>("faces.download_models", preset ? { preset } : {}),
+  selectFacePreset: (preset: FaceModelPresetId) =>
+    rpc<FaceModelStatus>("faces.select_preset", { preset }),
   importFaceModel: (kind: "detector" | "embedder", path: string) =>
     rpc<FaceModelStatus>("faces.import_model", { kind, path }),
   scanFaces: (rescan_all = false) => rpc<{ started: boolean }>("faces.scan_library", { rescan_all }),
   stopFaceScan: () => rpc<{ ok: boolean }>("faces.stop_scan"),
-  reclusterFaces: (threshold?: number) =>
-    rpc<{ assigned: number; merged: number }>(
-      "faces.recluster",
-      threshold === undefined ? {} : { threshold },
-    ),
+  reclusterFaces: (opts?: { threshold?: number; mode?: FaceClusterMode }) =>
+    rpc<{ assigned: number; merged: number }>("faces.recluster", opts ?? {}),
   petStatus: () => rpc<PetStatus>("pets.status"),
   semanticStatus: () => rpc<SemanticStatus>("semantic.status"),
   downloadSemanticModels: () => rpc<SemanticModelStatus>("semantic.download_models"),
@@ -882,6 +926,44 @@ function browserMockRpc(method: string, _params?: Record<string, unknown>): unkn
         embedder_ready: false,
         embedder_bytes: 0,
         ready: false,
+        active_preset: "buffalo_s",
+        detector_label: "SCRFD-500M 5-pt",
+        embedder_label: "MobileFaceNet",
+        presets: [
+          {
+            id: "buffalo_s",
+            detector_label: "SCRFD-500M 5-pt",
+            embedder_label: "MobileFaceNet",
+            approx_mb: 16,
+            detector_ready: false,
+            embedder_ready: false,
+            detector_bytes: 0,
+            embedder_bytes: 0,
+            ready: false,
+          },
+          {
+            id: "buffalo_l",
+            detector_label: "SCRFD-10G 5-pt",
+            embedder_label: "ResNet50 ArcFace",
+            approx_mb: 191,
+            detector_ready: false,
+            embedder_ready: false,
+            detector_bytes: 0,
+            embedder_bytes: 0,
+            ready: false,
+          },
+          {
+            id: "antelopev2",
+            detector_label: "SCRFD-10G 5-pt",
+            embedder_label: "Glint360K R100",
+            approx_mb: 277,
+            detector_ready: false,
+            embedder_ready: false,
+            detector_bytes: 0,
+            embedder_bytes: 0,
+            ready: false,
+          },
+        ],
       },
     };
   }

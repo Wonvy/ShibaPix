@@ -21,7 +21,15 @@ import {
 import { type ChangeEvent, useEffect, useRef, useState } from "react";
 import CHANGELOG from "../../CHANGELOG.md?raw";
 import { ACCENT_PRESETS, accentKind, parseHex } from "../lib/accent";
-import { api, type AppStatus, type CacheStats, type LogSnapshot, type SemanticStatus } from "../lib/api";
+import {
+  api,
+  type AppStatus,
+  type CacheStats,
+  type FaceClusterMode,
+  type FaceModelPresetId,
+  type LogSnapshot,
+  type SemanticStatus,
+} from "../lib/api";
 import { builtinMessages, type MessageKey, useT } from "../lib/i18n";
 import { exportFile, importFile, LangFileError, type LangPack, packCodeOf, packPref } from "../lib/langPack";
 import { useLangPacks } from "../lib/langPacks";
@@ -80,6 +88,8 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
   const [ffmpegPath, setFfmpegPath] = useState("");
   const [autoRecognise, setAutoRecognise] = useState(true);
   const [watchLocalFolders, setWatchLocalFolders] = useState(true);
+  const [faceClusterMode, setFaceClusterMode] = useState<FaceClusterMode>("balanced");
+  const [facePresetBusy, setFacePresetBusy] = useState<FaceModelPresetId | null>(null);
   const [cacheStats, setCacheStats] = useState<CacheStats | null>(null);
   const [prewarming, setPrewarming] = useState(false);
   const [logSnap, setLogSnap] = useState<LogSnapshot | null>(null);
@@ -116,6 +126,13 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
         if (typeof s.ffmpeg_path === "string") setFfmpegPath(s.ffmpeg_path);
         setAutoRecognise(s.auto_recognise !== false);
         setWatchLocalFolders(s.watch_local_folders !== false);
+        if (
+          s.face_cluster_mode === "loose" ||
+          s.face_cluster_mode === "balanced" ||
+          s.face_cluster_mode === "strict"
+        ) {
+          setFaceClusterMode(s.face_cluster_mode);
+        }
       })
       .catch(() => {});
     void api.cacheStats().then(setCacheStats).catch(() => {});
@@ -458,8 +475,53 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
                   }}
                 />
               </SettingRow>
+              <SettingRow label={t("people.presetLabel")} hint={t("people.presetHint")}>
+                <Segmented<FaceModelPresetId>
+                  value={status?.face_models.active_preset ?? "buffalo_s"}
+                  onChange={async (preset) => {
+                    const info = status?.face_models.presets?.find((p) => p.id === preset);
+                    setFacePresetBusy(preset);
+                    try {
+                      if (info?.ready) {
+                        await api.selectFacePreset(preset);
+                      } else {
+                        await api.downloadFaceModels(preset);
+                      }
+                      onRefreshStatus();
+                      toast(t("people.modelsReady"));
+                    } catch (err) {
+                      toast(String(err), "error");
+                    } finally {
+                      setFacePresetBusy(null);
+                      useActivityStore.setState({ modelDownload: { active: false, model: "", percent: 0 } });
+                    }
+                  }}
+                  options={[
+                    { value: "buffalo_s", label: t("people.preset.buffalo_s.name") },
+                    { value: "buffalo_l", label: t("people.preset.buffalo_l.name") },
+                    { value: "antelopev2", label: t("people.preset.antelopev2.name") },
+                  ]}
+                />
+              </SettingRow>
+              <SettingRow label={t("people.clusterModeLabel")} hint={t("people.clusterModeHint")}>
+                <Segmented<FaceClusterMode>
+                  value={faceClusterMode}
+                  onChange={(mode) => {
+                    setFaceClusterMode(mode);
+                    void api
+                      .setSetting("face_cluster_mode", mode)
+                      .then(() => toast(t("common.done")))
+                      .catch((err) => toast(String(err), "error"));
+                  }}
+                  options={[
+                    { value: "loose", label: t("people.clusterLoose") },
+                    { value: "balanced", label: t("people.clusterBalanced") },
+                    { value: "strict", label: t("people.clusterStrict") },
+                  ]}
+                />
+              </SettingRow>
               <SettingRow
-                label="SCRFD-500M (5-Point Landmarks Detector)"
+                label={status?.face_models.detector_label ?? "SCRFD-500M 5-pt"}
                 hint={status?.face_models.models_dir}
               >
                 <Badge
@@ -476,7 +538,7 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
                       : "Not installed"}
                 </Badge>
               </SettingRow>
-              <SettingRow label="MobileFaceNet (ArcFace Embedding)">
+              <SettingRow label={status?.face_models.embedder_label ?? "MobileFaceNet"}>
                 <Badge tone={status?.face_models.embedder_ready ? "success" : "warning"}>
                   {status?.face_models.embedder_ready
                     ? formatSize(status.face_models.embedder_bytes)
@@ -486,20 +548,31 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
               <div className="flex flex-wrap gap-2 pt-3">
                 <Button
                   variant="primary"
+                  busy={facePresetBusy !== null || modelDownload?.active}
                   onClick={async () => {
+                    const active = status?.face_models.active_preset ?? "buffalo_s";
+                    setFacePresetBusy(active);
                     try {
-                      await api.downloadFaceModels();
+                      await api.downloadFaceModels(active);
                       onRefreshStatus();
                       toast(t("people.modelsReady"));
                     } catch (err) {
                       toast(String(err), "error");
+                    } finally {
+                      setFacePresetBusy(null);
+                      useActivityStore.setState({ modelDownload: { active: false, model: "", percent: 0 } });
                     }
                   }}
                 >
                   <Download size={14} />{" "}
-                  {status?.face_models.detector_ready && !status?.face_models.landmarks_ready
-                    ? t("people.upgradeModels")
-                    : t("people.downloadModels")}
+                  {modelDownload?.active
+                    ? t("people.downloading", {
+                        model: modelDownload.model,
+                        percent: modelDownload.percent,
+                      })
+                    : status?.face_models.detector_ready && !status?.face_models.landmarks_ready
+                      ? t("people.upgradeModels")
+                      : t("people.downloadModels")}
                 </Button>
                 {status?.face_models.models_dir && (
                   <Button onClick={() => void revealInDir(status.face_models.models_dir)}>

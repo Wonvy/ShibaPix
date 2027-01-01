@@ -262,8 +262,20 @@ fn parse_exif(exif: &exif::Exif) -> ExifInfo {
         }
     }
 
-    info.gps_lat = parse_gps(exif, Tag::GPSLatitude, Tag::GPSLatitudeRef);
-    info.gps_lon = parse_gps(exif, Tag::GPSLongitude, Tag::GPSLongitudeRef);
+    let lat = parse_gps(exif, Tag::GPSLatitude, Tag::GPSLatitudeRef);
+    let lon = parse_gps(exif, Tag::GPSLongitude, Tag::GPSLongitudeRef);
+    // Reject out-of-range values and Null Island (0, 0) written by cameras/drones without GPS lock.
+    if let (Some(lat), Some(lon)) = (lat, lon) {
+        if lat.is_finite()
+            && lon.is_finite()
+            && (-90.0..=90.0).contains(&lat)
+            && (-180.0..=180.0).contains(&lon)
+            && !(lat.abs() < 1e-5 && lon.abs() < 1e-5)
+        {
+            info.gps_lat = Some(lat);
+            info.gps_lon = Some(lon);
+        }
+    }
 
     info
 }
@@ -322,6 +334,33 @@ pub(crate) struct VideoMeta {
     audio_codec: Option<String>,
     bitrate: Option<i64>,
     taken_at: Option<i64>,
+    gps_lat: Option<f64>,
+    gps_lon: Option<f64>,
+}
+
+/// Parse QuickTime / MP4 ISO 6709 location strings like `"+24.4798+118.0894+012.3/"` or `"+35.6812-139.7671/"`.
+fn parse_iso6709(raw: &str) -> Option<(f64, f64)> {
+    let s = raw.trim().trim_end_matches('/');
+    if s.len() < 4 || !matches!(s.as_bytes()[0], b'+' | b'-') {
+        return None;
+    }
+    let bytes = s.as_bytes();
+    let second = (1..bytes.len()).find(|&i| matches!(bytes[i], b'+' | b'-'))?;
+    let third = ((second + 1)..bytes.len())
+        .find(|&i| matches!(bytes[i], b'+' | b'-'))
+        .unwrap_or(bytes.len());
+    let lat: f64 = s[..second].parse().ok()?;
+    let lon: f64 = s[second..third].parse().ok()?;
+    if lat.is_finite()
+        && lon.is_finite()
+        && (-90.0..=90.0).contains(&lat)
+        && (-180.0..=180.0).contains(&lon)
+        && !(lat.abs() < 1e-5 && lon.abs() < 1e-5)
+    {
+        Some((lat, lon))
+    } else {
+        None
+    }
 }
 
 pub(crate) fn probe_video(path: &Path, custom_ffmpeg: Option<&str>) -> VideoMeta {
@@ -393,13 +432,20 @@ pub(crate) fn probe_video(path: &Path, custom_ffmpeg: Option<&str>) -> VideoMeta
         {
             meta.bitrate = Some(br);
         }
-        if let Some(ct) = fmt
-            .get("tags")
-            .and_then(|t| t.get("creation_time"))
-            .and_then(|v| v.as_str())
-        {
-            if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(ct) {
-                meta.taken_at = Some(dt.timestamp());
+        if let Some(tags) = fmt.get("tags") {
+            if let Some(ct) = tags.get("creation_time").and_then(|v| v.as_str()) {
+                if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(ct) {
+                    meta.taken_at = Some(dt.timestamp());
+                }
+            }
+            let loc_str = tags
+                .get("location")
+                .or_else(|| tags.get("location-eng"))
+                .or_else(|| tags.get("com.apple.quicktime.location.ISO6709"))
+                .and_then(|v| v.as_str());
+            if let Some((lat, lon)) = loc_str.and_then(parse_iso6709) {
+                meta.gps_lat = Some(lat);
+                meta.gps_lon = Some(lon);
             }
         }
     }
@@ -489,6 +535,8 @@ pub fn read_metadata(file: &PendingFile, custom_ffmpeg: Option<&str>) -> std::io
         out.audio_codec = vm.audio_codec;
         out.bitrate = vm.bitrate;
         out.taken_at = vm.taken_at.unwrap_or(file.modified_at);
+        out.gps_lat = vm.gps_lat;
+        out.gps_lon = vm.gps_lon;
         if let Some(facts) = out.duration_ms.is_none().then(|| crate::video::system_facts(path)).flatten() {
             (out.width, out.height, out.duration_ms) = (facts.width, facts.height, Some(facts.duration_ms));
         }

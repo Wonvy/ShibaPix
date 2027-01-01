@@ -456,6 +456,20 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .register_asynchronous_uri_scheme_protocol("shibapix", |ctx, request, responder| {
             let app = ctx.app_handle().clone();
+            if request.uri().path().starts_with("/map/") {
+                tauri::async_runtime::spawn(async move {
+                    let resp = if let Some(state) = app.try_state::<AppState>() {
+                        media_protocol::handle_map_request(&state.core, &request).await
+                    } else {
+                        tauri::http::Response::builder()
+                            .status(tauri::http::StatusCode::SERVICE_UNAVAILABLE)
+                            .body(b"Core initializing".to_vec())
+                            .unwrap()
+                    };
+                    responder.respond(resp);
+                });
+                return;
+            }
             tauri::async_runtime::spawn_blocking(move || {
                 let resp = if let Some(state) = app.try_state::<AppState>() {
                     media_protocol::handle_media_request(&state.core, request)

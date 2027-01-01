@@ -496,6 +496,7 @@ impl Store {
     }
 
     /// Return all geotagged media items with lightweight fields for fast Map View rendering.
+    /// Excludes Null Island `(0, 0)` coordinates written by cameras/drones without a GPS lock.
     pub fn list_geo_points(&self, storage_id: Option<&str>) -> Result<Vec<GeoMediaPoint>> {
         let (sql, params_vec): (&str, Vec<rusqlite::types::Value>) = match storage_id {
             Some(sid) => (
@@ -503,6 +504,7 @@ impl Store {
                  FROM media_items
                  WHERE deleted = 0 AND storage_id = ?1 AND gps_lat IS NOT NULL AND gps_lon IS NOT NULL
                    AND gps_lat BETWEEN -90.0 AND 90.0 AND gps_lon BETWEEN -180.0 AND 180.0
+                   AND NOT (ABS(gps_lat) < 0.0001 AND ABS(gps_lon) < 0.0001)
                  ORDER BY taken_at DESC",
                 vec![sid.to_string().into()],
             ),
@@ -511,6 +513,7 @@ impl Store {
                  FROM media_items
                  WHERE deleted = 0 AND gps_lat IS NOT NULL AND gps_lon IS NOT NULL
                    AND gps_lat BETWEEN -90.0 AND 90.0 AND gps_lon BETWEEN -180.0 AND 180.0
+                   AND NOT (ABS(gps_lat) < 0.0001 AND ABS(gps_lon) < 0.0001)
                  ORDER BY taken_at DESC",
                 vec![],
             ),
@@ -554,6 +557,16 @@ impl Store {
         )?;
         let rows = stmt.query_map(params![limit], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Clear cached reverse-geocoded place names so a newer gazetteer can re-populate them accurately.
+    pub fn reset_media_locations(&self) -> Result<usize> {
+        let n = self.conn.execute(
+            "UPDATE media_items SET location_name = NULL
+             WHERE deleted = 0 AND gps_lat IS NOT NULL AND gps_lon IS NOT NULL",
+            [],
+        )?;
+        Ok(n)
     }
 
     pub fn apply_locations(&self, updates: &[(String, String)]) -> Result<usize> {

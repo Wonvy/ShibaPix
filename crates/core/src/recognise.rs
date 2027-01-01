@@ -15,7 +15,7 @@ use shibapix_store::{NewFace, PetWork, StorageKind};
 use uuid::Uuid;
 
 use crate::indexer::is_online;
-use crate::{Core, DEFAULT_FACE_THRESHOLD, Event, Result, VIDEO_DIM};
+use crate::{Core, Event, Result, VIDEO_DIM};
 
 const BATCH: i64 = 32;
 /// 1280px preserves small faces for 320x240 UltraFace + 112x112 MobileFaceNet crops while avoiding
@@ -78,7 +78,8 @@ impl Core {
 
     fn recognise_waiting(&self) -> Result<()> {
         if self.bg_reader.lock().unwrap().count_unclustered_faces()? > 0 {
-            if self.cluster_faces(DEFAULT_FACE_THRESHOLD)? > 0 {
+            let thresh = self.face_cluster_threshold();
+            if self.cluster_faces(thresh)? > 0 {
                 self.emit(Event::FacesUpdated);
             }
         }
@@ -198,9 +199,10 @@ impl Core {
                         || (unclustered_faces > 0
                             && last_cluster.map_or(true, |t| t.elapsed() >= CLUSTER_INTERVAL));
                     if should_cluster {
-                        let mut changed = self.cluster_faces(DEFAULT_FACE_THRESHOLD)? > 0;
+                        let thresh = self.face_cluster_threshold();
+                        let mut changed = self.cluster_faces(thresh)? > 0;
                         if faces_since_consolidate >= CONSOLIDATE_EVERY_FACES {
-                            changed |= self.consolidate_faces(DEFAULT_FACE_THRESHOLD)? > 0;
+                            changed |= self.consolidate_faces(thresh)? > 0;
                             faces_since_consolidate = 0;
                         }
                         if changed {
@@ -217,9 +219,10 @@ impl Core {
             }
         }
         let stopped = self.face_scan_stop.load(Ordering::SeqCst);
+        let thresh = self.face_cluster_threshold();
         if stopped {
             if unclustered_faces > 0 {
-                let _ = self.cluster_faces(DEFAULT_FACE_THRESHOLD);
+                let _ = self.cluster_faces(thresh);
             }
             progress(processed.min(total), faces_found, true);
             self.emit(Event::FacesUpdated);
@@ -230,7 +233,7 @@ impl Core {
             || !auto
             || self.bg_reader.lock().unwrap().count_unclustered_faces()? > 0
         {
-            self.recluster_faces(DEFAULT_FACE_THRESHOLD)?;
+            self.recluster_faces(thresh)?;
         }
         if unreadable > 0 && !auto {
             self.emit(Event::VideosUnreadable { count: unreadable });

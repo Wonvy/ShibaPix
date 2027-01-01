@@ -19,7 +19,15 @@ import {
   Users,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, type FaceModelStatus, faceUrl, type Person, type PersonGroup } from "../lib/api";
+import {
+  api,
+  type FaceClusterMode,
+  type FaceModelPresetId,
+  type FaceModelStatus,
+  faceUrl,
+  type Person,
+  type PersonGroup,
+} from "../lib/api";
 import { useT } from "../lib/i18n";
 import { formatSize, pickFile } from "../lib/platform";
 import { useActivityStore } from "../lib/store";
@@ -76,10 +84,12 @@ export function PeopleView({
   const modelDownload = useActivityStore((s) => s.modelDownload);
   const [tab, setTab] = useState<"active" | "excluded">("active");
   const [selectMode, setSelectMode] = useState(false);
-  const [downloading, setDownloading] = useState(false);
+  const [downloadingPreset, setDownloadingPreset] = useState<FaceModelPresetId | null>(null);
   const [stopping, setStopping] = useState(false);
   const [rescanConfirmOpen, setRescanConfirmOpen] = useState(false);
+  const [switchedPresetName, setSwitchedPresetName] = useState<string | null>(null);
   const [reclustering, setReclustering] = useState(false);
+  const [clusterMode, setClusterMode] = useState<FaceClusterMode>("balanced");
   const [renaming, setRenaming] = useState<Person | null>(null);
   const [nameInput, setNameInput] = useState("");
   const [selectedPersonIds, setSelectedPersonIds] = useState<string[]>([]);
@@ -105,6 +115,16 @@ export function PeopleView({
   useEffect(() => {
     if (!faceScan.active) setStopping(false);
   }, [faceScan.active]);
+
+  useEffect(() => {
+    void api
+      .getSettings()
+      .then((s) => {
+        const m = s.face_cluster_mode;
+        if (m === "loose" || m === "balanced" || m === "strict") setClusterMode(m);
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     setCollapsedMap((prev) => {
@@ -383,16 +403,58 @@ export function PeopleView({
     );
   }
 
-  const handleDownloadModels = async () => {
-    setDownloading(true);
+  const presetName = (id: FaceModelPresetId) => {
+    if (id === "buffalo_l") return t("people.preset.buffalo_l.name");
+    if (id === "antelopev2") return t("people.preset.antelopev2.name");
+    return t("people.preset.buffalo_s.name");
+  };
+
+  const presetDesc = (id: FaceModelPresetId) => {
+    if (id === "buffalo_l") return t("people.preset.buffalo_l.desc");
+    if (id === "antelopev2") return t("people.preset.antelopev2.desc");
+    return t("people.preset.buffalo_s.desc");
+  };
+
+  const handleSelectOrDownloadPreset = async (presetId: FaceModelPresetId, alreadyReady: boolean) => {
+    const prevPreset = modelStatus?.active_preset ?? "buffalo_s";
+    setDownloadingPreset(presetId);
     try {
-      await api.downloadFaceModels();
-      toast(t("people.modelsReady"));
+      if (alreadyReady) {
+        await api.selectFacePreset(presetId);
+      } else {
+        await api.downloadFaceModels(presetId);
+      }
       onRefresh();
+      if (presetId !== prevPreset && persons.length > 0) {
+        setSwitchedPresetName(presetName(presetId));
+        setRescanConfirmOpen(true);
+      } else {
+        toast(t("people.modelsReady"));
+      }
     } catch (err) {
       toast(String(err), "error");
     } finally {
-      setDownloading(false);
+      setDownloadingPreset(null);
+      useActivityStore.setState({ modelDownload: { active: false, model: "", percent: 0 } });
+    }
+  };
+
+  const handleDownloadModels = async () => {
+    const active = modelStatus?.active_preset ?? "buffalo_s";
+    await handleSelectOrDownloadPreset(active, false);
+  };
+
+  const handleClusterModeChange = async (mode: FaceClusterMode) => {
+    setClusterMode(mode);
+    setReclustering(true);
+    try {
+      const res = await api.reclusterFaces({ mode });
+      onRefresh();
+      toast(t("people.reclusterResult", { assigned: res.assigned, merged: res.merged }));
+    } catch (err) {
+      toast(String(err), "error");
+    } finally {
+      setReclustering(false);
     }
   };
 
@@ -430,7 +492,7 @@ export function PeopleView({
   const handleRecluster = async () => {
     setReclustering(true);
     try {
-      const res = await api.reclusterFaces();
+      const res = await api.reclusterFaces({ mode: clusterMode });
       onRefresh();
       toast(t("people.reclusterResult", { assigned: res.assigned, merged: res.merged }));
     } catch (err) {
@@ -668,7 +730,10 @@ export function PeopleView({
         <Button
           variant="secondary"
           disabled={!modelStatus?.ready}
-          onClick={() => setRescanConfirmOpen(true)}
+          onClick={() => {
+            setSwitchedPresetName(null);
+            setRescanConfirmOpen(true);
+          }}
         >
           <RotateCcw size={14} /> {t("people.rescanAll")}
         </Button>
@@ -696,7 +761,7 @@ export function PeopleView({
       <div className="mb-5 rounded-xl bg-panel p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-1">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="text-[13px] font-medium text-fg">
                 {modelStatus?.ready ? t("people.modelsReady") : t("people.modelsMissing")}
               </span>
@@ -704,32 +769,29 @@ export function PeopleView({
                 tone={
                   modelStatus?.landmarks_ready
                     ? "success"
-                    : modelStatus?.detector_ready
-                      ? "warning"
-                      : "warning"
+                    : "warning"
                 }
               >
-                {modelStatus?.landmarks_ready
-                  ? `SCRFD 5-pt ${formatSize(modelStatus.detector_bytes)}`
-                  : modelStatus?.detector_ready
-                    ? `UltraFace (Legacy) ${formatSize(modelStatus.detector_bytes)}`
-                    : "SCRFD —"}
+                {modelStatus?.detector_ready
+                  ? `${modelStatus.detector_label ?? "SCRFD 5-pt"} ${formatSize(modelStatus.detector_bytes)}`
+                  : `${modelStatus?.detector_label ?? "SCRFD"} —`}
               </Badge>
               <Badge tone={modelStatus?.embedder_ready ? "success" : "warning"}>
-                MobileFaceNet {modelStatus?.embedder_ready ? formatSize(modelStatus.embedder_bytes) : "—"}
+                {modelStatus?.embedder_label ?? "MobileFaceNet"}{" "}
+                {modelStatus?.embedder_ready ? formatSize(modelStatus.embedder_bytes) : "—"}
               </Badge>
             </div>
             <p className="text-[12px] text-fg-3">
               {modelStatus?.detector_ready && !modelStatus?.landmarks_ready
                 ? t("people.modelsLegacyHint")
-                : t("people.modelsHint")}
+                : t("people.presetHint")}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {(!modelStatus?.landmarks_ready || !modelStatus?.embedder_ready) && (
               <Button
-                variant={modelStatus?.ready && modelStatus?.landmarks_ready ? "secondary" : "primary"}
-                busy={downloading || modelDownload.active}
+                variant="primary"
+                busy={downloadingPreset !== null || modelDownload.active}
                 onClick={() => void handleDownloadModels()}
               >
                 <Download size={14} />
@@ -748,6 +810,82 @@ export function PeopleView({
             </Button>
           </div>
         </div>
+
+        {/* 3-Tier Offline Model Preset Selector */}
+        {modelStatus?.presets && modelStatus.presets.length > 0 && (
+          <div className="mt-3.5 grid grid-cols-1 gap-2 sm:grid-cols-3">
+            {modelStatus.presets.map((preset) => {
+              const isActive = (modelStatus.active_preset ?? "buffalo_s") === preset.id;
+              const isBusy = downloadingPreset === preset.id;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  disabled={downloadingPreset !== null || (isActive && preset.ready)}
+                  onClick={() => void handleSelectOrDownloadPreset(preset.id, preset.ready)}
+                  className={cx(
+                    "flex flex-col items-start gap-1 rounded-lg border px-3 py-2 text-left transition",
+                    isActive
+                      ? "border-accent/60 bg-accent-soft/50"
+                      : "border-line bg-surface/60 hover:border-line-strong hover:bg-hover",
+                    downloadingPreset !== null && !isBusy && "opacity-60",
+                  )}
+                >
+                  <div className="flex w-full items-center justify-between gap-1.5">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[12.5px] font-semibold text-fg">
+                        {presetName(preset.id)}
+                      </span>
+                      {preset.id === "buffalo_l" && (
+                        <Badge tone="accent">{t("people.presetRecommended")}</Badge>
+                      )}
+                    </div>
+                    <span
+                      className={cx(
+                        "tabular text-[11px] font-medium",
+                        isActive && preset.ready
+                          ? "text-accent"
+                          : preset.ready
+                            ? "text-success"
+                            : "text-fg-3",
+                      )}
+                    >
+                      {isBusy && modelDownload.active
+                        ? `${modelDownload.percent}%`
+                        : isBusy
+                          ? "…"
+                          : isActive && preset.ready
+                            ? t("people.presetActive")
+                            : preset.ready
+                              ? t("people.presetInstalled")
+                              : t("people.presetDownload", { mb: preset.approx_mb })}
+                    </span>
+                  </div>
+                  <span className="line-clamp-1 text-[11px] text-fg-3">
+                    {presetDesc(preset.id)}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {modelDownload.active && (
+          <div className="mt-3 space-y-1">
+            <div className="flex justify-between text-[11.5px] text-fg-2">
+              <span>
+                {t("people.downloading", { model: modelDownload.model, percent: modelDownload.percent })}
+              </span>
+              <span className="tabular">{modelDownload.percent}%</span>
+            </div>
+            <div className="h-1 overflow-hidden rounded-full bg-active">
+              <div
+                className="h-full bg-accent transition-all"
+                style={{ width: `${Math.min(100, modelDownload.percent)}%` }}
+              />
+            </div>
+          </div>
+        )}
 
         {faceScan.active && (
           <div className="mt-4 space-y-1.5">
@@ -775,19 +913,35 @@ export function PeopleView({
         )}
       </div>
 
-      {/* Category Switcher (Active People vs Excluded Category) + Drag Tip */}
+      {/* Category Switcher (Active People vs Excluded Category) + Cluster Strictness */}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <Segmented
-          value={tab}
-          onChange={(next) => {
-            setTab(next);
-            setSelectedPersonIds([]);
-          }}
-          options={[
-            { value: "active", label: `${t("people.tabActive")} (${activePersons.length})` },
-            { value: "excluded", label: `${t("people.tabExcluded")} (${excludedPersons.length})` },
-          ]}
-        />
+        <div className="flex flex-wrap items-center gap-3">
+          <Segmented
+            value={tab}
+            onChange={(next) => {
+              setTab(next);
+              setSelectedPersonIds([]);
+            }}
+            options={[
+              { value: "active", label: `${t("people.tabActive")} (${activePersons.length})` },
+              { value: "excluded", label: `${t("people.tabExcluded")} (${excludedPersons.length})` },
+            ]}
+          />
+          {tab === "active" && (
+            <div className="flex items-center gap-1.5" title={t("people.clusterModeHint")}>
+              <span className="text-[11.5px] text-fg-3">{t("people.clusterModeLabel")}</span>
+              <Segmented<FaceClusterMode>
+                value={clusterMode}
+                onChange={(m) => void handleClusterModeChange(m)}
+                options={[
+                  { value: "loose", label: t("people.clusterLoose") },
+                  { value: "balanced", label: t("people.clusterBalanced") },
+                  { value: "strict", label: t("people.clusterStrict") },
+                ]}
+              />
+            </div>
+          )}
+        </div>
         <span className="text-[12px] text-fg-3">
           {tab === "active" ? t("people.dragHint") : t("people.excludedHint")}
         </span>
@@ -1255,18 +1409,28 @@ export function PeopleView({
       {/* Full Library Rescan Confirmation Modal */}
       <Modal
         open={rescanConfirmOpen}
-        onClose={() => setRescanConfirmOpen(false)}
+        onClose={() => {
+          setRescanConfirmOpen(false);
+          setSwitchedPresetName(null);
+        }}
         title={t("people.rescanConfirmTitle")}
         width="max-w-sm"
         footer={
           <>
-            <Button variant="ghost" onClick={() => setRescanConfirmOpen(false)}>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setRescanConfirmOpen(false);
+                setSwitchedPresetName(null);
+              }}
+            >
               {t("common.cancel")}
             </Button>
             <Button
               variant="primary"
               onClick={() => {
                 setRescanConfirmOpen(false);
+                setSwitchedPresetName(null);
                 void handleScan(true);
               }}
             >
@@ -1276,7 +1440,9 @@ export function PeopleView({
         }
       >
         <p className="text-[13px] leading-relaxed text-fg-2">
-          {t("people.rescanConfirmBody")}
+          {switchedPresetName
+            ? t("people.presetSwitchedRescanBody", { preset: switchedPresetName })
+            : t("people.rescanConfirmBody")}
         </p>
       </Modal>
     </div>

@@ -249,18 +249,25 @@ impl ClusterStats {
             return None;
         }
         let avg_sim = cent_sim * self.cohesion;
-        let avg_floor = (threshold - 0.10).max(0.28);
+        // Scale the average-linkage floor relative to threshold so healthy multi-year clusters
+        // (natural cohesion ~0.60-0.66) accept clear same-person faces while diffuse/noisy clusters
+        // (cohesion < 0.50) are still rejected.
+        let avg_floor = (threshold * 0.62).max(0.25);
 
-        // Primary gate: strong match to cluster centroid (with exact average-linkage floor to
-        // reject matches into diffuse/noisy clusters).
-        if cent_sim >= threshold && (self.count == 1 || avg_sim >= avg_floor) {
+        // Primary gate: strong match to cluster centroid + healthy cluster cohesion.
+        if cent_sim >= threshold
+            && (self.count == 1 || (self.cohesion >= 0.50 && avg_sim >= avg_floor))
+        {
             return Some(cent_sim);
         }
 
         // Secondary gate: for established clusters (>= 3 faces), accept a face that closely
         // matches at least 2 distinct exemplars of this person while still reasonably close to
         // the overall centroid (handles frontal vs profile / glasses / age variation).
-        if self.count >= 3 && self.exemplars.len() >= 2 && avg_sim >= (avg_floor - 0.04).max(0.26)
+        if self.count >= 3
+            && self.cohesion >= 0.50
+            && self.exemplars.len() >= 2
+            && avg_sim >= (avg_floor - 0.03).max(0.22)
         {
             let strict = (threshold + 0.05).min(0.95);
             let mut hits = 0usize;
@@ -281,7 +288,18 @@ impl ClusterStats {
     }
 }
 
-/// Dual-gate cluster merge criterion (Centroid Similarity + Exact Average-Linkage UPGMA).
+/// Exact O(1) cohesion (`||sum_A + sum_B|| / (n_A + n_B)`) of the union of two clusters.
+#[inline]
+fn merged_cohesion(a: &ClusterStats, b: &ClusterStats, cent_sim: f32) -> f32 {
+    let na = a.count as f32;
+    let nb = b.count as f32;
+    let norm_a = na * a.cohesion;
+    let norm_b = nb * b.cohesion;
+    let norm_sq = (norm_a * norm_a + norm_b * norm_b + 2.0 * norm_a * norm_b * cent_sim).max(0.0);
+    (norm_sq.sqrt() / (na + nb).max(1.0)).clamp(0.0, 1.0)
+}
+
+/// Dual-gate cluster merge criterion (Centroid Similarity + Exact Average-Linkage & Post-Merge Cohesion).
 /// Returns `Some(score)` if clusters `a` and `b` represent the same person and should merge.
 #[inline]
 fn cluster_merge_score(a: &ClusterStats, b: &ClusterStats, threshold: f32) -> Option<f32> {
@@ -299,23 +317,36 @@ fn cluster_merge_score(a: &ClusterStats, b: &ClusterStats, threshold: f32) -> Op
     }
 
     let avg_sim = cent_sim * a.cohesion * b.cohesion;
-    let avg_floor = (threshold - 0.10).max(0.30);
     if a.count == 1 || b.count == 1 {
-        // Singleton joining a multi-face cluster.
-        if cent_sim >= threshold && avg_sim >= avg_floor {
+        let (single, multi) = if a.count == 1 { (a, b) } else { (b, a) };
+        let avg_floor = (threshold * 0.62).max(0.25);
+        if cent_sim >= threshold && multi.cohesion >= 0.50 && avg_sim >= avg_floor {
             return Some(0.5 * (cent_sim + avg_sim));
         }
         // Also allow verified multi-exemplar match for singletons joining established clusters.
-        let (single, multi) = if a.count == 1 { (a, b) } else { (b, a) };
         return multi
             .match_face_score_with_cent(&single.unit, cent_sim, threshold)
             .map(|s| s * 0.95);
     }
 
-    // Both clusters have >= 2 faces: require both strong centroid alignment AND solid exact
-    // average pairwise similarity across all face pairs to prevent diffuse-cluster chaining.
+    // Both clusters have >= 2 faces:
+    // Guard against diffuse chaining via exact O(1) post-merge cohesion AND centroid alignment.
     let multi_cent_thresh = (threshold + 0.06).min(0.88);
-    if cent_sim >= multi_cent_thresh && avg_sim >= avg_floor {
+    if cent_sim < multi_cent_thresh {
+        return None;
+    }
+    let post_coh = merged_cohesion(a, b, cent_sim);
+    if post_coh < 0.53 {
+        return None;
+    }
+
+    let strict_avg_floor = (threshold - 0.10).max(0.28);
+    // High-centroid multi-year clusters (e.g. cent_sim >= 0.65, cohesion ~0.61-0.64) naturally have
+    // avg_sim ~0.27-0.33 while maintaining strong post-merge cohesion (>= 0.56).
+    let high_cent_thresh = (threshold + 0.20).min(0.84);
+    let ok = avg_sim >= strict_avg_floor
+        || (cent_sim >= high_cent_thresh && post_coh >= 0.56 && avg_sim >= 0.24);
+    if ok {
         Some(0.5 * (cent_sim + avg_sim))
     } else {
         None
@@ -1022,6 +1053,39 @@ mod tests {
         let out = cluster_unassigned_faces(&rows, 0.75);
         assert_eq!(out[0].existing_person_id.as_deref(), Some("p_alice"));
         assert_eq!(out[1].existing_person_id, None, "impostor must not hijack Alice");
+    }
+
+    #[test]
+    fn merges_multi_year_large_clusters_with_high_centroid_similarity() {
+        // Simulate two multi-year clusters of the same person, each with natural intra-cluster
+        // cohesion ~0.62 and centroid similarity ~0.80 (so avg_sim ~0.31 < old fixed 0.35 floor).
+        let make_spread = |cx: f32, cy: f32| -> Vec<Vec<f32>> {
+            // 4 symmetric unit vectors around (cx, cy, 0, 0) with cohesion ~0.62
+            let base_norm = (cx * cx + cy * cy).sqrt();
+            let ux = cx / base_norm;
+            let uy = cy / base_norm;
+            let c = 0.62f32;
+            let s = (1.0 - c * c).sqrt();
+            vec![
+                vec![c * ux, c * uy, s, 0.0],
+                vec![c * ux, c * uy, -s, 0.0],
+                vec![c * ux, c * uy, 0.0, s],
+                vec![c * ux, c * uy, 0.0, -s],
+            ]
+        };
+        let a = ClusterStats::from_vecs(&make_spread(1.0, 0.0)).unwrap();
+        let b = ClusterStats::from_vecs(&make_spread(0.80, 0.60)).unwrap();
+        let imp = ClusterStats::from_vecs(&make_spread(0.10, 0.995)).unwrap();
+
+        assert!((a.cohesion - 0.62).abs() < 0.01);
+        assert!(
+            cluster_merge_score(&a, &b, 0.45).is_some(),
+            "same-person multi-year clusters (cent=0.80, coh=0.62) must merge"
+        );
+        assert!(
+            cluster_merge_score(&a, &imp, 0.45).is_none(),
+            "different-person clusters must stay separate"
+        );
     }
 
     #[test]

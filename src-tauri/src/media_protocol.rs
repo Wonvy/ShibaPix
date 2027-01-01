@@ -57,19 +57,7 @@ pub fn handle_media_request(core: &Arc<Core>, request: Request<Vec<u8>>) -> Resp
     }
 
     if kind == "map" {
-        let part = |i: usize| segments.get(i).and_then(|s| s.parse::<u32>().ok());
-        let (Some(z), Some(x), Some(y)) = (part(1).and_then(|z| u8::try_from(z).ok()), part(2), part(3)) else {
-            return text_response(StatusCode::NOT_FOUND, "Not found");
-        };
-        return match tauri::async_runtime::block_on(core.map_tile(z, x, y)) {
-            Ok(png) => Response::builder()
-                .status(StatusCode::OK)
-                .header(header::CONTENT_TYPE, "image/png")
-                .header(header::CACHE_CONTROL, "private, max-age=86400")
-                .body(png)
-                .unwrap(),
-            Err(e) => text_response(StatusCode::BAD_GATEWAY, &e.to_string()),
-        };
+        return text_response(StatusCode::NOT_FOUND, "Map route must use async handler");
     }
 
     let resolved: Result<(std::path::PathBuf, String), String> = match kind {
@@ -177,6 +165,42 @@ fn parse_range(header_val: &str, total: u64) -> Option<(u64, u64)> {
         Some((start, end))
     } else {
         None
+    }
+}
+
+/// Fully async map tile handler (`/map/{provider}/{z}/{x}/{y}` or legacy `/map/{z}/{x}/{y}`).
+/// Runs directly on Tokio async tasks without tying up blocking threads during network fetches.
+pub async fn handle_map_request(core: &Arc<Core>, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
+    let segments: Vec<&str> = request.uri().path().trim_start_matches('/').split('/').collect();
+    let parsed = if segments.len() >= 5 {
+        let provider = segments[1];
+        let z = segments[2].parse::<u8>().ok();
+        let x = segments[3].parse::<u32>().ok();
+        let y = segments[4].parse::<u32>().ok();
+        z.zip(x).zip(y).map(|((z, x), y)| (provider, z, x, y))
+    } else if segments.len() >= 4 {
+        let z = segments[1].parse::<u8>().ok();
+        let x = segments[2].parse::<u32>().ok();
+        let y = segments[3].parse::<u32>().ok();
+        z.zip(x).zip(y).map(|((z, x), y)| ("osm", z, x, y))
+    } else {
+        None
+    };
+
+    let Some((provider, z, x, y)) = parsed else {
+        return text_response(StatusCode::NOT_FOUND, "Not found");
+    };
+
+    match core.map_tile_provider(provider, z, x, y).await {
+        Ok((bytes, mime)) => Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, mime)
+            .header(header::CONTENT_LENGTH, bytes.len().to_string())
+            .header(header::CACHE_CONTROL, "public, max-age=604800, immutable")
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .body(bytes)
+            .unwrap(),
+        Err(e) => text_response(StatusCode::BAD_GATEWAY, &e.to_string()),
     }
 }
 

@@ -30,3 +30,23 @@ test("clusters nearby points at low zoom and separates them at high zoom", () =>
   const cityClusters = clusterGeoPoints(pts, 13);
   assert.equal(cityClusters.length, 3);
 });
+
+test("projects mainland China pins to GCJ-02 while keeping raw WGS-84 readout", () => {
+  const pts = [makePt("xm", 24.4798, 118.0894)];
+  const [c] = clusterGeoPoints(pts, 16, 56, true);
+  assert.ok(c);
+  assert.equal(c.rawLat, 24.4798);
+  assert.equal(c.rawLon, 118.0894);
+  assert.notEqual(c.lat, 24.4798);
+  assert.notEqual(c.lon, 118.0894);
+});
+
+test("separates nearby street-level spots at zoom 18-19", () => {
+  // Two points ~60 meters apart
+  const pts = [
+    makePt("p1", 24.4798, 118.0894),
+    makePt("p2", 24.48035, 118.0894),
+  ];
+  assert.equal(clusterGeoPoints(pts, 15).length, 1);
+  assert.equal(clusterGeoPoints(pts, 19).length, 2);
+});

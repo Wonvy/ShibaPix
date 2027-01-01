@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.3 - 2027-01-01
+
+### English
+- **3-tier offline face recognition models (`buffalo_s` / `buffalo_l` / `antelopev2`)**: added built-in one-click download and switching between **Fast & Light** (`SCRFD-500M + MobileFaceNet`, ~16 MB), recommended **High Accuracy** (`SCRFD-10G + ArcFace ResNet50`, ~191 MB), and **Flagship Max** (`SCRFD-10G + Glint360K ResNet100`, ~277 MB) directly in People & Settings, with automatic rescan prompt when switching embedding spaces.
+- **Improved multi-year face clustering & strictness control**: fixed exact average-linkage merging so large multi-year person clusters with high centroid similarity (`cohesion ~0.62`) no longer stay split behind a fixed floor, while guarding against diffuse chaining via exact O(1) post-merge cohesion; added a **Loose / Balanced / Strict** grouping selector calibrated per model tier.
+- **Map accuracy overhaul**: integrated fast **AutoNavi (AMap)** street & satellite+label tiles with exact **WGS-84 → GCJ-02** projection for mainland China/HK/Macau while keeping Taiwan and international coordinates pure WGS-84 (plus a layer-menu source switcher for Auto / AMap / OSM), filtered invalid `(0, 0)` Null Island GPS tags (and added video ISO-6709 GPS extraction), replaced rigid grid bucketing with zoom-adaptive radius clustering expandable to street level (`z=18`), and expanded the offline Chinese prefecture-level city gazetteer.
+- **Butter-smooth map zooming**: eliminated per-frame CSS `filter` re-rasterization by pre-tinting dark/light tiles once in Rust with a 512-tile RAM LRU + disk cache and non-blocking async tile serving, switched marker rendering to keyed incremental diffing (O(1) selection updates without DOM/image teardown), removed heavy `backdrop-filter` stalls over the map canvas, disabled mid-zoom tile spam, and deferred bottom strip updates.
+
+### 中文
+- **内置三档高精度离线人脸识别模型（`buffalo_s` / `buffalo_l` / `antelopev2`）**：在人物页与设置页支持一键下载与切换**轻量快速**（`SCRFD-500M + MobileFaceNet`，约 16 MB）、推荐的**高精度主力**（`SCRFD-10G + ArcFace ResNet50`，约 191 MB）与**旗舰最强**（`SCRFD-10G + Glint360K ResNet100`，约 277 MB）；切换模型档位时自动提醒执行「全库重新识别」以统一新特征空间。
+- **修复跨年份大人物簇拆分并新增合并倾向调节**：引入精确 O(1) 合并后簇凝聚度与自适应平均相似度门槛，解决跨年份同一人大簇被固定下限拦截未合并的问题；新增按模型档位校准的**「宽松 / 均衡 / 严格」**合并倾向切换。
+- **地图精准度全面修复**：接入高速高精**高德地图**（矢量底图与卫星+路网标注）并内置精确 **WGS-84 → GCJ-02** 纠偏（中国大陆/港澳自动贴合街道建筑，台湾及海外保持原始 WGS-84，图层菜单可随时切换智能 / 高德 / OSM 国际图源）；过滤大疆/旧手机无 GPS 锁定时写入的 `(0, 0)` 零点假坐标并支持视频 ISO-6709 GPS 读取；改用随缩放自适应收缩的 O(N) 半径空间聚合（支持点击展开至 `z=18` 街道级）并扩充离线中国地级市地名库。
+- **彻底解决地图缩放卡顿**：移除缩放期触发逐帧重绘的 CSS `filter`，改为 Rust 端首次下载一次性着色缓存 + 512 块内存 LRU 与纯异步瓦片响应；地图标记改为按簇 ID 增量复用 DOM 与缩略图（点击选中 O(1) 切样式不重建）；移除地图上方多处高频毛玻璃回读，关闭缩放中途无效瓦片请求并延迟更新底部照片条，实现丝滑缩放体验。
+
 ## 0.6.2 - 2027-01-01
 
 ### English
