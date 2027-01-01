@@ -155,6 +155,30 @@ impl Store {
     /// the same place. Returns the ids that were added.
     pub fn save_sightings(&self, media_id: &str, found: &[NewSighting]) -> Result<Vec<String>> {
         let tx = self.conn.unchecked_transaction()?;
+        let added = Self::save_sightings_tx(&tx, media_id, found)?;
+        tx.commit()?;
+        Ok(added)
+    }
+
+    /// Commit an entire batch of pet scan results in a single fast WAL transaction.
+    pub fn save_sightings_batch(&self, batch: &[(&str, &[NewSighting])]) -> Result<usize> {
+        if batch.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let mut added = 0usize;
+        for (media_id, found) in batch {
+            added += Self::save_sightings_tx(&tx, media_id, found)?.len();
+        }
+        tx.commit()?;
+        Ok(added)
+    }
+
+    fn save_sightings_tx(
+        tx: &rusqlite::Transaction<'_>,
+        media_id: &str,
+        found: &[NewSighting],
+    ) -> Result<Vec<String>> {
         tx.execute(
             "DELETE FROM pet_sightings WHERE media_id = ?1 AND pet_id IS NULL AND species <> ?2
                 AND id NOT IN (SELECT sighting_id FROM pet_refusals)",
@@ -178,7 +202,6 @@ impl Store {
             added.push(s.id.clone());
         }
         tx.execute("UPDATE media_items SET pets_scanned = 1 WHERE id = ?1", params![media_id])?;
-        tx.commit()?;
         Ok(added)
     }
 

@@ -11,6 +11,9 @@ use crate::{Core, CoreError, Event, Result, file_ops};
 
 impl Core {
     pub async fn rpc(self: &Arc<Self>, method: &str, params: Value) -> Result<Value> {
+        if !matches!(method, "logs.write" | "logs.read") {
+            self.thumb_cache.note_ui_activity(220);
+        }
         match method {
             // ---------------------------------------------------------------
             // System & Status
@@ -39,8 +42,8 @@ impl Core {
             // Storages (Local Reference, NAS SMB, Cloudflare R2)
             // ---------------------------------------------------------------
             "storages.list" => {
-                let store = self.reader.lock().unwrap();
-                Ok(serde_json::to_value(store.list_storages()?)?)
+                let list = self.in_background(|core| Ok(core.reader.lock().unwrap().list_storages()?)).await?;
+                Ok(serde_json::to_value(list)?)
             }
             "storages.add" => {
                 let input: NewStorage = serde_json::from_value(params)?;
@@ -143,8 +146,8 @@ impl Core {
             // ---------------------------------------------------------------
             "media.list" => {
                 let filter: MediaFilter = serde_json::from_value(params).unwrap_or_default();
-                let store = self.reader.lock().unwrap();
-                Ok(serde_json::to_value(store.list_media(&filter)?)?)
+                let list = self.in_background(move |core| Ok(core.reader.lock().unwrap().list_media(&filter)?)).await?;
+                Ok(serde_json::to_value(list)?)
             }
             "media.list_compact" => {
                 let filter: MediaFilter = serde_json::from_value(params)?;
@@ -166,10 +169,14 @@ impl Core {
                 let id = self.in_background(move |core| core.save_edit(&id, &edit, replace)).await?;
                 Ok(json!({ "id": id }))
             }
-            "media.facets" => Ok(serde_json::to_value(self.reader.lock().unwrap().facets()?)?),
+            "media.facets" => {
+                let facets = self.in_background(|core| Ok(core.reader.lock().unwrap().facets()?)).await?;
+                Ok(serde_json::to_value(facets)?)
+            }
             "tags.of" => {
                 let ids = req_str_vec(&params, "ids")?;
-                Ok(serde_json::to_value(self.reader.lock().unwrap().tags_of(&ids)?)?)
+                let tags = self.in_background(move |core| Ok(core.reader.lock().unwrap().tags_of(&ids)?)).await?;
+                Ok(serde_json::to_value(tags)?)
             }
             "tags.update" => {
                 let ids = req_str_vec(&params, "ids")?;
@@ -190,8 +197,13 @@ impl Core {
                 Ok(json!({ "ok": true }))
             }
             "media.category_counts" => {
-                let storage_id = params.get("storage_id").and_then(|v| v.as_str());
-                Ok(serde_json::to_value(self.reader.lock().unwrap().category_counts(storage_id)?)?)
+                let storage_id = params.get("storage_id").and_then(|v| v.as_str()).map(String::from);
+                let counts = self
+                    .in_background(move |core| {
+                        Ok(core.reader.lock().unwrap().category_counts(storage_id.as_deref())?)
+                    })
+                    .await?;
+                Ok(serde_json::to_value(counts)?)
             }
             "media.exif" => {
                 let id = req_str(&params, "id")?;
@@ -206,21 +218,28 @@ impl Core {
             }
             "media.get" => {
                 let id = req_str(&params, "id")?;
-                let store = self.reader.lock().unwrap();
-                let item = store.get_media(&id)?;
-                let albums = store.albums_for_media(&id)?;
-                let faces = store.list_faces_for_media(&id)?;
-                let tags = store.tags_of(&[id])?;
-                Ok(json!({ "item": item, "albums": albums, "faces": faces, "tags": tags }))
+                self.in_background(move |core| {
+                    let store = core.reader.lock().unwrap();
+                    let item = store.get_media(&id)?;
+                    let albums = store.albums_for_media(&id)?;
+                    let faces = store.list_faces_for_media(&id)?;
+                    let tags = store.tags_of(&[id])?;
+                    Ok(json!({ "item": item, "albums": albums, "faces": faces, "tags": tags }))
+                })
+                .await
             }
             "media.timeline_buckets" => {
-                let store = self.reader.lock().unwrap();
-                Ok(serde_json::to_value(store.timeline_buckets()?)?)
+                let buckets = self.in_background(|core| Ok(core.reader.lock().unwrap().timeline_buckets()?)).await?;
+                Ok(serde_json::to_value(buckets)?)
             }
             "media.geo_points" => {
-                let storage_id = params.get("storage_id").and_then(|v| v.as_str());
-                let store = self.reader.lock().unwrap();
-                Ok(serde_json::to_value(store.list_geo_points(storage_id)?)?)
+                let storage_id = params.get("storage_id").and_then(|v| v.as_str()).map(String::from);
+                let pts = self
+                    .in_background(move |core| {
+                        Ok(core.reader.lock().unwrap().list_geo_points(storage_id.as_deref())?)
+                    })
+                    .await?;
+                Ok(serde_json::to_value(pts)?)
             }
             "media.set_gps" => {
                 let ids = req_str_vec(&params, "ids")?;
@@ -385,8 +404,8 @@ impl Core {
             // Albums
             // ---------------------------------------------------------------
             "albums.list" => {
-                let store = self.reader.lock().unwrap();
-                Ok(serde_json::to_value(store.list_albums()?)?)
+                let list = self.in_background(|core| Ok(core.reader.lock().unwrap().list_albums()?)).await?;
+                Ok(serde_json::to_value(list)?)
             }
             "albums.create" => {
                 let name = req_str(&params, "name")?;
@@ -500,8 +519,8 @@ impl Core {
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
                 if rescan_all {
-                    let store = self.store.lock().unwrap();
-                    store.reset_faces_scanned()?;
+                    self.store.lock().unwrap().reset_faces_scanned()?;
+                    self.emit(Event::FacesUpdated);
                 }
                 let core = Arc::clone(self);
                 core.unplayable.lock().unwrap().clear();
@@ -524,7 +543,9 @@ impl Core {
                     .get("threshold")
                     .and_then(|v| v.as_f64())
                     .unwrap_or(crate::DEFAULT_FACE_THRESHOLD as f64) as f32;
-                let (assigned, merged) = self.recluster_faces(threshold)?;
+                let (assigned, merged) = self
+                    .in_background(move |core| core.recluster_faces(threshold))
+                    .await?;
                 self.emit(Event::LibraryChanged);
                 Ok(json!({ "assigned": assigned, "merged": merged }))
             }
@@ -533,8 +554,10 @@ impl Core {
                     .get("include_hidden")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
-                let store = self.reader.lock().unwrap();
-                Ok(serde_json::to_value(store.list_persons(include_hidden)?)?)
+                let list = self
+                    .in_background(move |core| Ok(core.reader.lock().unwrap().list_persons(include_hidden)?))
+                    .await?;
+                Ok(serde_json::to_value(list)?)
             }
             "faces.create_person" => {
                 let name = req_str(&params, "name")?;
@@ -581,8 +604,8 @@ impl Core {
                 Ok(json!({ "changed": changed }))
             }
             "faces.groups" => {
-                let store = self.reader.lock().unwrap();
-                Ok(serde_json::to_value(store.list_person_groups()?)?)
+                let groups = self.in_background(|core| Ok(core.reader.lock().unwrap().list_person_groups()?)).await?;
+                Ok(serde_json::to_value(groups)?)
             }
             "faces.create_group" => {
                 let name = req_str(&params, "name")?;
@@ -676,12 +699,18 @@ impl Core {
             // ---------------------------------------------------------------
             // Pets
             // ---------------------------------------------------------------
-            "pets.status" => Ok(serde_json::to_value(self.pet_status()?)?),
+            "pets.status" => {
+                let status = self.in_background(|core| core.pet_status()).await?;
+                Ok(serde_json::to_value(status)?)
+            }
 
             // ---------------------------------------------------------------
             // Offline Semantic Search (Chinese-CLIP ONNX)
             // ---------------------------------------------------------------
-            "semantic.status" => Ok(serde_json::to_value(self.semantic_status()?)?),
+            "semantic.status" => {
+                let status = self.in_background(|core| core.semantic_status()).await?;
+                Ok(serde_json::to_value(status)?)
+            }
             "semantic.download_models" => {
                 let core = Arc::clone(self);
                 let status = shibapix_faces::semantic::download_models(&self.data_dir, |model, got, total| {
@@ -766,20 +795,32 @@ impl Core {
             "pets.unnamed" => {
                 let species = req_str(&params, "species")?;
                 let number = |key: &str, default: i64| params.get(key).and_then(Value::as_i64).unwrap_or(default).max(0);
-                let list = self.reader.lock().unwrap().unnamed_sightings(&species, number("limit", 200), number("offset", 0))?;
+                let (limit, offset) = (number("limit", 200), number("offset", 0));
+                let list = self
+                    .in_background(move |core| Ok(core.reader.lock().unwrap().unnamed_sightings(&species, limit, offset)?))
+                    .await?;
                 Ok(serde_json::to_value(list)?)
             }
             "pets.sightings" => {
                 let pet_id = req_str(&params, "pet_id")?;
-                Ok(serde_json::to_value(self.reader.lock().unwrap().sightings_of_pet(&pet_id)?)?)
+                let list = self
+                    .in_background(move |core| Ok(core.reader.lock().unwrap().sightings_of_pet(&pet_id)?))
+                    .await?;
+                Ok(serde_json::to_value(list)?)
             }
             "pets.in_photo" => {
                 let media_id = req_str(&params, "media_id")?;
-                Ok(serde_json::to_value(self.reader.lock().unwrap().sightings_in_photo(&media_id)?)?)
+                let list = self
+                    .in_background(move |core| Ok(core.reader.lock().unwrap().sightings_in_photo(&media_id)?))
+                    .await?;
+                Ok(serde_json::to_value(list)?)
             }
             "pets.suggestions" => {
                 let pet_id = req_str(&params, "pet_id")?;
-                Ok(serde_json::to_value(self.suggest_for_pet(&pet_id, 60)?)?)
+                let list = self
+                    .in_background(move |core| core.suggest_for_pet(&pet_id, 60))
+                    .await?;
+                Ok(serde_json::to_value(list)?)
             }
             "pets.create" => {
                 let (name, species) = (req_str(&params, "name")?, req_str(&params, "species")?);
@@ -932,13 +973,17 @@ impl Core {
             // ---------------------------------------------------------------
             "jobs.list" => {
                 let limit = params.get("limit").and_then(|v| v.as_i64()).unwrap_or(200);
-                let mut jobs = self.reader.lock().unwrap().list_jobs(limit)?;
-                // Thousands of ids that the task list does not show.
-                for params in jobs.iter_mut().filter_map(|j| j.params.as_object_mut()) {
-                    params.remove("ids");
-                    params.remove("paths");
-                    params.remove("plan");
-                }
+                let jobs = self
+                    .in_background(move |core| {
+                        let mut jobs = core.reader.lock().unwrap().list_jobs(limit)?;
+                        for params in jobs.iter_mut().filter_map(|j| j.params.as_object_mut()) {
+                            params.remove("ids");
+                            params.remove("paths");
+                            params.remove("plan");
+                        }
+                        Ok(jobs)
+                    })
+                    .await?;
                 Ok(serde_json::to_value(jobs)?)
             }
             "jobs.retry" => {
@@ -991,9 +1036,13 @@ impl Core {
                 Ok(serde_json::to_value(groups)?)
             }
             "stats.space" => {
-                let cache_bytes = self.cache_bytes(false);
-                let store = self.reader.lock().unwrap();
-                Ok(serde_json::to_value(store.space_stats(cache_bytes)?)?)
+                let stats = self
+                    .in_background(|core| {
+                        let cache_bytes = core.cache_bytes(false);
+                        Ok(core.reader.lock().unwrap().space_stats(cache_bytes)?)
+                    })
+                    .await?;
+                Ok(serde_json::to_value(stats)?)
             }
             "cache.clear_thumbs" => {
                 self.thumb_cache.clear_ram();
@@ -1007,12 +1056,14 @@ impl Core {
                 Ok(json!({ "freed_bytes": freed }))
             }
             "cache.stats" => {
-                let core = Arc::clone(self);
-                let disk_bytes = tokio::task::spawn_blocking(move || core.cache_bytes(true))
-                    .await
-                    .map_err(|e| CoreError::Internal(e.to_string()))?;
-                let unthumbed = self.reader.lock().unwrap().count_unthumbed()?;
-                Ok(serde_json::to_value(self.thumb_cache.stats(disk_bytes, unthumbed))?)
+                let stats = self
+                    .in_background(|core| {
+                        let disk_bytes = core.cache_bytes(true);
+                        let unthumbed = core.reader.lock().unwrap().count_unthumbed()?;
+                        Ok(core.thumb_cache.stats(disk_bytes, unthumbed))
+                    })
+                    .await?;
+                Ok(serde_json::to_value(stats)?)
             }
             "cache.prewarm_thumbs" => {
                 self.start_thumbnail_warmup();

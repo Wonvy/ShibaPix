@@ -749,13 +749,25 @@ impl Store {
                 AND NOT EXISTS (SELECT 1 FROM persons p WHERE p.id = faces.person_id AND p.name NOT GLOB 'Person [0-9]*')",
             params![media_id],
         )?;
-        let kept: Vec<([f32; 4], Option<i64>)> = tx
-            .prepare_cached("SELECT bbox_x, bbox_y, bbox_w, bbox_h, at_ms FROM faces WHERE media_id = ?1")?
-            .query_map(params![media_id], |r| Ok(([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?], r.get(4)?)))?
+        let kept: Vec<(String, [f32; 4], Option<i64>)> = tx
+            .prepare_cached("SELECT id, bbox_x, bbox_y, bbox_w, bbox_h, at_ms FROM faces WHERE media_id = ?1")?
+            .query_map(params![media_id], |r| {
+                Ok((r.get(0)?, [r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?], r.get(5)?))
+            })?
             .collect::<rusqlite::Result<_>>()?;
         let mut added = 0;
         for f in found {
-            if kept.iter().any(|(b, at)| *at == f.at_ms && pets::overlap(*b, f.bbox) >= 0.5) {
+            if let Some((kept_id, ..)) = kept
+                .iter()
+                .find(|(_, b, at)| *at == f.at_ms && pets::overlap(*b, f.bbox) >= 0.45)
+            {
+                // Upgrade kept (named / user-edited) face's embedding & box in place when rescanning
+                // with an improved detector/alignment pipeline, without disturbing its person assignment.
+                let blob = floats_to_bytes(&f.embedding);
+                tx.execute(
+                    "UPDATE faces SET bbox_x = ?1, bbox_y = ?2, bbox_w = ?3, bbox_h = ?4, confidence = ?5, embedding = ?6 WHERE id = ?7",
+                    params![f.bbox[0], f.bbox[1], f.bbox[2], f.bbox[3], f.confidence, blob, kept_id],
+                )?;
                 continue;
             }
             self.insert_face(&f.id, media_id, None, f.bbox, f.confidence, &f.embedding, f.crop_path.as_deref(), f.at_ms)?;
@@ -766,8 +778,33 @@ impl Store {
         Ok(added)
     }
 
+    /// Reset scan status for a full library re-recognition pass.
+    /// Removes stale auto-named (`Person N`, ungrouped, non-hidden, unedited) faces so old unaligned
+    /// clusters cannot pollute fresh aligned detections, while strictly preserving all user-named,
+    /// grouped, excluded, and manually edited faces (whose embeddings upgrade in place during scan).
     pub fn reset_faces_scanned(&self) -> Result<()> {
-        self.conn.execute("UPDATE media_items SET faces_scanned = 0", [])?;
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM faces
+             WHERE id NOT IN (SELECT a FROM edits WHERE kind = 'face')
+               AND (
+                   person_id IS NULL
+                   OR EXISTS (
+                       SELECT 1 FROM persons p
+                       WHERE p.id = faces.person_id
+                         AND p.name GLOB 'Person [0-9]*'
+                         AND p.is_hidden = 0
+                         AND p.group_id IS NULL
+                   )
+               )",
+            [],
+        )?;
+        tx.execute(
+            "DELETE FROM persons WHERE id NOT IN (SELECT DISTINCT person_id FROM faces WHERE person_id IS NOT NULL)",
+            [],
+        )?;
+        tx.execute("UPDATE media_items SET faces_scanned = 0", [])?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -1119,6 +1156,116 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(assigned)
+    }
+
+    /// Atomically apply a full auto-face re-clustering plan in a single transaction.
+    /// Only faces currently unassigned or belonging to ungrouped, non-hidden, auto-named (`Person N`)
+    /// persons without manual `edits` may be reassigned; locked (named/grouped/hidden) persons are
+    /// never modified as sources.
+    pub fn apply_recluster_plan(
+        &self,
+        updates: &[(String, Option<String>, Option<usize>)],
+    ) -> Result<usize> {
+        if updates.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let now = Utc::now().timestamp();
+
+        let mut next_num: usize = 1;
+        {
+            let mut stmt = tx.prepare("SELECT name FROM persons")?;
+            let names = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            let mut count = 0usize;
+            for name in names.flatten() {
+                count += 1;
+                if let Some(rest) = name.strip_prefix("Person ") {
+                    if let Ok(n) = rest.trim().parse::<usize>() {
+                        next_num = next_num.max(n + 1);
+                    }
+                }
+            }
+            next_num = next_num.max(count + 1);
+        }
+
+        let mut new_person_ids: HashMap<usize, String> = HashMap::new();
+        let mut changed = 0usize;
+        let mut touched_persons: HashSet<String> = HashSet::new();
+
+        for (face_id, existing_pid, new_cluster_idx) in updates {
+            let pid = if let Some(pid) = existing_pid {
+                pid.clone()
+            } else if let Some(cidx) = new_cluster_idx {
+                if let Some(existing) = new_person_ids.get(cidx) {
+                    existing.clone()
+                } else {
+                    let id = Uuid::new_v4().to_string();
+                    let label = format!("Person {next_num}");
+                    next_num += 1;
+                    tx.execute(
+                        "INSERT INTO persons (id, name, cover_face_id, is_hidden, created_at, updated_at)
+                         VALUES (?1, ?2, ?3, 0, ?4, ?5)",
+                        params![id, label, face_id, now, now],
+                    )?;
+                    new_person_ids.insert(*cidx, id.clone());
+                    id
+                }
+            } else {
+                continue;
+            };
+
+            let updated = tx.execute(
+                "UPDATE faces SET person_id = ?1
+                 WHERE id = ?2
+                   AND (
+                       person_id IS NULL
+                       OR EXISTS (
+                           SELECT 1 FROM persons p
+                           WHERE p.id = faces.person_id
+                             AND p.name GLOB 'Person [0-9]*'
+                             AND p.is_hidden = 0
+                             AND p.group_id IS NULL
+                       )
+                   )
+                   AND EXISTS (SELECT 1 FROM persons WHERE id = ?1)
+                   AND NOT EXISTS (SELECT 1 FROM edits e WHERE e.kind = 'face' AND e.a = ?2)",
+                params![pid, face_id],
+            )?;
+            if updated > 0 {
+                // Automatic assignment into a named person is a guess, not a user override.
+                tx.execute(
+                    "UPDATE edits SET at = 1 WHERE kind = 'face' AND a = ?1 AND b = ''",
+                    params![face_id],
+                )?;
+                touched_persons.insert(pid);
+                changed += 1;
+            }
+        }
+
+        // Refresh cover_face_id for any person whose cover moved away or is missing.
+        tx.execute(
+            "UPDATE persons
+             SET cover_face_id = (
+                 SELECT f.id FROM faces f
+                 WHERE f.person_id = persons.id
+                 ORDER BY f.confidence DESC LIMIT 1
+             ), updated_at = ?1
+             WHERE cover_face_id IS NULL
+                OR NOT EXISTS (
+                    SELECT 1 FROM faces f
+                    WHERE f.id = persons.cover_face_id AND f.person_id = persons.id
+                )",
+            params![now],
+        )?;
+        for pid in touched_persons {
+            tx.execute("UPDATE persons SET updated_at = ?1 WHERE id = ?2", params![now, pid])?;
+        }
+        tx.execute(
+            "DELETE FROM persons WHERE id NOT IN (SELECT DISTINCT person_id FROM faces WHERE person_id IS NOT NULL)",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(changed)
     }
 
     pub fn create_person(&self, name: &str, cover_face_id: Option<&str>) -> Result<Person> {

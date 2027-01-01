@@ -1,8 +1,28 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+
+/// Lower OS scheduling priority of the calling background worker thread so WebView2 UI, input,
+/// GPU composition, and Tauri IPC threads always preempt heavy ONNX matrix math with zero stutter.
+/// Uses `THREAD_PRIORITY_BELOW_NORMAL` (-1) on Windows so mutex dynamic priority boost still prevents
+/// priority inversion when committing short SQLite transactions.
+pub fn lower_current_thread_priority() {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentThread() -> *mut std::ffi::c_void;
+            fn SetThreadPriority(thread: *mut std::ffi::c_void, priority: i32) -> i32;
+        }
+        const THREAD_PRIORITY_BELOW_NORMAL: i32 = -1;
+        unsafe {
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+        }
+    }
+}
 
 /// Default L1 RAM budget for compressed JPEG thumbnails (64 MB holds ~3,500–5,000 thumbnails).
 pub const DEFAULT_RAM_BUDGET_BYTES: usize = 64 * 1024 * 1024;
@@ -158,6 +178,8 @@ pub struct ThumbCache {
     inflight: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     gate: DecodeGate,
     viewers: AtomicUsize,
+    epoch: Instant,
+    ui_busy_until_ms: AtomicU64,
     pub ram_hits: AtomicU64,
     pub disk_hits: AtomicU64,
     pub misses: AtomicU64,
@@ -170,10 +192,19 @@ impl ThumbCache {
             inflight: Mutex::new(HashMap::new()),
             gate: DecodeGate::new(MAX_CONCURRENT_DECODES),
             viewers: AtomicUsize::new(0),
+            epoch: Instant::now(),
+            ui_busy_until_ms: AtomicU64::new(0),
             ram_hits: AtomicU64::new(0),
             disk_hits: AtomicU64::new(0),
             misses: AtomicU64::new(0),
         }
+    }
+
+    /// Mark interactive UI activity (scroll, thumbnail load, view navigation, or user RPC) so
+    /// background AI scanners yield immediately for `hold_ms` milliseconds.
+    pub fn note_ui_activity(&self, hold_ms: u64) {
+        let until = (self.epoch.elapsed().as_millis() as u64).saturating_add(hold_ms);
+        self.ui_busy_until_ms.fetch_max(until, Ordering::Relaxed);
     }
 
     pub fn get_ram(&self, key: &str) -> Option<Arc<Vec<u8>>> {
@@ -204,14 +235,21 @@ impl ThumbCache {
         ViewerGuard(&self.viewers)
     }
 
-    /// Called by background work before each file: let on-screen requests go first.
+    /// Called by background work before each file/frame: let on-screen UI interactions and thumbnail
+    /// decodes go first without starving background progress during prolonged browsing.
     pub fn yield_to_viewer(&self) {
-        // Bounded, so constant scrolling cannot starve the background work completely.
-        for _ in 0..40 {
+        for _ in 0..24 {
             if self.viewers.load(Ordering::SeqCst) == 0 {
-                return;
+                break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        for _ in 0..8 {
+            let now_ms = self.epoch.elapsed().as_millis() as u64;
+            if now_ms >= self.ui_busy_until_ms.load(Ordering::Relaxed) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(30));
         }
     }
 

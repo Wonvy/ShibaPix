@@ -18,7 +18,7 @@ import { type Dispatch, type ReactNode, type SetStateAction, useCallback, useEff
 import { api, mediaUrl, type Pet, type PetStatus, petUrl, type Sighting, type Species, thumbUrl } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { formatDuration, formatSize } from "../lib/platform";
-import { useUi } from "../lib/store";
+import { useActivityStore, useUi } from "../lib/store";
 import { toast } from "./Toast";
 import { Button, cx, EmptyState, IconButton, isPageShortcut, Modal, PageHeader, Segmented, TextInput } from "./ui";
 
@@ -35,17 +35,18 @@ const fail = (err: unknown) => toast(String(err), "error");
 interface PetsViewProps {
   petId: string | null;
   species: Species | null;
-  scan: PetScan | null;
   /** Goes up whenever the library changed. */
   version: number;
-  modelDownload: { active: boolean; model: string; percent: number };
   onNavigate: (to: { petId?: string; species?: Species }) => void;
   /** The gallery with the photos of the pet or species. */
   children: ReactNode;
 }
 
-export function PetsView({ petId, species, scan, version, modelDownload, onNavigate, children }: PetsViewProps) {
+export function PetsView({ petId, species, version, onNavigate, children }: PetsViewProps) {
   const t = useT();
+  const scan = useActivityStore((s) => s.petScan);
+  const modelDownload = useActivityStore((s) => s.modelDownload);
+  const petsVersion = useActivityStore((s) => s.petsVersion);
   const [status, setStatus] = useState<PetStatus | null>(null);
   const [seen, setSeen] = useState(0);
   const progress = scan ? Math.floor(scan.processed / 100) : -1;
@@ -60,7 +61,7 @@ export function PetsView({ petId, species, scan, version, modelDownload, onNavig
         .catch(fail),
     [],
   );
-  useEffect(() => void refresh(), [refresh, version, progress]);
+  useEffect(() => void refresh(), [refresh, version, petsVersion, progress]);
 
   if (!status) return null;
   const pet = status.pets.find((p) => p.id === petId);
@@ -99,8 +100,10 @@ function Overview({
 }: {
   status: PetStatus;
   seen: number;
+  scan: PetScan | null;
+  modelDownload: { active: boolean; model: string; percent: number };
   onRefresh: () => Promise<void>;
-} & Pick<PetsViewProps, "scan" | "modelDownload" | "onNavigate">) {
+} & Pick<PetsViewProps, "onNavigate">) {
   const t = useT();
   const [downloading, setDownloading] = useState(false);
   const [stopping, setStopping] = useState(false);

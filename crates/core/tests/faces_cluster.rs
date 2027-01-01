@@ -334,3 +334,64 @@ async fn person_groups_exclusion_and_recluster_consolidation() {
         assert_eq!(alice.group_id, None);
     }
 }
+
+#[tokio::test]
+async fn rescan_upgrades_named_embeddings_and_clears_stale_auto_fragments() {
+    let dir = tempdir().unwrap();
+    let core = Core::open(dir.path().to_path_buf()).unwrap();
+    {
+        let store = core.store.lock().unwrap();
+        let st = store
+            .add_storage(NewStorage {
+                name: "Test".into(),
+                kind: StorageKind::Local,
+                root_path: dir.path().to_string_lossy().into(),
+                config: serde_json::json!({}),
+            })
+            .unwrap();
+        for id in ["m1", "m2", "m3"] {
+            store.upsert_media(&stub_media(id, &st.id)).unwrap();
+        }
+        let p_alice = store.create_person("Alice", None).unwrap();
+        let p_auto = store.create_person("Person 2", None).unwrap();
+        let p_hidden = store.create_person("Person 3", None).unwrap();
+        store.set_persons_hidden(&[p_hidden.id.clone()], true).unwrap();
+
+        // Old unaligned embedding on Alice, stale auto fragment on m2, hidden stranger on m3
+        store
+            .insert_face("fa1", "m1", Some(&p_alice.id), [0.1, 0.1, 0.2, 0.2], 0.85, &[0.5, 0.5, 0.5, 0.5], None, None)
+            .unwrap();
+        store
+            .insert_face("fx1", "m2", Some(&p_auto.id), [0.2, 0.2, 0.2, 0.2], 0.80, &[0.0, 1.0, 0.0, 0.0], None, None)
+            .unwrap();
+        store
+            .insert_face("fh1", "m3", Some(&p_hidden.id), [0.3, 0.3, 0.2, 0.2], 0.90, &[0.0, 0.0, 0.0, 1.0], None, None)
+            .unwrap();
+
+        // Resetting for full rescan clears stale Person 2 but keeps Alice and excluded Person 3
+        store.reset_faces_scanned().unwrap();
+        let persons = store.list_persons(true).unwrap();
+        assert_eq!(persons.len(), 2);
+        assert!(persons.iter().any(|p| p.name == "Alice"));
+        assert!(persons.iter().any(|p| p.is_hidden));
+
+        // Rescanning m1 with upgraded 5-point aligned embedding updates Alice's embedding in place
+        let added = store
+            .save_faces(
+                "m1",
+                &[NewFace {
+                    id: "fa1_new".into(),
+                    bbox: [0.105, 0.105, 0.195, 0.195],
+                    confidence: 0.98,
+                    embedding: vec![1.0, 0.0, 0.0, 0.0],
+                    crop_path: None,
+                    at_ms: None,
+                }],
+            )
+            .unwrap();
+        assert_eq!(added, 0, "overlapping named face is updated in place rather than duplicated");
+        let embs = store.list_all_face_embeddings().unwrap();
+        let alice_emb = embs.iter().find(|e| e.face_id == "fa1").expect("Alice face preserved");
+        assert_eq!(alice_emb.embedding, vec![1.0, 0.0, 0.0, 0.0]);
+    }
+}

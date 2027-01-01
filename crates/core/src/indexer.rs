@@ -83,6 +83,7 @@ pub(crate) fn is_online(root: &Path) -> bool {
 fn pool(threads: usize) -> Result<rayon::ThreadPool> {
     rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
+        .start_handler(|_| crate::thumb_cache::lower_current_thread_priority())
         .build()
         .map_err(|e| CoreError::Internal(e.to_string()))
 }
@@ -171,7 +172,7 @@ impl Core {
     /// Stage 1. Files with the same size and date as before are skipped without touching them.
     fn list_files(&self, storage: &StorageLocation) -> Result<usize> {
         let root = PathBuf::from(&storage.root_path);
-        let known = self.reader.lock().unwrap().storage_file_index(&storage.id)?;
+        let known = self.bg_reader.lock().unwrap().storage_file_index(&storage.id)?;
         let now = chrono::Utc::now().timestamp();
         let cache_dir = self.cache_dir();
         let mut pacer = RefreshPacer::new();
@@ -242,12 +243,12 @@ impl Core {
 
     /// Stage 2. Resumed work stops early if a scan is waiting, which then reads the rest.
     fn read_pending_metadata(&self, storage: &StorageLocation) -> Result<()> {
-        let total = self.reader.lock().unwrap().count_pending_files(&storage.id)? as usize;
+        let total = self.bg_reader.lock().unwrap().count_pending_files(&storage.id)? as usize;
         if total == 0 {
             return Ok(());
         }
         self.emit(Event::LibraryChanged);
-        let ffmpeg = self.custom_ffmpeg_locked(&self.reader.lock().unwrap());
+        let ffmpeg = self.custom_ffmpeg_locked(&self.bg_reader.lock().unwrap());
         let root = PathBuf::from(&storage.root_path);
         let pool = pool(META_THREADS)?;
         let mut pacer = RefreshPacer::new();
@@ -305,6 +306,7 @@ impl Core {
         }
         let core = Arc::clone(self);
         tokio::task::spawn_blocking(move || {
+            crate::thumb_cache::lower_current_thread_priority();
             while core.warm_requested.swap(false, Ordering::SeqCst) {
                 if let Err(e) = core.warm_thumbnails() {
                     tracing::warn!("Thumbnail warm-up stopped: {e}");
@@ -317,7 +319,7 @@ impl Core {
     /// Generate every missing small thumbnail. Blocking.
     pub fn warm_thumbnails(&self) -> Result<usize> {
         let (storages, total, ffmpeg) = {
-            let store = self.reader.lock().unwrap();
+            let store = self.bg_reader.lock().unwrap();
             (store.list_storages()?, store.count_unthumbed()? as usize, self.custom_ffmpeg_locked(&store))
         };
         let pool = pool(THUMB_THREADS)?;

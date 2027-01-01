@@ -1,9 +1,9 @@
 import { Activity, Clapperboard, Cloud, Copy, CopyCheck, Film, FolderHeart, FolderPlus, HardDrive, Heart, Images, Keyboard, MapPin, Minimize2, PanelLeftClose, PanelLeftOpen, PawPrint, Server, Settings, Smartphone, Trash2, Users } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { api, type Job, type LanStatus, type SpaceStats, type StorageLocation } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { hasInsetTitlebar } from "../lib/platform";
-import { type ActiveView, useUi } from "../lib/store";
+import { type ActiveView, useActivityStore, useUi } from "../lib/store";
 import { QrCode } from "./PhoneDialog";
 import { toast } from "./Toast";
 import { UpdateButton } from "./UpdateDialog";
@@ -14,19 +14,18 @@ interface NavRailProps {
   stats: SpaceStats | null;
   geoCount: number;
   jobs: Job[];
-  scanningStorageId: string | null;
   onQuickAddLocalFolder: () => void;
 }
 
-export function NavRail({
+export const NavRail = memo(function NavRail({
   storages,
   stats,
   geoCount,
   jobs,
-  scanningStorageId,
   onQuickAddLocalFolder,
 }: NavRailProps) {
   const t = useT();
+  const scanningStorageId = useActivityStore((s) => s.scan?.storageId ?? null);
   const collapsed = useUi((s) => s.sidebarCollapsed);
   const toggleSidebar = useUi((s) => s.toggleSidebar);
   const activeView = useUi((s) => s.activeView);
@@ -276,7 +275,7 @@ export function NavRail({
       </div>
     </aside>
   );
-}
+});
 
 /** Phone access nav button with an instant hover QR popover (always floats above Map/Gallery). */
 function PhoneHoverButton({ collapsed, phoneRunning }: { collapsed: boolean; phoneRunning: boolean }) {

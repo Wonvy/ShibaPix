@@ -191,6 +191,55 @@ export async function syncAppIdentity(chinese: boolean, title: string): Promise<
   }
 }
 
+export async function syncClosePolicy(policy: "tray" | "quit" | "ask"): Promise<void> {
+  if (!isTauri) return;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("sync_close_policy", { policy });
+  } catch {
+    // ignore
+  }
+}
+
+export async function hideToTray(): Promise<void> {
+  if (!isTauri) return;
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("hide_to_tray");
+}
+
+export async function quitApp(): Promise<void> {
+  if (!isTauri) return;
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("quit_app");
+}
+
+export async function setQuitting(quitting: boolean): Promise<void> {
+  if (!isTauri) return;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("set_quitting", { quitting });
+  } catch {
+    // ignore
+  }
+}
+
+export function listenCloseRequested(onAsk: () => void): () => void {
+  if (!isTauri) return () => {};
+  let stop: (() => void) | undefined;
+  let alive = true;
+  void import("@tauri-apps/api/event")
+    .then(({ listen }) => listen("shibapix:close-requested", () => onAsk()))
+    .then((unlisten) => {
+      if (alive) stop = unlisten;
+      else unlisten();
+    })
+    .catch(console.error);
+  return () => {
+    alive = false;
+    stop?.();
+  };
+}
+
 export function formatSize(bytes: number | null | undefined): string {
   const n = Math.max(0, bytes ?? 0);
   if (n < 1024) return `${n} B`;

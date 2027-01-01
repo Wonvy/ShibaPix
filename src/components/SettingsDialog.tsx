@@ -25,8 +25,8 @@ import { api, type AppStatus, type CacheStats, type LogSnapshot, type SemanticSt
 import { builtinMessages, type MessageKey, useT } from "../lib/i18n";
 import { exportFile, importFile, LangFileError, type LangPack, packCodeOf, packPref } from "../lib/langPack";
 import { useLangPacks } from "../lib/langPacks";
-import { formatSize, pickFile, revealInDir, saveTextFile } from "../lib/platform";
-import { type LangPref, type SettingsTab, type ThemePref, useUi } from "../lib/store";
+import { formatSize, isTauri, pickFile, revealInDir, saveTextFile } from "../lib/platform";
+import { type CloseBehavior, type LangPref, type SettingsTab, type ThemePref, useActivityStore, useUi } from "../lib/store";
 import { checkForUpdate, useUpdater } from "../lib/updater";
 import { AiSettings } from "./AiSettings";
 import { BackupSettings } from "./BackupSettings";
@@ -50,12 +50,12 @@ const TOTAL_STRINGS = Object.keys(builtinMessages("en")).length;
 
 interface SettingsDialogProps {
   status: AppStatus | null;
-  modelDownload?: { active: boolean; model: string; percent: number };
   onRefreshStatus: () => void;
 }
 
-export function SettingsDialog({ status, modelDownload, onRefreshStatus }: SettingsDialogProps) {
+export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps) {
   const t = useT();
+  const modelDownload = useActivityStore((s) => s.modelDownload);
   const open = useUi((s) => s.settingsOpen);
   const tab = useUi((s) => s.settingsTab);
   const openSettings = useUi((s) => s.openSettings);
@@ -66,6 +66,8 @@ export function SettingsDialog({ status, modelDownload, onRefreshStatus }: Setti
   const setPaperGrain = useUi((s) => s.setPaperGrain);
   const accent = useUi((s) => s.accent);
   const setAccent = useUi((s) => s.setAccent);
+  const closeBehavior = useUi((s) => s.closeBehavior);
+  const setCloseBehavior = useUi((s) => s.setCloseBehavior);
   const lang = useUi((s) => s.lang);
   const setLang = useUi((s) => s.setLang);
 
@@ -275,6 +277,20 @@ export function SettingsDialog({ status, modelDownload, onRefreshStatus }: Setti
                   </div>
                 </div>
               </SettingRow>
+
+              {isTauri && (
+                <SettingRow label={t("settings.closeBehavior")} hint={t("settings.closeBehaviorHint")}>
+                  <Segmented<CloseBehavior>
+                    value={closeBehavior}
+                    onChange={setCloseBehavior}
+                    options={[
+                      { value: "tray", label: t("settings.closeTray") },
+                      { value: "quit", label: t("settings.closeQuit") },
+                      { value: "ask", label: t("settings.closeAsk") },
+                    ]}
+                  />
+                </SettingRow>
+              )}
             </div>
           )}
 
@@ -443,20 +459,28 @@ export function SettingsDialog({ status, modelDownload, onRefreshStatus }: Setti
                 />
               </SettingRow>
               <SettingRow
-                label="UltraFace-RFB-320 (Detector)"
+                label="SCRFD-500M (5-Point Landmarks Detector)"
                 hint={status?.face_models.models_dir}
               >
-                <Badge tone={status?.face_models.detector_ready ? "success" : "warning"}>
-                  {status?.face_models.detector_ready
+                <Badge
+                  tone={
+                    status?.face_models.landmarks_ready
+                      ? "success"
+                      : "warning"
+                  }
+                >
+                  {status?.face_models.landmarks_ready
                     ? formatSize(status.face_models.detector_bytes)
-                    : "Not installed"}
+                    : status?.face_models.detector_ready
+                      ? `UltraFace (Legacy) ${formatSize(status.face_models.detector_bytes)}`
+                      : "Not installed"}
                 </Badge>
               </SettingRow>
-              <SettingRow label="MobileFaceNet (Embedding)">
-                <Badge tone={status?.face_models.embedder_ready ? "success" : "neutral"}>
+              <SettingRow label="MobileFaceNet (ArcFace Embedding)">
+                <Badge tone={status?.face_models.embedder_ready ? "success" : "warning"}>
                   {status?.face_models.embedder_ready
                     ? formatSize(status.face_models.embedder_bytes)
-                    : "Optional"}
+                    : "Not installed"}
                 </Badge>
               </SettingRow>
               <div className="flex flex-wrap gap-2 pt-3">
@@ -472,7 +496,10 @@ export function SettingsDialog({ status, modelDownload, onRefreshStatus }: Setti
                     }
                   }}
                 >
-                  <Download size={14} /> {t("people.downloadModels")}
+                  <Download size={14} />{" "}
+                  {status?.face_models.detector_ready && !status?.face_models.landmarks_ready
+                    ? t("people.upgradeModels")
+                    : t("people.downloadModels")}
                 </Button>
                 {status?.face_models.models_dir && (
                   <Button onClick={() => void revealInDir(status.face_models.models_dir)}>

@@ -403,6 +403,7 @@ export interface FaceModelStatus {
   models_dir: string;
   detector_ready: boolean;
   detector_bytes: number;
+  landmarks_ready?: boolean;
   embedder_ready: boolean;
   embedder_bytes: number;
   ready: boolean;
@@ -548,6 +549,8 @@ export interface VlogEvent {
 export type CoreEvent =
   | { type: "vlogs_changed" }
   | { type: "library_changed" }
+  | { type: "faces_updated" }
+  | { type: "pets_updated" }
   | { type: "show_photos"; ids: string[] }
   | { type: "job_updated"; job_id: string }
   | { type: "scan_progress"; storage_id: string; scanned: number; total: number; phase: "list" | "metadata"; done: boolean }
@@ -724,7 +727,11 @@ export const api = {
   importFaceModel: (kind: "detector" | "embedder", path: string) =>
     rpc<FaceModelStatus>("faces.import_model", { kind, path }),
   scanFaces: (rescan_all = false) => rpc<{ started: boolean }>("faces.scan_library", { rescan_all }),
-  reclusterFaces: (threshold = 0.54) => rpc<{ assigned: number; merged: number }>("faces.recluster", { threshold }),
+  reclusterFaces: (threshold?: number) =>
+    rpc<{ assigned: number; merged: number }>(
+      "faces.recluster",
+      threshold === undefined ? {} : { threshold },
+    ),
   petStatus: () => rpc<PetStatus>("pets.status"),
   semanticStatus: () => rpc<SemanticStatus>("semantic.status"),
   downloadSemanticModels: () => rpc<SemanticModelStatus>("semantic.download_models"),
@@ -870,6 +877,7 @@ function browserMockRpc(method: string, _params?: Record<string, unknown>): unkn
         models_dir: "models/faces",
         detector_ready: false,
         detector_bytes: 0,
+        landmarks_ready: false,
         embedder_ready: false,
         embedder_bytes: 0,
         ready: false,

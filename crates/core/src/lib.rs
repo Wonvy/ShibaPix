@@ -38,7 +38,8 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use shibapix_faces::{
-    OnnxFaceSession, cluster_unassigned_faces, consolidate_auto_clusters, detector_path, embedder_path,
+    OnnxFaceSession, cluster_unassigned_faces, consolidate_auto_clusters, detector_path,
+    embedder_path, recluster_auto_faces,
 };
 use shibapix_media::thumbs::{
     ThumbSize, decode_image_any, ensure_preview, ensure_thumbnail, save_face_crop, thumb_path,
@@ -82,6 +83,10 @@ pub enum ScanPhase {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
     LibraryChanged,
+    /// Incremental face clustering updated people without altering the main photo grid or albums.
+    FacesUpdated,
+    /// Incremental pet detections arrived without altering the main photo grid or albums.
+    PetsUpdated,
     /// Another program wants the user to look at these.
     ShowPhotos {
         ids: Vec<String>,
@@ -145,8 +150,10 @@ pub(crate) const VIDEO_DIM: u32 = 1600;
 pub struct Core {
     pub data_dir: PathBuf,
     pub store: Arc<Mutex<Store>>,
-    /// Second connection for queries, so browsing never waits for the indexer's writes.
+    /// Dedicated reader connection for interactive UI queries, never contended by background scans.
     pub reader: Arc<Mutex<Store>>,
+    /// Dedicated reader connection for background indexers and AI scanners (WAL concurrent reads).
+    pub bg_reader: Arc<Mutex<Store>>,
     pub events: broadcast::Sender<Event>,
     /// One for each `Lane` of jobs.
     pub(crate) lane_notify: [Arc<Notify>; 3],
@@ -193,8 +200,8 @@ pub struct Core {
     pub(crate) watcher: Mutex<watcher::WatcherState>,
 }
 
-/// Default cosine similarity threshold for MobileFaceNet face clustering.
-pub const DEFAULT_FACE_THRESHOLD: f32 = 0.54;
+/// Default cosine similarity threshold for SCRFD 5-point aligned MobileFaceNet (ArcFace) clustering.
+pub const DEFAULT_FACE_THRESHOLD: f32 = 0.45;
 
 impl Core {
     pub fn open(data_dir: PathBuf) -> Result<Arc<Self>> {
@@ -202,6 +209,7 @@ impl Core {
         let db_path = data_dir.join("shibapix.db");
         let (store, recovered) = backup::open_or_recover(&data_dir)?;
         let reader = Store::open(&db_path)?;
+        let bg_reader = Store::open(&db_path)?;
         let _ = store.recover_interrupted_jobs();
 
         let (tx, _) = broadcast::channel(256);
@@ -209,6 +217,7 @@ impl Core {
             data_dir,
             store: Arc::new(Mutex::new(store)),
             reader: Arc::new(Mutex::new(reader)),
+            bg_reader: Arc::new(Mutex::new(bg_reader)),
             events: tx,
             lane_notify: Default::default(),
             running_jobs: Mutex::new(HashMap::new()),
@@ -258,9 +267,10 @@ impl Core {
     fn backfill_locations_async(self: &Arc<Self>) {
         let core = Arc::clone(self);
         tokio::task::spawn_blocking(move || {
+            thumb_cache::lower_current_thread_priority();
             let mut total = 0usize;
             loop {
-                let batch = match core.reader.lock().unwrap().list_media_missing_location(500) {
+                let batch = match core.bg_reader.lock().unwrap().list_media_missing_location(500) {
                     Ok(b) if !b.is_empty() => b,
                     _ => break,
                 };
@@ -330,6 +340,7 @@ impl Core {
     /// 2. L2 Local SSD disk cache (zero SQLite lock!)
     /// 3. L3 On-demand decode with singleflight deduplication & bounded concurrency gate
     pub fn resolve_thumbnail_bytes(&self, media_id: &str, size_str: &str) -> Result<Arc<Vec<u8>>> {
+        self.thumb_cache.note_ui_activity(180);
         let size = ThumbSize::from_str(size_str);
         let cache_key = format!("{}:{media_id}", size.dir_name());
 
@@ -407,6 +418,7 @@ impl Core {
     /// Resolve the file to serve for `shibapix://localhost/media/{id}`.
     /// For HEIC/RAW images, returns a high-res cached JPEG preview for cross-platform WebView rendering.
     pub fn resolve_media_file(&self, media_id: &str) -> Result<(PathBuf, String)> {
+        self.thumb_cache.note_ui_activity(240);
         let (item, custom_ffmpeg) = {
             let store = self.reader.lock().unwrap();
             let item = store.get_media(media_id)?;
@@ -444,6 +456,7 @@ impl Core {
     }
 
     pub fn resolve_face_crop(&self, face_id: &str) -> Result<PathBuf> {
+        self.thumb_cache.note_ui_activity(160);
         let not_found = || CoreError::BadRequest("Face crop not found".into());
         let (item, bbox, custom_ffmpeg) = {
             let store = self.reader.lock().unwrap();
@@ -479,7 +492,12 @@ impl Core {
             ));
         }
         let ep = embedder_path(&self.data_dir);
-        let session = OnnxFaceSession::load(&dp, ep.is_file().then_some(ep.as_path()))
+        if !ep.is_file() {
+            return Err(CoreError::BadRequest(
+                "Face embedding ONNX model not installed yet. Download or import it in People → Models.".into(),
+            ));
+        }
+        let session = OnnxFaceSession::load(&dp, Some(ep.as_path()))
             .map_err(|e| CoreError::Internal(e.to_string()))?;
         let arc = Arc::new(session);
         *guard = Some(Arc::clone(&arc));
@@ -493,7 +511,7 @@ impl Core {
         // Two at once would not know of each other's new people, and make two of the same person.
         let _one_at_a_time = self.cluster_lock.lock().unwrap();
         let rows = {
-            let reader = self.reader.lock().unwrap();
+            let reader = self.bg_reader.lock().unwrap();
             reader.list_all_face_embeddings()?
         };
         if !rows.iter().any(|r| r.person_id.is_none() && !r.embedding.is_empty()) {
@@ -511,20 +529,19 @@ impl Core {
         Ok(store.apply_face_clusters(&batch)?)
     }
 
-    /// Assign unassigned faces AND consolidate fragmented auto-named clusters whose centroids
-    /// now match >= `threshold`. Never merges two named persons or touches excluded persons.
-    pub fn recluster_faces(&self, threshold: f32) -> Result<(usize, usize)> {
-        let assigned = self.cluster_faces(threshold)?;
+    /// Consolidate fragmented auto-named clusters iteratively using exact dual-gate UPGMA.
+    /// Used periodically during long scans to prevent temporary split clusters from accumulating.
+    pub fn consolidate_faces(&self, threshold: f32) -> Result<usize> {
         let _one_at_a_time = self.cluster_lock.lock().unwrap();
         let (rows, auto_ids, visible_ids) = {
-            let reader = self.reader.lock().unwrap();
+            let reader = self.bg_reader.lock().unwrap();
             let rows = reader.list_all_face_embeddings()?;
             let (auto_ids, visible_ids) = reader.person_consolidation_sets()?;
             (rows, auto_ids, visible_ids)
         };
         let merges = consolidate_auto_clusters(&rows, &auto_ids, &visible_ids, threshold);
         if merges.is_empty() {
-            return Ok((assigned, 0));
+            return Ok(0);
         }
         let store = self.store.lock().unwrap();
         let mut merged = 0usize;
@@ -534,15 +551,35 @@ impl Core {
             }
         }
         let _ = store.cleanup_empty_persons();
-        Ok((assigned, merged))
+        Ok(merged)
+    }
+
+    /// Re-cluster all unassigned and auto-named (`Person N`, ungrouped, non-hidden) faces from
+    /// scratch using exact 2-stage Average-Linkage (UPGMA) + multi-exemplar verification.
+    /// Never splits or merges two user-named persons, never touches grouped or excluded persons.
+    pub fn recluster_faces(&self, threshold: f32) -> Result<(usize, usize)> {
+        let _one_at_a_time = self.cluster_lock.lock().unwrap();
+        let (rows, auto_ids, visible_ids) = {
+            let reader = self.bg_reader.lock().unwrap();
+            let rows = reader.list_all_face_embeddings()?;
+            let (auto_ids, visible_ids) = reader.person_consolidation_sets()?;
+            (rows, auto_ids, visible_ids)
+        };
+        let plan = recluster_auto_faces(&rows, &auto_ids, &visible_ids, threshold);
+        if !plan.updates.is_empty() {
+            let store = self.store.lock().unwrap();
+            store.apply_recluster_plan(&plan.updates)?;
+        }
+        Ok((plan.newly_assigned, plan.consolidated_persons))
     }
 
     /// On startup, cluster any faces left ungrouped from a previous interrupted scan.
     pub(crate) fn heal_unclustered_faces_async(self: &Arc<Self>) {
         let core = Arc::clone(self);
         tokio::task::spawn_blocking(move || {
+            thumb_cache::lower_current_thread_priority();
             let pending = core
-                .reader
+                .bg_reader
                 .lock()
                 .unwrap()
                 .count_unclustered_faces()

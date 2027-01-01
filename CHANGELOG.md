@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.1 - 2027-01-01
+
+### English
+- **Face recognition & clustering accuracy overhaul**: upgraded the face detector to **SCRFD-500M with 5-point facial landmarks** (~2.5 MB, with domestic mirror support) and added exact **2D Umeyama similarity alignment (`112×112`)**, horizontal-flip TTA averaging, and micro-face noise filtering (`< 28 px` / eye distance `< 10 px`).
+- **Eliminated duplicate person fragmentation**: replaced single-pass greedy clustering and drifting EMA centroids with **exact 2-stage Average-Linkage (Heap-UPGMA) clustering + multi-exemplar matching**, periodic & end-of-scan auto-consolidation, and full auto-face re-clustering that preserves all named, grouped, excluded, and manually edited people. Added an in-app **Upgrade Detector Model** prompt and **Rescan Library** option (upgrading named faces’ embeddings in place).
+- **Smooth gallery performance during background scans**: isolated background indexing, face, pet, and semantic scans onto a dedicated SQLite reader (`bg_reader`) with lowered worker thread priorities, viewer-yield scheduling, cached preview reuse, targeted refresh events, and an isolated frontend activity store so browsing stays smooth at 60 fps while scanning.
+- **System tray & close behavior control**: added a native system tray icon and menu with a first-close confirmation dialog (**Minimize to tray** vs **Quit**, configurable in Settings) and clean exit handling during in-app updates.
+
+### 中文
+- **人脸识别与聚类算法全面升级**：检测模型升级为带五点面部关键点的 **SCRFD-500M**（约 2.5 MB，内置国内镜像），新增精确的 **2D Umeyama 仿射对齐（112×112）**、水平翻转特征融合（TTA）及超小模糊人脸过滤（`< 28px` / 眼距 `< 10px`），大幅提升同一人在不同角度、光照、表情下的特征一致性并拉开不同人之间的区分度。
+- **彻底解决同一个人被拆成多个重复人物**：用 **精确两阶段平均链接层次聚类（Heap-UPGMA）+ 多样本验证** 替代原有单遍贪心聚类与会漂移的指数滑动质心；扫描中与扫描结束自动执行碎片合并；「重新聚类」改为全局重算未命名碎片；人物页新增「升级高精度检测模型」与「全库重新识别」入口（完整保留已命名、分组、已排除与手动纠错的人物，并原地升级其对齐特征）。
+- **后台扫描流畅度优化**：为后台索引、人脸、宠物与语义扫描拆分独立只读数据库连接（`bg_reader`），降低后台线程优先级、优先让位前台视图浏览、复用预览缓存，并将高频扫描进度隔离到独立状态存储，避免后台识别期间照片墙掉帧卡顿。
+- **系统托盘与关闭窗口行为控制**：新增系统托盘图标与右键菜单，首次关闭窗口弹窗可选择「最小化到托盘」或「直接退出」并记住偏好（支持在设置中随时调整），同步优化在线更新重启退出流程。
+
 ## 0.6.0 - 2027-01-01
 
 ### English

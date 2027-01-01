@@ -18,10 +18,11 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
+import { memo } from "react";
 import type { CategoryCounts } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { hasWindowControls, WINDOW_CONTROLS_WIDTH } from "../lib/platform";
-import { type GridAspect, type GridFit, type GridMode, type MediaSort, useUi } from "../lib/store";
+import { type GridAspect, type GridFit, type GridMode, type MediaSort, useActivityStore, useUi } from "../lib/store";
 import { FilterPanel } from "./FilterPanel";
 import { toast } from "./Toast";
 import { cx, IconButton, Menu, MenuItem, Slider, Spinner } from "./ui";
@@ -32,9 +33,6 @@ interface TopBarProps {
   title: string;
   count?: number;
   showGalleryControls: boolean;
-  scanning: boolean;
-  /** Running background work, e.g. "Reading 120 / 4000". */
-  activity: string | null;
   categoryCounts: CategoryCounts;
   canPlay: boolean;
   semanticReady?: boolean;
@@ -45,12 +43,10 @@ interface TopBarProps {
   onImport: () => void;
 }
 
-export function TopBar({
+export const TopBar = memo(function TopBar({
   title,
   count,
   showGalleryControls,
-  scanning,
-  activity,
   categoryCounts,
   canPlay,
   semanticReady = false,
@@ -61,6 +57,25 @@ export function TopBar({
   onImport,
 }: TopBarProps) {
   const t = useT();
+  const scan = useActivityStore((s) => s.scan);
+  const thumbs = useActivityStore((s) => s.thumbs);
+  const faceScan = useActivityStore((s) => s.faceScan);
+  const petScan = useActivityStore((s) => s.petScan);
+  const semanticScan = useActivityStore((s) => s.semanticScan);
+  const scanning = scan !== null;
+  const activity = scan
+    ? scan.phase === "list"
+      ? t("scan.listing", { n: scan.scanned })
+      : t("scan.metadata", { n: scan.scanned, total: scan.total })
+    : thumbs && thumbs.total > 0
+      ? t("scan.thumbs", { n: thumbs.processed, total: thumbs.total })
+      : faceScan.active && faceScan.total > 0
+        ? t("scan.faces", { n: faceScan.processed, total: faceScan.total })
+        : petScan && petScan.total > 0
+          ? t("scan.pets", { n: petScan.processed, total: petScan.total })
+          : semanticScan && semanticScan.total > 0
+            ? t("scan.semantic", { n: semanticScan.processed, total: semanticScan.total })
+            : null;
   const searchQuery = useUi((s) => s.searchQuery);
   const setSearchQuery = useUi((s) => s.setSearchQuery);
   const mediaTypeFilter = useUi((s) => s.mediaTypeFilter);
@@ -434,4 +449,4 @@ export function TopBar({
       </div>
     </header>
   );
-}
+});

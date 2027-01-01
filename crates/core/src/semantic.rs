@@ -118,6 +118,7 @@ impl Core {
         if self.semantic_scanning.swap(true, Ordering::SeqCst) {
             return;
         }
+        crate::thumb_cache::lower_current_thread_priority();
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.scan_semantic_inner()));
         self.semantic_scanning.store(false, Ordering::SeqCst);
         // Drop vision weights once indexing finishes so idle RAM stays low.
@@ -139,7 +140,7 @@ impl Core {
     fn scan_semantic_inner(&self) -> Result<()> {
         let session = self.semantic_vision_session()?;
         let (storages, total, ffmpeg) = {
-            let store = self.reader.lock().unwrap();
+            let store = self.bg_reader.lock().unwrap();
             (
                 store.list_storages()?,
                 store.count_semantic_work()? as usize,
@@ -157,7 +158,7 @@ impl Core {
             let root = Path::new(&storage.root_path);
             let mut last = (i64::MAX, i64::MAX);
             while !self.semantic_scan_stop.load(Ordering::SeqCst) && is_online(root) {
-                let work = self.reader.lock().unwrap().list_semantic_work(&storage.id, last, BATCH)?;
+                let work = self.bg_reader.lock().unwrap().list_semantic_work(&storage.id, last, BATCH)?;
                 let Some((taken_at, item)) = work.last() else { break };
                 last = (*taken_at, item.rowid);
 

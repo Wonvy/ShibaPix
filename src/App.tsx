@@ -3,12 +3,13 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { AddStorageDialog } from "./components/AddStorageDialog";
 import { AlbumsView } from "./components/AlbumsView";
 import { BatchDialogs, type BatchModalState } from "./components/BatchDialogs";
+import { CloseConfirmDialog } from "./components/CloseConfirmDialog";
 import { ImportDialog } from "./components/ImportDialog";
 import { InspectorDrawer } from "./components/InspectorDrawer";
 import { Lightbox } from "./components/Lightbox";
 import { NavRail } from "./components/NavRail";
 import { PeopleView } from "./components/PeopleView";
-import { type PetScan, PetsView } from "./components/PetsView";
+import { PetsView } from "./components/PetsView";
 import { PhoneDialog } from "./components/PhoneDialog";
 import { Slideshow } from "./components/Slideshow";
 import { TaskQueueDrawer } from "./components/TaskQueueDrawer";
@@ -59,16 +60,15 @@ import {
 import { currentFilter } from "./lib/filters";
 import { useLang, useT } from "./lib/i18n";
 import { jobMessage, justOver } from "./lib/jobs";
-import { pickDirectory, pickMediaFiles, syncAppIdentity } from "./lib/platform";
-import { useUi } from "./lib/store";
+import {
+  listenCloseRequested,
+  pickDirectory,
+  pickMediaFiles,
+  syncAppIdentity,
+  syncClosePolicy,
+} from "./lib/platform";
+import { useActivityStore, useUi } from "./lib/store";
 import { initUpdater } from "./lib/updater";
-
-interface ScanState {
-  storageId: string;
-  phase: "list" | "metadata";
-  scanned: number;
-  total: number;
-}
 
 /** Run at most once per `ms`, always once more after the last call. */
 function useThrottled(fn: () => void, ms: number): () => void {
@@ -91,6 +91,8 @@ export function App() {
   const theme = useUi((s) => s.theme);
   const paperGrain = useUi((s) => s.paperGrain);
   const accent = useUi((s) => s.accent);
+  const closeBehavior = useUi((s) => s.closeBehavior);
+  const closePrompted = useUi((s) => s.closePrompted);
   const activeView = useUi((s) => s.activeView);
   const activeStorageId = useUi((s) => s.activeStorageId);
   const activeAlbumId = useUi((s) => s.activeAlbumId);
@@ -137,25 +139,9 @@ export function App() {
   const jobsRef = useRef<Job[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [categoryCounts, setCategoryCounts] = useState<CategoryCounts>({});
-  const [scan, setScan] = useState<ScanState | null>(null);
-  const [thumbs, setThumbs] = useState<{ processed: number; total: number } | null>(null);
-  const scanningStorageId = scan?.storageId ?? null;
-  const [faceScan, setFaceScan] = useState({
-    active: false,
-    processed: 0,
-    total: 0,
-    facesFound: 0,
-  });
-  const [petScan, setPetScan] = useState<PetScan | null>(null);
-  const [semanticScan, setSemanticScan] = useState<{ processed: number; total: number } | null>(null);
   const [semanticRankIds, setSemanticRankIds] = useState<string[] | null>(null);
   const [semanticSearching, setSemanticSearching] = useState(false);
   const [libraryVersion, setLibraryVersion] = useState(0);
-  const [modelDownload, setModelDownload] = useState({
-    active: false,
-    model: "",
-    percent: 0,
-  });
   const [vlogIds, setVlogIds] = useState<string[] | null>(null);
   const [batchModal, setBatchModal] = useState<BatchModalState>(null);
   const [reassignIds, setReassignIds] = useState<string[] | null>(null);
@@ -182,11 +168,22 @@ export function App() {
     return () => mq.removeEventListener("change", apply);
   }, [theme, paperGrain, accent]);
 
-  // Sync window title, HTML lang, and Windows Desktop/Start Menu shortcut name with UI language.
+  // Sync window title, HTML lang, tray labels, and Windows Desktop/Start Menu shortcut name with UI language.
   const appName = t("app.name");
   useEffect(() => {
     void syncAppIdentity(baseLang === "zh", appName);
   }, [baseLang, appName]);
+
+  // Sync window close behavior with Tauri (first close prompts the user; defaults to minimizing to tray).
+  useEffect(() => {
+    void syncClosePolicy(closePrompted ? closeBehavior : "ask");
+  }, [closeBehavior, closePrompted]);
+
+  useEffect(() => {
+    return listenCloseRequested(() => {
+      useUi.getState().setClosePromptOpen(true);
+    });
+  }, []);
 
   // Looks for ffmpeg & co. on every call, so only on start and when settings or the queue change.
   const refreshStatus = useCallback(() => {
@@ -314,6 +311,16 @@ export function App() {
     setLibraryVersion((n) => n + 1);
     if (activeView === "map") refreshGeo();
   }, 400);
+  const onFacesUpdated = useThrottled(() => {
+    void api.listPersons(true).then(setPersons).catch(console.error);
+    const ui = useUi.getState();
+    if (ui.activeView === "people" && ui.activePersonId) void refreshMedia();
+  }, 1500);
+  const onPetsUpdated = useThrottled(() => {
+    useActivityStore.setState((s) => ({ petsVersion: s.petsVersion + 1 }));
+    const ui = useUi.getState();
+    if (ui.activeView === "pets" && (ui.activePetId || ui.activeSpecies)) void refreshMedia();
+  }, 2000);
   const onJobUpdated = useThrottled(() => {
     void api.listJobs(200).then((list) => {
       for (const job of justOver(jobsRef.current, list)) {
@@ -362,49 +369,67 @@ export function App() {
     };
   }, [semanticSearchMode, searchQuery]);
 
-  // Subscribe to real-time Rust Core events
+  // Subscribe to real-time Rust Core events.
+  // High-frequency scan progress goes directly into `useActivityStore` so `<App />` and
+  // `<TimelineView />` do zero React re-renders while background scanners work.
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     let alive = true;
     void subscribeEvents((ev) => {
       if (ev.type === "library_changed") {
         onLibraryChanged();
+      } else if (ev.type === "faces_updated") {
+        onFacesUpdated();
+      } else if (ev.type === "pets_updated") {
+        onPetsUpdated();
       } else if (ev.type === "show_photos") {
         useUi.getState().showPhotos(ev.ids);
         toast(textRef.current("ai.shown", { n: ev.ids.length }));
       } else if (ev.type === "job_updated") {
         onJobUpdated();
       } else if (ev.type === "scan_progress") {
-        setScan(
-          ev.done ? null : { storageId: ev.storage_id, phase: ev.phase, scanned: ev.scanned, total: ev.total },
-        );
+        useActivityStore.setState({
+          scan: ev.done
+            ? null
+            : { storageId: ev.storage_id, phase: ev.phase, scanned: ev.scanned, total: ev.total },
+        });
         if (ev.done) refreshGeo();
       } else if (ev.type === "scan_failed") {
         toast(ev.error, "error");
       } else if (ev.type === "thumb_warm_progress") {
-        setThumbs(ev.done ? null : { processed: ev.processed, total: ev.total });
+        useActivityStore.setState({
+          thumbs: ev.done ? null : { processed: ev.processed, total: ev.total },
+        });
       } else if (ev.type === "face_scan_progress") {
-        setFaceScan({
-          active: !ev.done,
-          processed: ev.processed,
-          total: ev.total,
-          facesFound: ev.faces_found,
+        useActivityStore.setState({
+          faceScan: {
+            active: !ev.done,
+            processed: ev.processed,
+            total: ev.total,
+            facesFound: ev.faces_found,
+          },
         });
         if (ev.error) toast(ev.error, "error");
         if (ev.done) onLibraryChanged();
       } else if (ev.type === "videos_unreadable") {
         toast(textRef.current("scan.videosUnreadable", { n: ev.count }), "error");
       } else if (ev.type === "pet_scan_progress") {
-        setPetScan(ev.done ? null : { processed: ev.processed, total: ev.total, found: ev.found });
+        useActivityStore.setState({
+          petScan: ev.done ? null : { processed: ev.processed, total: ev.total, found: ev.found },
+        });
         if (ev.error) toast(ev.error, "error");
         if (ev.done) onLibraryChanged();
       } else if (ev.type === "semantic_scan_progress") {
-        setSemanticScan(ev.done ? null : { processed: ev.processed, total: ev.total });
+        useActivityStore.setState({
+          semanticScan: ev.done ? null : { processed: ev.processed, total: ev.total },
+        });
         if (ev.error) toast(ev.error, "error");
         if (ev.done) onLibraryChanged();
       } else if (ev.type === "model_download_progress") {
         const pct = ev.total ? Math.min(100, Math.round((ev.downloaded / ev.total) * 100)) : 0;
-        setModelDownload({ active: pct < 100, model: ev.model, percent: pct });
+        useActivityStore.setState({
+          modelDownload: { active: pct < 100, model: ev.model, percent: pct },
+        });
         if (pct >= 100) refreshStatus();
       }
     }).then((fn) => {
@@ -415,21 +440,7 @@ export function App() {
       alive = false;
       unlisten?.();
     };
-  }, [onLibraryChanged, onJobUpdated, refreshGeo, refreshStatus]);
-
-  const activity = scan
-    ? scan.phase === "list"
-      ? t("scan.listing", { n: scan.scanned })
-      : t("scan.metadata", { n: scan.scanned, total: scan.total })
-    : thumbs && thumbs.total > 0
-      ? t("scan.thumbs", { n: thumbs.processed, total: thumbs.total })
-      : faceScan.active && faceScan.total > 0
-        ? t("scan.faces", { n: faceScan.processed, total: faceScan.total })
-        : petScan && petScan.total > 0
-          ? t("scan.pets", { n: petScan.processed, total: petScan.total })
-          : semanticScan && semanticScan.total > 0
-            ? t("scan.semantic", { n: semanticScan.processed, total: semanticScan.total })
-            : null;
+  }, [onLibraryChanged, onFacesUpdated, onPetsUpdated, onJobUpdated, refreshGeo, refreshStatus]);
 
   // Quick Add Local Folder (Reference mode — one click!)
   const handleQuickAddLocalFolder = async () => {
@@ -658,6 +669,60 @@ export function App() {
     return scoped.length > 0 ? scoped : displayedItems;
   }, [activeView, mapScopeIds, items, displayedItems]);
 
+  const actionsRef = useRef({
+    quickAddLocalFolder: handleQuickAddLocalFolder,
+    toggleFavorite: handleToggleFavorite,
+    batchAction: handleBatchAction,
+    rate: handleRate,
+    removeFromAlbum: handleRemoveFromAlbum,
+    setAlbumCover: handleSetAlbumCover,
+    unassignPersonMedia: handleUnassignPersonMedia,
+    findSimilar: handleFindSimilar,
+  });
+  actionsRef.current = {
+    quickAddLocalFolder: handleQuickAddLocalFolder,
+    toggleFavorite: handleToggleFavorite,
+    batchAction: handleBatchAction,
+    rate: handleRate,
+    removeFromAlbum: handleRemoveFromAlbum,
+    setAlbumCover: handleSetAlbumCover,
+    unassignPersonMedia: handleUnassignPersonMedia,
+    findSimilar: handleFindSimilar,
+  };
+
+  const stableActions = useMemo(
+    () => ({
+      quickAddLocal: () => void actionsRef.current.quickAddLocalFolder(),
+      openAddStorage: () => useUi.getState().setAddStorageOpen(true),
+      toggleFavorite: (ids: string[], fav: boolean) => void actionsRef.current.toggleFavorite(ids, fav),
+      batchAction: (
+        act: "album" | "compress" | "transfer" | "rename" | "move" | "copy" | "delete" | "tags" | "vlog",
+        ids: string[],
+      ) => void actionsRef.current.batchAction(act, ids),
+      rate: (ids: string[], rating: number) => void actionsRef.current.rate(ids, rating),
+      playSelection: (ids: string[] | null) => useUi.getState().startSlideshow(ids),
+      playTopBar: () => {
+        const { selectedIds, startSlideshow: play } = useUi.getState();
+        play(selectedIds.length > 1 ? selectedIds : null);
+      },
+      rescan: () => {
+        const { activeStorageId: sid } = useUi.getState();
+        if (sid) void api.scanStorage(sid);
+        else void api.scanAllStorages();
+      },
+      importFiles: () =>
+        void pickMediaFiles(textRef.current("import.filter")).then((paths) => {
+          if (paths.length > 0) useUi.getState().setImportPaths(paths);
+        }),
+      removeFromAlbum: (ids: string[]) => void actionsRef.current.removeFromAlbum(ids),
+      setAlbumCover: (id: string) => void actionsRef.current.setAlbumCover(id),
+      unassignPersonMedia: (ids: string[]) => void actionsRef.current.unassignPersonMedia(ids),
+      reassignPersonMedia: (ids: string[]) => setReassignIds(ids),
+      findSimilar: (id: string) => void actionsRef.current.findSimilar(id),
+    }),
+    [],
+  );
+
   const galleryElement = (
     <TimelineView
       items={displayedItems}
@@ -665,18 +730,18 @@ export function App() {
       hasStorages={storages.length > 0}
       activeAlbum={activeAlbumObj}
       activePerson={activePersonObj}
-      onQuickAddLocal={() => void handleQuickAddLocalFolder()}
-      onOpenAddStorage={() => setAddStorageOpen(true)}
-      onToggleFavorite={(ids, fav) => void handleToggleFavorite(ids, fav)}
-      onBatchAction={(act, ids) => void handleBatchAction(act, ids)}
-      onRate={(ids, rating) => void handleRate(ids, rating)}
+      onQuickAddLocal={stableActions.quickAddLocal}
+      onOpenAddStorage={stableActions.openAddStorage}
+      onToggleFavorite={stableActions.toggleFavorite}
+      onBatchAction={stableActions.batchAction}
+      onRate={stableActions.rate}
       onOpenStudio={openStudio}
-      onPlay={(ids) => startSlideshow(ids)}
-      onRemoveFromAlbum={(ids) => void handleRemoveFromAlbum(ids)}
-      onSetAlbumCover={(id) => void handleSetAlbumCover(id)}
-      onUnassignPersonMedia={(ids) => void handleUnassignPersonMedia(ids)}
-      onReassignPersonMedia={(ids) => setReassignIds(ids)}
-      onFindSimilar={(id) => void handleFindSimilar(id)}
+      onPlay={stableActions.playSelection}
+      onRemoveFromAlbum={stableActions.removeFromAlbum}
+      onSetAlbumCover={stableActions.setAlbumCover}
+      onUnassignPersonMedia={stableActions.unassignPersonMedia}
+      onReassignPersonMedia={stableActions.reassignPersonMedia}
+      onFindSimilar={stableActions.findSimilar}
     />
   );
 
@@ -691,8 +756,7 @@ export function App() {
           stats={stats}
           geoCount={geoPoints.length}
           jobs={jobs}
-          scanningStorageId={scanningStorageId}
-          onQuickAddLocalFolder={() => void handleQuickAddLocalFolder()}
+          onQuickAddLocalFolder={stableActions.quickAddLocal}
         />
 
         {/* Right Photo-First Main Workspace */}
@@ -701,26 +765,14 @@ export function App() {
             title={topTitle}
             count={showGalleryControls ? displayedItems.length : undefined}
             showGalleryControls={showGalleryControls}
-            scanning={scan !== null}
-            activity={activity}
             categoryCounts={categoryCounts}
             semanticReady={Boolean(status?.semantic_models?.ready)}
             semanticSearching={semanticSearching}
-            onPlay={() => {
-              const { selectedIds } = useUi.getState();
-              startSlideshow(selectedIds.length > 1 ? selectedIds : null);
-            }}
+            onPlay={stableActions.playTopBar}
             canPlay={displayedItems.length > 0}
-            onRescan={() => {
-              if (activeStorageId) void api.scanStorage(activeStorageId);
-              else void api.scanAllStorages();
-            }}
-            onQuickAddFolder={() => void handleQuickAddLocalFolder()}
-            onImport={() =>
-              void pickMediaFiles(t("import.filter")).then((paths) => {
-                if (paths.length > 0) useUi.getState().setImportPaths(paths);
-              })
-            }
+            onRescan={stableActions.rescan}
+            onQuickAddFolder={stableActions.quickAddLocal}
+            onImport={stableActions.importFiles}
           />
 
           <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -739,8 +791,6 @@ export function App() {
                 groups={personGroups}
                 activePersonId={activePersonId}
                 modelStatus={status?.face_models ?? null}
-                faceScan={faceScan}
-                modelDownload={modelDownload}
                 onSelectPerson={(id) => navigate("people", { personId: id })}
                 onRefresh={() => {
                   refreshAll();
@@ -753,9 +803,7 @@ export function App() {
               <PetsView
                 petId={activePetId}
                 species={activeSpecies}
-                scan={petScan}
                 version={libraryVersion}
-                modelDownload={modelDownload}
                 onNavigate={(to) => navigate("pets", to)}
               >
                 {galleryElement}
@@ -850,7 +898,7 @@ export function App() {
           )}
           {vlogIds && <VlogTargetDialog ids={vlogIds} onClose={() => setVlogIds(null)} />}
           {settingsOpen && (
-            <SettingsDialog status={status} modelDownload={modelDownload} onRefreshStatus={refreshStatus} />
+            <SettingsDialog status={status} onRefreshStatus={refreshStatus} />
           )}
           {shortcutsOpen && <ShortcutsDialog />}
           {phoneOpen && <PhoneDialog />}
@@ -899,6 +947,7 @@ export function App() {
         />
         <UpdateNotice currentVersion={status?.version} />
         <UpdateDialog currentVersion={status?.version} />
+        <CloseConfirmDialog />
         <ToastHost />
       </div>
     </Tooltip.Provider>

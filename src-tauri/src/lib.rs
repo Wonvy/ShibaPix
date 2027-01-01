@@ -1,15 +1,59 @@
 mod media_protocol;
 
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 
 use serde_json::Value;
 use shibapix_core::{Core, CoreError, Event};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::utils::config::BundleType;
 use tauri::{Emitter, Manager};
 use tokio::sync::broadcast::error::RecvError;
 
 const EVENT_NAME: &str = "shibapix:event";
+const CLOSE_REQUESTED_EVENT: &str = "shibapix:close-requested";
 const SCREEN_SHARE: f64 = 0.94;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum ClosePolicy {
+    Ask = 0,
+    Tray = 1,
+    Quit = 2,
+}
+
+impl ClosePolicy {
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Tray,
+            2 => Self::Quit,
+            _ => Self::Ask,
+        }
+    }
+
+    fn from_str(s: &str) -> Self {
+        match s {
+            "tray" => Self::Tray,
+            "quit" => Self::Quit,
+            _ => Self::Ask,
+        }
+    }
+}
+
+struct TrayState {
+    policy: AtomicU8,
+    quitting: AtomicBool,
+    tray: TrayIcon,
+    show_item: MenuItem<tauri::Wry>,
+    quit_item: MenuItem<tauri::Wry>,
+}
+
+impl TrayState {
+    fn policy(&self) -> ClosePolicy {
+        ClosePolicy::from_u8(self.policy.load(Ordering::SeqCst))
+    }
+}
 
 struct AppState {
     core: Arc<Core>,
@@ -284,16 +328,112 @@ fn sync_windows_shortcuts(chinese: bool) {
     }
 }
 
+fn tray_labels(chinese: bool) -> (&'static str, &'static str, &'static str) {
+    if chinese {
+        ("小柴相册", "显示小柴相册", "退出")
+    } else {
+        ("ShibaPix", "Open ShibaPix", "Quit")
+    }
+}
+
+fn quit_application(app: &tauri::AppHandle) {
+    if let Some(tray) = app.try_state::<TrayState>() {
+        tray.quitting.store(true, Ordering::SeqCst);
+    }
+    app.exit(0);
+}
+
+fn setup_tray(app: &tauri::App) -> tauri::Result<TrayState> {
+    #[cfg(windows)]
+    let chinese = is_chinese_windows();
+    #[cfg(not(windows))]
+    let chinese = false;
+
+    let (tooltip, show_label, quit_label) = tray_labels(chinese);
+    let show_item = MenuItem::with_id(app, "tray_show", show_label, true, None::<&str>)?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let quit_item = MenuItem::with_id(app, "tray_quit", quit_label, true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show_item, &sep, &quit_item])?;
+
+    let mut builder = TrayIconBuilder::with_id("main-tray")
+        .menu(&menu)
+        .tooltip(tooltip)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "tray_show" => bring_to_front(app),
+            "tray_quit" => quit_application(app),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| match event {
+            TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            }
+            | TrayIconEvent::DoubleClick {
+                button: MouseButton::Left,
+                ..
+            } => {
+                bring_to_front(tray.app_handle());
+            }
+            _ => {}
+        });
+
+    if let Some(icon) = app.default_window_icon().cloned() {
+        builder = builder.icon(icon);
+    }
+
+    let tray = builder.build(app)?;
+    Ok(TrayState {
+        policy: AtomicU8::new(ClosePolicy::Ask as u8),
+        quitting: AtomicBool::new(false),
+        tray,
+        show_item,
+        quit_item,
+    })
+}
+
 #[tauri::command]
-fn sync_app_identity(window: tauri::WebviewWindow, chinese: bool, title: String) -> Result<(), String> {
+fn sync_app_identity(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    chinese: bool,
+    title: String,
+) -> Result<(), String> {
     let _ = window.set_title(&title);
+    if let Some(tray) = app.try_state::<TrayState>() {
+        let (_, show_label, quit_label) = tray_labels(chinese);
+        let _ = tray.tray.set_tooltip(Some(&title));
+        let _ = tray.show_item.set_text(show_label);
+        let _ = tray.quit_item.set_text(quit_label);
+    }
     #[cfg(windows)]
     {
         std::thread::spawn(move || sync_windows_shortcuts(chinese));
     }
-    #[cfg(not(windows))]
-    let _ = chinese;
     Ok(())
+}
+
+#[tauri::command]
+fn sync_close_policy(state: tauri::State<'_, TrayState>, policy: String) {
+    state
+        .policy
+        .store(ClosePolicy::from_str(&policy) as u8, Ordering::SeqCst);
+}
+
+#[tauri::command]
+fn hide_to_tray(window: tauri::WebviewWindow) {
+    let _ = window.hide();
+}
+
+#[tauri::command]
+fn quit_app(app: tauri::AppHandle) {
+    quit_application(&app);
+}
+
+#[tauri::command]
+fn set_quitting(state: tauri::State<'_, TrayState>, quitting: bool) {
+    state.quitting.store(quitting, Ordering::SeqCst);
 }
 
 fn bring_to_front(app: &tauri::AppHandle) {
@@ -341,6 +481,15 @@ pub fn run() {
                 center_on_screen(&window);
             }
 
+            match setup_tray(app) {
+                Ok(tray_state) => {
+                    app.manage(tray_state);
+                }
+                Err(e) => {
+                    tracing::warn!("Failed to initialize system tray: {e}");
+                }
+            }
+
             let local_dir = match data_dir_override() {
                 Some(dir) => dir,
                 None => app.path().app_local_data_dir()?,
@@ -374,15 +523,53 @@ pub fn run() {
             app.manage(AppState { core });
             Ok(())
         })
+        .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let Some(tray) = window.app_handle().try_state::<TrayState>() else {
+                    return;
+                };
+                if tray.quitting.load(Ordering::SeqCst) {
+                    return;
+                }
+                match tray.policy() {
+                    ClosePolicy::Quit => {
+                        tray.quitting.store(true, Ordering::SeqCst);
+                        window.app_handle().exit(0);
+                    }
+                    ClosePolicy::Tray => {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                    ClosePolicy::Ask => {
+                        api.prevent_close();
+                        bring_to_front(window.app_handle());
+                        let _ = window.app_handle().emit(CLOSE_REQUESTED_EVENT, ());
+                    }
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             rpc,
             drag_media,
             save_text_file,
             save_image_file,
             sync_app_identity,
+            sync_close_policy,
+            hide_to_tray,
+            quit_app,
+            set_quitting,
             updater_supported,
             update_needs_password
         ])
-        .run(context())
-        .expect("error while running ShibaPix");
+        .build(context())
+        .expect("error while building ShibaPix")
+        .run(|_app, _event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = _event {
+                bring_to_front(_app);
+            }
+        });
 }

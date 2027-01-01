@@ -21,6 +21,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type FaceModelStatus, faceUrl, type Person, type PersonGroup } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { formatSize, pickFile } from "../lib/platform";
+import { useActivityStore } from "../lib/store";
 import { toast } from "./Toast";
 import {
   Badge,
@@ -44,8 +45,6 @@ interface PeopleViewProps {
   groups: PersonGroup[];
   activePersonId: string | null;
   modelStatus: FaceModelStatus | null;
-  faceScan: { active: boolean; processed: number; total: number; facesFound: number };
-  modelDownload: { active: boolean; model: string; percent: number };
   onSelectPerson: (id: string | null) => void;
   onRefresh: () => void;
   children?: React.ReactNode;
@@ -67,16 +66,18 @@ export function PeopleView({
   groups,
   activePersonId,
   modelStatus,
-  faceScan,
-  modelDownload,
   onSelectPerson,
   onRefresh,
   children,
 }: PeopleViewProps) {
   const t = useT();
+  const faceScan = useActivityStore((s) => s.faceScan);
+  const modelDownload = useActivityStore((s) => s.modelDownload);
   const [tab, setTab] = useState<"active" | "excluded">("active");
   const [selectMode, setSelectMode] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const [rescanConfirmOpen, setRescanConfirmOpen] = useState(false);
+  const [reclustering, setReclustering] = useState(false);
   const [renaming, setRenaming] = useState<Person | null>(null);
   const [nameInput, setNameInput] = useState("");
   const [selectedPersonIds, setSelectedPersonIds] = useState<string[]>([]);
@@ -410,12 +411,15 @@ export function PeopleView({
   };
 
   const handleRecluster = async () => {
+    setReclustering(true);
     try {
-      const res = await api.reclusterFaces(0.54);
+      const res = await api.reclusterFaces();
       onRefresh();
       toast(t("people.reclusterResult", { assigned: res.assigned, merged: res.merged }));
     } catch (err) {
       toast(String(err), "error");
+    } finally {
+      setReclustering(false);
     }
   };
 
@@ -636,8 +640,20 @@ export function PeopleView({
         >
           <CheckSquare size={14} /> {t(inBatchBar ? "people.exitSelect" : "people.selectMode")}
         </Button>
-        <Button variant="secondary" onClick={() => void handleRecluster()} disabled={faceScan.active}>
+        <Button
+          variant="secondary"
+          onClick={() => void handleRecluster()}
+          disabled={faceScan.active || reclustering}
+          busy={reclustering}
+        >
           <RefreshCw size={14} /> {t("people.recluster")}
+        </Button>
+        <Button
+          variant="secondary"
+          disabled={!modelStatus?.ready || faceScan.active}
+          onClick={() => setRescanConfirmOpen(true)}
+        >
+          <RotateCcw size={14} /> {t("people.rescanAll")}
         </Button>
         <Button
           variant="primary"
@@ -657,26 +673,44 @@ export function PeopleView({
               <span className="text-[13px] font-medium text-fg">
                 {modelStatus?.ready ? t("people.modelsReady") : t("people.modelsMissing")}
               </span>
-              <Badge tone={modelStatus?.detector_ready ? "success" : "warning"}>
-                UltraFace {modelStatus?.detector_ready ? formatSize(modelStatus.detector_bytes) : "—"}
+              <Badge
+                tone={
+                  modelStatus?.landmarks_ready
+                    ? "success"
+                    : modelStatus?.detector_ready
+                      ? "warning"
+                      : "warning"
+                }
+              >
+                {modelStatus?.landmarks_ready
+                  ? `SCRFD 5-pt ${formatSize(modelStatus.detector_bytes)}`
+                  : modelStatus?.detector_ready
+                    ? `UltraFace (Legacy) ${formatSize(modelStatus.detector_bytes)}`
+                    : "SCRFD —"}
               </Badge>
-              <Badge tone={modelStatus?.embedder_ready ? "success" : "neutral"}>
-                MobileFaceNet {modelStatus?.embedder_ready ? formatSize(modelStatus.embedder_bytes) : "Optional"}
+              <Badge tone={modelStatus?.embedder_ready ? "success" : "warning"}>
+                MobileFaceNet {modelStatus?.embedder_ready ? formatSize(modelStatus.embedder_bytes) : "—"}
               </Badge>
             </div>
-            <p className="text-[12px] text-fg-3">{t("people.modelsHint")}</p>
+            <p className="text-[12px] text-fg-3">
+              {modelStatus?.detector_ready && !modelStatus?.landmarks_ready
+                ? t("people.modelsLegacyHint")
+                : t("people.modelsHint")}
+            </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {(!modelStatus?.detector_ready || !modelStatus?.embedder_ready) && (
+            {(!modelStatus?.landmarks_ready || !modelStatus?.embedder_ready) && (
               <Button
-                variant={modelStatus?.ready ? "secondary" : "primary"}
+                variant={modelStatus?.ready && modelStatus?.landmarks_ready ? "secondary" : "primary"}
                 busy={downloading || modelDownload.active}
                 onClick={() => void handleDownloadModels()}
               >
                 <Download size={14} />
                 {modelDownload.active
                   ? t("people.downloading", { model: modelDownload.model, percent: modelDownload.percent })
-                  : t("people.downloadModels")}
+                  : modelStatus?.detector_ready && !modelStatus?.landmarks_ready
+                    ? t("people.upgradeModels")
+                    : t("people.downloadModels")}
               </Button>
             )}
             <Button variant="secondary" size="sm" onClick={() => void handleImportModel("detector")}>
@@ -1189,6 +1223,34 @@ export function PeopleView({
             placeholder={t("people.newGroup") + "…"}
           />
         </div>
+      </Modal>
+
+      {/* Full Library Rescan Confirmation Modal */}
+      <Modal
+        open={rescanConfirmOpen}
+        onClose={() => setRescanConfirmOpen(false)}
+        title={t("people.rescanConfirmTitle")}
+        width="max-w-sm"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setRescanConfirmOpen(false)}>
+              {t("common.cancel")}
+            </Button>
+            <Button
+              variant="primary"
+              onClick={() => {
+                setRescanConfirmOpen(false);
+                void handleScan(true);
+              }}
+            >
+              {t("people.rescanAll")}
+            </Button>
+          </>
+        }
+      >
+        <p className="text-[13px] leading-relaxed text-fg-2">
+          {t("people.rescanConfirmBody")}
+        </p>
       </Modal>
     </div>
   );

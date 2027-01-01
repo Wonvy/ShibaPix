@@ -1,6 +1,6 @@
 import type { Update } from "@tauri-apps/plugin-updater";
 import { create } from "zustand";
-import { isTauri } from "./platform";
+import { isTauri, setQuitting } from "./platform";
 
 const FIRST_CHECK_DELAY = 5_000;
 const CHECK_INTERVAL = 6 * 60 * 60 * 1000;
@@ -118,6 +118,7 @@ export async function installUpdate(): Promise<void> {
   if (!pending) return;
   useUpdater.setState({ phase: "downloading", downloaded: 0, total: null, error: null });
   try {
+    await setQuitting(true);
     let downloaded = 0;
     await pending.downloadAndInstall((event) => {
       if (event.event === "Started") {
@@ -132,6 +133,7 @@ export async function installUpdate(): Promise<void> {
     const { relaunch } = await import("@tauri-apps/plugin-process");
     await relaunch();
   } catch (err) {
+    await setQuitting(false);
     useUpdater.setState({
       phase: "error",
       error: err instanceof Error ? err.message : String(err),

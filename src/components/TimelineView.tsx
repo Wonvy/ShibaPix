@@ -90,7 +90,7 @@ const MASONRY_SCROLL_BAND = 160;
 const MASONRY_OVERSCAN = 640;
 const pad = (n: number) => String(n).padStart(2, "0");
 
-export function TimelineView({
+export const TimelineView = memo(function TimelineView({
   items,
   loading,
   hasStorages,
@@ -987,7 +987,7 @@ export function TimelineView({
       </div>
     </div>
   );
-}
+});
 
 interface TileActions {
   click: (e: React.MouseEvent, item: GridItem) => void;

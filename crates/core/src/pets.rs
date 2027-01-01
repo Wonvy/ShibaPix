@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use crate::{Core, CoreError, Event, Result};
 
-const BATCH: i64 = 24;
+const BATCH: i64 = 16;
 const MIN_CONFIDENCE: f32 = 0.45;
 /// Enough pixels to tell a small animal in a large photo, without keeping whole photos in memory.
 const WORK_DIM: u32 = 1280;
@@ -86,6 +86,7 @@ impl Core {
         if self.pet_scanning.swap(true, Ordering::SeqCst) {
             return;
         }
+        crate::thumb_cache::lower_current_thread_priority();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.scan_pets()));
         self.pet_scanning.store(false, Ordering::SeqCst);
         // Hundreds of megabytes that nothing else needs.
@@ -109,25 +110,28 @@ impl Core {
     pub fn scan_pets(&self) -> Result<usize> {
         let session = self.pet_session()?;
         let (storages, total, ffmpeg) = {
-            let store = self.reader.lock().unwrap();
+            let store = self.bg_reader.lock().unwrap();
             (store.list_storages()?, store.count_pet_work()? as usize, self.custom_ffmpeg_locked(&store))
         };
-        // Leave half of the computer to its user.
-        let threads = std::thread::available_parallelism().map_or(2, |n| n.get() / 2).clamp(1, 6);
+        // Keep background ONNX threads gentle (1–2 below-normal worker threads) so UI & WebView2 stay 60fps.
+        let threads = std::thread::available_parallelism()
+            .map_or(1, |n| (n.get() / 4).clamp(1, 2));
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
             .thread_name(|i| format!("pets-{i}"))
+            .start_handler(|_| crate::thumb_cache::lower_current_thread_priority())
             .build()
             .map_err(|e| CoreError::Internal(e.to_string()))?;
         let (mut found, mut unreadable) = (0, 0);
         let processed = AtomicUsize::new(0);
         let told = Mutex::new(Instant::now());
+        let mut last_pets_emit = Instant::now();
         self.emit(Event::PetScanProgress { processed: 0, total, found, done: false, error: None });
         for storage in storages.iter().filter(|s| s.enabled && s.kind != StorageKind::R2) {
             let root = Path::new(&storage.root_path);
             let mut last = (i64::MAX, i64::MAX);
             while !self.pet_scan_stop.load(Ordering::SeqCst) {
-                let work = self.reader.lock().unwrap().list_pet_work(&storage.id, last, BATCH)?;
+                let work = self.bg_reader.lock().unwrap().list_pet_work(&storage.id, last, BATCH)?;
                 let Some((taken_at, item)) = work.last() else { break };
                 last = (*taken_at, item.rowid);
                 if std::fs::read_dir(root).is_err() {
@@ -138,7 +142,7 @@ impl Core {
                     let processed = processed.fetch_add(1, Ordering::Relaxed) + 1;
                     // A video can take a minute, so tell after each one, not after each batch.
                     let due = told.lock().is_ok_and(|mut told| {
-                        let due = told.elapsed() > Duration::from_millis(400);
+                        let due = told.elapsed() > Duration::from_millis(500);
                         if due {
                             *told = Instant::now();
                         }
@@ -153,18 +157,26 @@ impl Core {
                 if results.iter().any(|r| matches!(r, Looked::Unreadable)) && std::fs::read_dir(root).is_err() {
                     break; // the drive went away: the photos are fine
                 }
-                let store = self.store.lock().unwrap();
-                for ((_, item), looked) in work.iter().zip(results) {
+                let mut to_commit: Vec<(&str, &[NewSighting])> = Vec::with_capacity(work.len());
+                for ((_, item), looked) in work.iter().zip(&results) {
                     match looked {
-                        Looked::Found(sightings) => found += store.save_sightings(&item.media_id, &sightings)?.len(),
+                        Looked::Found(sightings) => to_commit.push((&item.media_id, sightings.as_slice())),
                         // Stays on the list, since installing a decoder can help.
                         Looked::Unreadable if item.is_video => {
                             self.unplayable.lock().unwrap().insert(item.media_id.clone());
                             unreadable += 1;
                         }
                         // A photo that cannot be read has no pets, until it changes.
-                        Looked::Unreadable => drop(store.save_sightings(&item.media_id, &[])?),
+                        Looked::Unreadable => to_commit.push((&item.media_id, &[])),
                         Looked::Stopped => {}
+                    }
+                }
+                if !to_commit.is_empty() {
+                    let batch_added = self.store.lock().unwrap().save_sightings_batch(&to_commit)?;
+                    found += batch_added;
+                    if batch_added > 0 && last_pets_emit.elapsed() >= Duration::from_secs(3) {
+                        last_pets_emit = Instant::now();
+                        self.emit(Event::PetsUpdated);
                     }
                 }
             }
@@ -182,7 +194,10 @@ impl Core {
         let path = Path::new(&item.abs_path);
         let kept = if item.is_video {
             let frames = video::sample_frames(path, ffmpeg, WORK_DIM).map_err(|e| e.to_string());
-            frames.and_then(|frames| look_through_video(session, frames, &stopped).map_err(|e| e.to_string()))
+            frames.and_then(|frames| {
+                look_through_video(session, frames, &stopped, &|| self.thumb_cache.yield_to_viewer())
+                    .map_err(|e| e.to_string())
+            })
         } else {
             let preview = thumb_path(&cache, &item.media_id, ThumbSize::Lg);
             let img = if preview.is_file() { image_from(&preview) } else { None };
@@ -222,6 +237,7 @@ impl Core {
 
     /// The small picture of one animal.
     pub fn resolve_pet_crop(&self, sighting_id: &str) -> Result<std::path::PathBuf> {
+        self.thumb_cache.note_ui_activity(160);
         let not_found = || CoreError::BadRequest("Pet picture not found".into());
         let cache = self.cache_dir();
         let id = Uuid::parse_str(sighting_id).map_err(|_| not_found())?.to_string();
@@ -263,12 +279,14 @@ fn look_through_video(
     session: &PetSession,
     frames: Vec<video::Frame>,
     stopped: &dyn Fn() -> bool,
+    yield_step: &dyn Fn(),
 ) -> shibapix_faces::Result<Vec<View>> {
     let mut kinds: HashMap<&str, Vec<Seen<(DetectedPet, Arc<DynamicImage>)>>> = HashMap::new();
     for (at_ms, img) in frames {
         if stopped() {
             break;
         }
+        yield_step();
         let img = Arc::new(img);
         for pet in session.find(&img, MIN_CONFIDENCE)? {
             let quality = pet.confidence * (pet.bbox[2] * pet.bbox[3]).sqrt();

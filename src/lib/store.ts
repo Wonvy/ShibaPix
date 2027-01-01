@@ -5,6 +5,7 @@ import { persist } from "zustand/middleware";
 import { DEFAULT_ACCENT } from "./accent";
 
 export type ThemePref = "system" | "dark" | "light" | "paper";
+export type CloseBehavior = "tray" | "quit" | "ask";
 export type LangPref = "system" | "zh" | "en" | `pack:${string}`;
 export type ActiveView =
   | "timeline"
@@ -34,6 +35,9 @@ interface UiState {
   paperGrain: boolean;
   accent: string;
   lang: LangPref;
+  closeBehavior: CloseBehavior;
+  closePrompted: boolean;
+  closePromptOpen: boolean;
   sidebarCollapsed: boolean;
   gridMode: GridMode;
   gridFit: GridFit;
@@ -133,6 +137,9 @@ interface UiState {
   setShortcutsOpen: (open: boolean) => void;
   setPhoneOpen: (open: boolean) => void;
   setPhoneRunning: (running: boolean) => void;
+  setCloseBehavior: (behavior: CloseBehavior) => void;
+  applyCloseChoice: (choice: "tray" | "quit", remember: boolean) => void;
+  setClosePromptOpen: (open: boolean) => void;
 }
 
 export const useUi = create<UiState>()(
@@ -142,6 +149,9 @@ export const useUi = create<UiState>()(
       paperGrain: true,
       accent: DEFAULT_ACCENT,
       lang: "system",
+      closeBehavior: "tray",
+      closePrompted: false,
+      closePromptOpen: false,
       sidebarCollapsed: false,
       gridMode: "justified",
       gridFit: "cover",
@@ -288,6 +298,14 @@ export const useUi = create<UiState>()(
       setShortcutsOpen: (shortcutsOpen) => set({ shortcutsOpen }),
       setPhoneOpen: (phoneOpen) => set({ phoneOpen }),
       setPhoneRunning: (phoneRunning) => set({ phoneRunning }),
+      setCloseBehavior: (closeBehavior) => set({ closeBehavior, closePrompted: true }),
+      applyCloseChoice: (choice, remember) =>
+        set({
+          closeBehavior: remember ? choice : "ask",
+          closePrompted: true,
+          closePromptOpen: false,
+        }),
+      setClosePromptOpen: (closePromptOpen) => set({ closePromptOpen }),
     }),
     {
       name: "shibapix.ui",
@@ -303,6 +321,8 @@ export const useUi = create<UiState>()(
         paperGrain: s.paperGrain,
         accent: s.accent,
         lang: s.lang,
+        closeBehavior: s.closeBehavior,
+        closePrompted: s.closePrompted,
         sidebarCollapsed: s.sidebarCollapsed,
         gridMode: s.gridMode,
         gridFit: s.gridFit,
@@ -317,3 +337,28 @@ export const useUi = create<UiState>()(
     },
   ),
 );
+
+/**
+ * Transient background scan & download activity state kept outside `<App />` and outside
+ * `localStorage` persistence so high-frequency progress events only re-render the status pill
+ * or active scan progress bar — never the main photo gallery.
+ */
+export interface ActivityState {
+  scan: { storageId: string; phase: "list" | "metadata"; scanned: number; total: number } | null;
+  thumbs: { processed: number; total: number } | null;
+  faceScan: { active: boolean; processed: number; total: number; facesFound: number };
+  petScan: { processed: number; total: number; found: number } | null;
+  semanticScan: { processed: number; total: number } | null;
+  modelDownload: { active: boolean; model: string; percent: number };
+  petsVersion: number;
+}
+
+export const useActivityStore = create<ActivityState>()(() => ({
+  scan: null,
+  thumbs: null,
+  faceScan: { active: false, processed: 0, total: 0, facesFound: 0 },
+  petScan: null,
+  semanticScan: null,
+  modelDownload: { active: false, model: "", percent: 0 },
+  petsVersion: 0,
+}));
