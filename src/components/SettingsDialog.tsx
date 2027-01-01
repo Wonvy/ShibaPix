@@ -1,6 +1,7 @@
 import {
   Bot,
   Check,
+  Copy,
   DatabaseBackup,
   Download,
   Film,
@@ -11,13 +12,16 @@ import {
   Palette,
   RefreshCw,
   ScanFace,
+  ScrollText,
+  Sparkles,
+  Square,
   Trash2,
   Upload,
 } from "lucide-react";
 import { type ChangeEvent, useEffect, useRef, useState } from "react";
 import CHANGELOG from "../../CHANGELOG.md?raw";
 import { ACCENT_PRESETS, accentKind, parseHex } from "../lib/accent";
-import { api, type AppStatus, type CacheStats } from "../lib/api";
+import { api, type AppStatus, type CacheStats, type LogSnapshot, type SemanticStatus } from "../lib/api";
 import { builtinMessages, type MessageKey, useT } from "../lib/i18n";
 import { exportFile, importFile, LangFileError, type LangPack, packCodeOf, packPref } from "../lib/langPack";
 import { useLangPacks } from "../lib/langPacks";
@@ -46,10 +50,11 @@ const TOTAL_STRINGS = Object.keys(builtinMessages("en")).length;
 
 interface SettingsDialogProps {
   status: AppStatus | null;
+  modelDownload?: { active: boolean; model: string; percent: number };
   onRefreshStatus: () => void;
 }
 
-export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps) {
+export function SettingsDialog({ status, modelDownload, onRefreshStatus }: SettingsDialogProps) {
   const t = useT();
   const open = useUi((s) => s.settingsOpen);
   const tab = useUi((s) => s.settingsTab);
@@ -72,9 +77,34 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
   const [customHex, setCustomHex] = useState(accentKind(accent) === "custom" ? accent : "#e4304d");
   const [ffmpegPath, setFfmpegPath] = useState("");
   const [autoRecognise, setAutoRecognise] = useState(true);
+  const [watchLocalFolders, setWatchLocalFolders] = useState(true);
   const [cacheStats, setCacheStats] = useState<CacheStats | null>(null);
   const [prewarming, setPrewarming] = useState(false);
+  const [logSnap, setLogSnap] = useState<LogSnapshot | null>(null);
+  const [logLevel, setLogLevel] = useState<"ALL" | "WARN" | "ERROR">("ALL");
+  const [logsLoading, setLogsLoading] = useState(false);
+  const [semanticStatus, setSemanticStatus] = useState<SemanticStatus | null>(null);
+  const [semanticBusy, setSemanticBusy] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
+
+  const loadSemantic = async () => {
+    try {
+      setSemanticStatus(await api.semanticStatus());
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const loadLogs = async (lvl: "ALL" | "WARN" | "ERROR" = logLevel) => {
+    setLogsLoading(true);
+    try {
+      setLogSnap(await api.readLogs(500, lvl));
+    } catch (err) {
+      toast(String(err), "error");
+    } finally {
+      setLogsLoading(false);
+    }
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -83,10 +113,17 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
       .then((s) => {
         if (typeof s.ffmpeg_path === "string") setFfmpegPath(s.ffmpeg_path);
         setAutoRecognise(s.auto_recognise !== false);
+        setWatchLocalFolders(s.watch_local_folders !== false);
       })
       .catch(() => {});
     void api.cacheStats().then(setCacheStats).catch(() => {});
-  }, [open, tab]);
+    if (tab === "faces") {
+      void loadSemantic();
+    }
+    if (tab === "logs") {
+      void loadLogs(logLevel);
+    }
+  }, [open, tab, logLevel]);
 
   const navItems: { id: SettingsTab; label: string; icon: typeof Palette }[] = [
     { id: "appearance", label: t("settings.appearance"), icon: Palette },
@@ -96,6 +133,7 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
     { id: "ai", label: t("ai.title"), icon: Bot },
     { id: "backup", label: t("backup.title"), icon: DatabaseBackup },
     { id: "cache", label: t("settings.cache"), icon: HardDrive },
+    { id: "logs", label: t("settings.logs"), icon: ScrollText },
     { id: "about", label: t("settings.about"), icon: Info },
   ];
 
@@ -346,6 +384,16 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
 
           {tab === "media" && (
             <div className="space-y-2">
+              <SettingRow label={t("settings.watchLocal")} hint={t("settings.watchLocalHint")}>
+                <Switch
+                  label={t("settings.watchLocal")}
+                  checked={watchLocalFolders}
+                  onChange={(on) => {
+                    setWatchLocalFolders(on);
+                    void api.setSetting("watch_local_folders", on).catch((err) => toast(String(err), "error"));
+                  }}
+                />
+              </SettingRow>
               <SettingRow label="MozJPEG & oxipng">
                 <Badge tone="success">Built-in (Rust Native)</Badge>
               </SettingRow>
@@ -432,6 +480,141 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
                   </Button>
                 )}
               </div>
+
+              {/* Offline Semantic Image Search (Chinese-CLIP ONNX) */}
+              <div className="mt-5 border-t border-line pt-4">
+                <div className="mb-1 flex items-center gap-1.5 text-[13px] font-semibold text-fg">
+                  <Sparkles size={14} className="text-accent" />
+                  <span>{t("semantic.title")}</span>
+                </div>
+                <p className="mb-3 text-[12px] leading-relaxed text-fg-3">{t("semantic.hint")}</p>
+                <SettingRow
+                  label="Chinese-CLIP Vision (ViT-B/16)"
+                  hint={semanticStatus?.models.models_dir}
+                >
+                  <Badge tone={semanticStatus?.models.visual_ready ? "success" : "warning"}>
+                    {semanticStatus?.models.visual_ready
+                      ? formatSize(semanticStatus.models.visual_bytes)
+                      : t("semantic.notInstalled")}
+                  </Badge>
+                </SettingRow>
+                <SettingRow label="Chinese-CLIP Text + Vocab">
+                  <Badge
+                    tone={
+                      semanticStatus?.models.text_ready && semanticStatus?.models.vocab_ready
+                        ? "success"
+                        : "warning"
+                    }
+                  >
+                    {semanticStatus?.models.text_ready && semanticStatus?.models.vocab_ready
+                      ? formatSize(semanticStatus.models.text_bytes)
+                      : t("semantic.notInstalled")}
+                  </Badge>
+                </SettingRow>
+                {semanticStatus && (
+                  <SettingRow
+                    label={t("semantic.indexProgress")}
+                    hint={t("semantic.indexStats", {
+                      indexed: semanticStatus.indexed,
+                      waiting: semanticStatus.waiting,
+                    })}
+                  >
+                    {semanticStatus.scanning ? (
+                      <Button
+                        size="sm"
+                        onClick={async () => {
+                          await api.stopSemanticScan();
+                          void loadSemantic();
+                        }}
+                      >
+                        <Square size={12} /> {t("semantic.stopIndex")}
+                      </Button>
+                    ) : (
+                      <Button
+                        size="sm"
+                        disabled={!semanticStatus.models.visual_ready || semanticStatus.waiting === 0}
+                        onClick={async () => {
+                          try {
+                            await api.scanSemantic(false);
+                            toast(t("semantic.indexStarted"));
+                            void loadSemantic();
+                          } catch (err) {
+                            toast(String(err), "error");
+                          }
+                        }}
+                      >
+                        <RefreshCw size={12} /> {t("semantic.startIndex")}
+                      </Button>
+                    )}
+                  </SettingRow>
+                )}
+                <div className="flex flex-wrap gap-2 pt-3">
+                  <Button
+                    variant="primary"
+                    busy={semanticBusy}
+                    onClick={async () => {
+                      setSemanticBusy(true);
+                      try {
+                        await api.downloadSemanticModels();
+                        await loadSemantic();
+                        onRefreshStatus();
+                        toast(t("semantic.modelsReady"));
+                      } catch (err) {
+                        toast(String(err), "error");
+                      } finally {
+                        setSemanticBusy(false);
+                      }
+                    }}
+                  >
+                    <Download size={14} />
+                    {semanticBusy && modelDownload?.active
+                      ? t("people.downloading", {
+                          model: modelDownload.model,
+                          percent: modelDownload.percent,
+                        })
+                      : t("semantic.downloadModels")}
+                  </Button>
+                  <Menu
+                    align="start"
+                    trigger={
+                      <Button>
+                        <Upload size={14} /> {t("semantic.importModel")}
+                      </Button>
+                    }
+                  >
+                    {(
+                      [
+                        ["visual", "visual.onnx"],
+                        ["text", "text.onnx"],
+                        ["vocab", "vocab.txt"],
+                      ] as const
+                    ).map(([kind, label]) => (
+                      <MenuItem
+                        key={kind}
+                        onSelect={async () => {
+                          const p = await pickFile();
+                          if (!p) return;
+                          try {
+                            await api.importSemanticModel(kind, p);
+                            await loadSemantic();
+                            onRefreshStatus();
+                            toast(t("common.done"));
+                          } catch (err) {
+                            toast(String(err), "error");
+                          }
+                        }}
+                      >
+                        {label}
+                      </MenuItem>
+                    ))}
+                  </Menu>
+                  {semanticStatus?.models.models_dir && (
+                    <Button onClick={() => void revealInDir(semanticStatus.models.models_dir)}>
+                      <FolderOpen size={14} /> {t("settings.openDir")}
+                    </Button>
+                  )}
+                </div>
+              </div>
             </div>
           )}
 
@@ -508,12 +691,106 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
             </div>
           )}
 
+          {tab === "logs" && (
+            <div className="flex flex-col gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-[12px] text-fg-3">{t("logs.hint")}</p>
+                <span className="tabular text-[11.5px] text-fg-3">
+                  {logSnap ? formatSize(logSnap.total_bytes) : ""}
+                </span>
+              </div>
+
+              {logSnap?.has_crash && (
+                <div className="flex items-center justify-between gap-2 rounded-xl bg-danger/10 px-3 py-2 text-[12px] text-danger">
+                  <span>{t("logs.crashFound")}</span>
+                  {logSnap.crash_file && (
+                    <Button size="sm" variant="danger" onClick={() => void revealInDir(logSnap.crash_file!)}>
+                      <FolderOpen size={12} /> crash.log
+                    </Button>
+                  )}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Segmented
+                  value={logLevel}
+                  onChange={setLogLevel}
+                  options={[
+                    { value: "ALL", label: t("logs.all") },
+                    { value: "WARN", label: t("logs.warn") },
+                    { value: "ERROR", label: t("logs.error") },
+                  ]}
+                />
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button size="sm" busy={logsLoading} onClick={() => void loadLogs(logLevel)}>
+                    <RefreshCw size={12.5} /> {t("common.refresh")}
+                  </Button>
+                  <Button
+                    size="sm"
+                    disabled={!logSnap || logSnap.lines.length === 0}
+                    onClick={() =>
+                      void navigator.clipboard
+                        .writeText(logSnap?.lines.join("\n") ?? "")
+                        .then(() => toast(t("logs.copied")), (e) => toast(String(e), "error"))
+                    }
+                  >
+                    <Copy size={12.5} /> {t("logs.copy")}
+                  </Button>
+                  {logSnap?.dir && (
+                    <Button size="sm" onClick={() => void revealInDir(logSnap.current_file || logSnap.dir)}>
+                      <FolderOpen size={12.5} /> {t("logs.openDir")}
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    onClick={async () => {
+                      const res = await api.clearLogs();
+                      toast(t("logs.cleared", { size: formatSize(res.freed_bytes) }));
+                      await loadLogs(logLevel);
+                    }}
+                  >
+                    <Trash2 size={12.5} /> {t("logs.clear")}
+                  </Button>
+                </div>
+              </div>
+
+              {logSnap?.current_file && (
+                <div className="truncate font-mono text-[11px] text-fg-3" title={logSnap.current_file}>
+                  {logSnap.current_file}
+                </div>
+              )}
+
+              <div className="h-[270px] overflow-auto rounded-xl bg-hover p-3 font-mono text-[11px] leading-relaxed">
+                {!logSnap || logSnap.lines.length === 0 ? (
+                  <div className="flex h-full items-center justify-center font-sans text-[12.5px] text-fg-3">
+                    {t("logs.empty")}
+                  </div>
+                ) : (
+                  logSnap.lines.map((line, i) => (
+                    <div
+                      key={i}
+                      className={cx(
+                        "whitespace-pre-wrap break-all",
+                        (line.includes(" ERROR ") || line.includes("=== CRASH")) && "text-danger",
+                        line.includes(" WARN ") && "text-amber-500",
+                        !line.includes(" ERROR ") && !line.includes(" WARN ") && !line.includes("=== CRASH") && "text-fg-2",
+                      )}
+                    >
+                      {line}
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+
           {tab === "about" && (
             <div className="space-y-4">
               <div className="flex items-center justify-between">
                 <div>
                   <div className="text-[15px] font-semibold text-fg">
-                    ShibaPix · 小柴相册{" "}
+                    {t("app.name")}{" "}
                     <span className="tabular text-[12px] font-normal text-fg-3">
                       v{status?.version ?? "0.1.0"}
                     </span>

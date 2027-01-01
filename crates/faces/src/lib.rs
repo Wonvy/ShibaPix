@@ -1,6 +1,7 @@
 pub mod cluster;
 pub mod onnx;
 pub mod pets;
+pub mod semantic;
 
 use std::path::{Path, PathBuf};
 
@@ -9,7 +10,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-pub use cluster::{ClusterAssignment, Seen, cluster_unassigned_faces, cosine_similarity, keep_distinct};
+pub use cluster::{
+    ClusterAssignment, Seen, cluster_unassigned_faces, consolidate_auto_clusters, cosine_similarity, keep_distinct,
+};
 pub use onnx::{DetectedFace, OnnxFaceSession};
 
 #[derive(Debug, Error)]
@@ -97,6 +100,16 @@ async fn download_with_mirrors(
     urls: &[&str],
     dest: &Path,
     sha256: Option<&str>,
+    on_progress: impl FnMut(u64, Option<u64>),
+) -> Result<()> {
+    download_with_mirrors_min(urls, dest, sha256, 100_000, on_progress).await
+}
+
+pub(crate) async fn download_with_mirrors_min(
+    urls: &[&str],
+    dest: &Path,
+    sha256: Option<&str>,
+    min_bytes: u64,
     mut on_progress: impl FnMut(u64, Option<u64>),
 ) -> Result<()> {
     if let Some(parent) = dest.parent() {
@@ -148,7 +161,7 @@ async fn download_with_mirrors(
             last_err = Some(FaceError::Onnx(format!("The file from {url} is not the expected one")));
             ok = false;
         }
-        if ok && downloaded > 100_000 {
+        if ok && downloaded >= min_bytes {
             drop(file);
             std::fs::rename(&part, dest)?;
             return Ok(());

@@ -109,11 +109,13 @@ export function BatchDialogs({
         toast(t(deleteMode !== "trash" || res.system_bin > 0 ? "delete.done" : "delete.doneTrash", { n: res.succeeded }));
       }
       if (res.failed.length > 0) {
+        void api.writeLog("warn", "delete", `Failed to delete ${res.failed.length} items: ${res.failed.slice(0, 10).join("; ")}`).catch(() => {});
         toast(t("delete.failed", { n: res.failed.length, error: res.failed[0] ?? "" }), "error");
       }
       onDone();
       onClose();
     } catch (err) {
+      void api.writeLog("error", "delete", String(err)).catch(() => {});
       toast(String(err), "error");
     } finally {
       setBusy(false);

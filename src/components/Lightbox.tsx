@@ -88,6 +88,7 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const dragRef = useRef<{ x: number; y: number; px: number; py: number } | null>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
   const [showFaces, setShowFaces] = useState(true);
   const [compareMode, setCompareMode] = useState(false);
   const [splitPct, setSplitPct] = useState(50);
@@ -149,9 +150,18 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
       } else if (e.key === "ArrowLeft" && items.length > 1) {
         const prev = items[(index - 1 + items.length) % items.length];
         if (prev) openLightbox(prev.id);
-      } else if (e.key === " " || e.key.toLowerCase() === "i") {
+      } else if (e.key === " ") {
         e.preventDefault();
-        // Otherwise Space would also press the button that was clicked last.
+        (document.activeElement as HTMLElement | null)?.blur();
+        if (item.media_type === "video" && videoRef.current) {
+          const v = videoRef.current;
+          if (v.paused) void v.play();
+          else v.pause();
+        } else {
+          openLightbox(null);
+        }
+      } else if (e.key.toLowerCase() === "i") {
+        e.preventDefault();
         (document.activeElement as HTMLElement | null)?.blur();
         setInfoOpen(!useUi.getState().infoOpen);
       } else if (e.key.toLowerCase() === "p") {
@@ -358,7 +368,7 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
 
           <IconButton
             label={t("info.title")}
-            shortcut="Space"
+            shortcut="I"
             active={infoOpen}
             onClick={() => setInfoOpen(!infoOpen)}
             className="text-white/80 hover:bg-white/10 hover:text-white"
@@ -434,6 +444,7 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
         {item.media_type === "video" ? (
           <div className="flex max-h-full max-w-full flex-col items-center gap-2">
             <video
+              ref={videoRef}
               key={item.id}
               src={mediaUrl(item.id)}
               controls

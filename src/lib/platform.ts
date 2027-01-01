@@ -173,6 +173,24 @@ export async function setFullscreen(on: boolean): Promise<void> {
   }
 }
 
+export async function syncAppIdentity(chinese: boolean, title: string): Promise<void> {
+  document.title = title;
+  document.documentElement.lang = chinese ? "zh-CN" : "en";
+  if (!isTauri) return;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("sync_app_identity", { chinese, title });
+  } catch {
+    // Fallback to window title API if command unavailable
+    try {
+      const { getCurrentWindow } = await import("@tauri-apps/api/window");
+      await getCurrentWindow().setTitle(title);
+    } catch {
+      // ignore
+    }
+  }
+}
+
 export function formatSize(bytes: number | null | undefined): string {
   const n = Math.max(0, bytes ?? 0);
   if (n < 1024) return `${n} B`;

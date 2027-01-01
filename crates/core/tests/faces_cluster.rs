@@ -28,6 +28,7 @@ fn stub_media(id: &str, storage_id: &str) -> MediaItem {
         focal_length: None,
         gps_lat: None,
         gps_lon: None,
+        location_name: None,
         video_codec: None,
         audio_codec: None,
         bitrate: None,
@@ -233,5 +234,103 @@ async fn one_person_stays_one_when_faces_are_grouped_from_two_places() {
         });
         let persons = core.reader.lock().unwrap().list_persons(true).unwrap();
         assert_eq!(persons.iter().map(|p| p.face_count).collect::<Vec<_>>(), [40]);
+    }
+}
+
+#[tokio::test]
+async fn person_groups_exclusion_and_recluster_consolidation() {
+    let dir = tempdir().unwrap();
+    let core = Core::open(dir.path().to_path_buf()).unwrap();
+    {
+        let store = core.store.lock().unwrap();
+        let st = store
+            .add_storage(NewStorage {
+                name: "Test".into(),
+                kind: StorageKind::Local,
+                root_path: dir.path().to_string_lossy().into(),
+                config: serde_json::json!({}),
+            })
+            .unwrap();
+        for id in ["m1", "m2", "m3", "m4", "m5"] {
+            store.upsert_media(&stub_media(id, &st.id)).unwrap();
+        }
+        // Create two fragmented auto-named persons with similar embeddings + one named person + one excluded person
+        let p_alice = store.create_person("Alice", None).unwrap();
+        let p_frag = store.create_person("Person 2", None).unwrap();
+        let p_bob = store.create_person("Bob", None).unwrap();
+        let p_stranger = store.create_person("Person 4", None).unwrap();
+
+        store.insert_face("fa1", "m1", Some(&p_alice.id), [0.1, 0.1, 0.2, 0.2], 0.95, &[1.0, 0.0, 0.0, 0.0], None, None).unwrap();
+        // Very close to Alice (sim = 0.99) -> recluster should merge Person 2 into Alice
+        store.insert_face("fa2", "m2", Some(&p_frag.id), [0.1, 0.1, 0.2, 0.2], 0.92, &[0.99, 0.14, 0.0, 0.0], None, None).unwrap();
+        // Also above threshold with Alice (sim = 0.82), but user explicitly named him Bob -> must NEVER be auto-merged!
+        store.insert_face("fb1", "m3", Some(&p_bob.id), [0.1, 0.1, 0.2, 0.2], 0.91, &[0.82, 0.57, 0.0, 0.0], None, None).unwrap();
+        // Stranger in background -> exclude (hide)
+        store.insert_face("fs1", "m4", Some(&p_stranger.id), [0.5, 0.5, 0.2, 0.2], 0.88, &[0.0, 0.0, 1.0, 0.0], None, None).unwrap();
+        store.set_persons_hidden(&[p_stranger.id.clone()], true).unwrap();
+
+        // Create collapsible group and assign Alice to it
+        let grp = store.create_person_group("Family").unwrap();
+        assert!(!grp.collapsed);
+        store.set_person_group_collapsed(&grp.id, true).unwrap();
+        let groups = store.list_person_groups().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert!(groups[0].collapsed);
+        assert_eq!(groups[0].name, "Family");
+
+        store.set_persons_group(&[p_alice.id.clone()], Some(&grp.id)).unwrap();
+        assert_eq!(store.get_person(&p_alice.id).unwrap().group_id.as_deref(), Some(grp.id.as_str()));
+    }
+
+    // Recluster consolidates auto-named Person 2 into Alice, keeps Bob separate, keeps stranger hidden
+    let (_assigned, merged) = core.recluster_faces(0.54).unwrap();
+    assert_eq!(merged, 1);
+
+    {
+        let reader = core.reader.lock().unwrap();
+        let visible = reader.list_persons(false).unwrap();
+        assert_eq!(visible.len(), 2, "Alice + Bob visible; stranger hidden");
+        assert_eq!(reader.space_stats(0).unwrap().person_count, 2);
+
+        let all = reader.list_persons(true).unwrap();
+        assert_eq!(all.len(), 3);
+        let alice = visible.iter().find(|p| p.name == "Alice").unwrap();
+        assert_eq!(alice.face_count, 2, "Person 2 merged into Alice");
+        assert!(alice.group_id.is_some(), "Alice kept her group after merge");
+
+        let stranger = all.iter().find(|p| p.is_hidden).unwrap();
+        assert_eq!(stranger.name, "Person 4");
+    }
+
+    // A new photo of the excluded stranger should match the hidden person and NOT reappear as visible
+    {
+        let store = core.store.lock().unwrap();
+        store
+            .save_faces(
+                "m5",
+                &[NewFace {
+                    id: "fs2".into(),
+                    bbox: [0.5, 0.5, 0.2, 0.2],
+                    confidence: 0.9,
+                    embedding: vec![0.0, 0.0, 0.99, 0.14],
+                    crop_path: None,
+                    at_ms: None,
+                }],
+            )
+            .unwrap();
+    }
+    core.cluster_faces(0.54).unwrap();
+    {
+        let reader = core.reader.lock().unwrap();
+        assert_eq!(reader.list_persons(false).unwrap().len(), 2, "stranger stays in Excluded category");
+        let hidden = reader.list_persons(true).unwrap().into_iter().find(|p| p.is_hidden).unwrap();
+        assert_eq!(hidden.face_count, 2);
+
+        // Deleting a group moves its members back to ungrouped without deleting people
+        let grp_id = reader.list_person_groups().unwrap()[0].id.clone();
+        drop(reader);
+        core.store.lock().unwrap().delete_person_group(&grp_id).unwrap();
+        let alice = core.reader.lock().unwrap().list_persons(false).unwrap().into_iter().find(|p| p.name == "Alice").unwrap();
+        assert_eq!(alice.group_id, None);
     }
 }

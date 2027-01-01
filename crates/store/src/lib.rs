@@ -6,11 +6,12 @@ mod index;
 mod live;
 pub mod models;
 mod pets;
+mod semantic;
 mod tags;
 mod trash;
 mod vlogs;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use chrono::Utc;
@@ -230,7 +231,35 @@ impl Store {
         self.migrate_pets()?;
         self.migrate_index_columns()?;
         self.migrate_vlogs()?;
+        self.migrate_person_groups()?;
+        self.migrate_semantic()?;
         self.migrate_folder_data()
+    }
+
+    fn migrate_person_groups(&self) -> Result<()> {
+        self.conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS person_groups (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                collapsed INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+             );",
+        )?;
+        let mut stmt = self.conn.prepare("SELECT name FROM pragma_table_info('persons')")?;
+        let cols: HashSet<String> = stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        if !cols.contains("group_id") {
+            self.conn.execute(
+                "ALTER TABLE persons ADD COLUMN group_id TEXT REFERENCES person_groups(id) ON DELETE SET NULL",
+                [],
+            )?;
+        }
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_persons_group ON persons(group_id)",
+            [],
+        )?;
+        Ok(())
     }
 
     // -----------------------------------------------------------------------
@@ -470,7 +499,7 @@ impl Store {
     pub fn list_geo_points(&self, storage_id: Option<&str>) -> Result<Vec<GeoMediaPoint>> {
         let (sql, params_vec): (&str, Vec<rusqlite::types::Value>) = match storage_id {
             Some(sid) => (
-                "SELECT id, file_name, media_type, taken_at, gps_lat, gps_lon, width, height, is_favorite
+                "SELECT id, file_name, media_type, taken_at, gps_lat, gps_lon, location_name, width, height, is_favorite
                  FROM media_items
                  WHERE deleted = 0 AND storage_id = ?1 AND gps_lat IS NOT NULL AND gps_lon IS NOT NULL
                    AND gps_lat BETWEEN -90.0 AND 90.0 AND gps_lon BETWEEN -180.0 AND 180.0
@@ -478,7 +507,7 @@ impl Store {
                 vec![sid.to_string().into()],
             ),
             None => (
-                "SELECT id, file_name, media_type, taken_at, gps_lat, gps_lon, width, height, is_favorite
+                "SELECT id, file_name, media_type, taken_at, gps_lat, gps_lon, location_name, width, height, is_favorite
                  FROM media_items
                  WHERE deleted = 0 AND gps_lat IS NOT NULL AND gps_lon IS NOT NULL
                    AND gps_lat BETWEEN -90.0 AND 90.0 AND gps_lon BETWEEN -180.0 AND 180.0
@@ -495,12 +524,52 @@ impl Store {
                 taken_at: r.get(3)?,
                 gps_lat: r.get(4)?,
                 gps_lon: r.get(5)?,
-                width: r.get(6)?,
-                height: r.get(7)?,
-                is_favorite: r.get::<_, i32>(8)? != 0,
+                location_name: r.get(6)?,
+                width: r.get(7)?,
+                height: r.get(8)?,
+                is_favorite: r.get::<_, i32>(9)? != 0,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn set_media_location(&self, ids: &[String], location_name: Option<&str>) -> Result<usize> {
+        let tx = self.conn.unchecked_transaction()?;
+        let mut changed = 0;
+        for id in ids {
+            changed += tx.execute(
+                "UPDATE media_items SET location_name = ?1 WHERE id = ?2",
+                params![location_name, id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    pub fn list_media_missing_location(&self, limit: i64) -> Result<Vec<(String, f64, f64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, gps_lat, gps_lon FROM media_items
+             WHERE deleted = 0 AND gps_lat IS NOT NULL AND gps_lon IS NOT NULL AND location_name IS NULL
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn apply_locations(&self, updates: &[(String, String)]) -> Result<usize> {
+        if updates.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let mut changed = 0;
+        {
+            let mut stmt = tx.prepare_cached("UPDATE media_items SET location_name = ?2 WHERE id = ?1")?;
+            for (id, loc) in updates {
+                changed += stmt.execute(params![id, loc])?;
+            }
+        }
+        tx.commit()?;
+        Ok(changed)
     }
 
     /// Manually assign or update GPS coordinates for a media item (e.g. from Map View or Inspector).
@@ -585,7 +654,11 @@ impl Store {
         if moved_pixels {
             tx.execute("DELETE FROM faces WHERE media_id = ?1", params![id])?;
             tx.execute("DELETE FROM pet_sightings WHERE media_id = ?1", params![id])?;
-            tx.execute("UPDATE media_items SET faces_scanned = 0, pets_scanned = 0 WHERE id = ?1", params![id])?;
+            tx.execute("DELETE FROM media_embeddings WHERE media_id = ?1", params![id])?;
+            tx.execute(
+                "UPDATE media_items SET faces_scanned = 0, pets_scanned = 0, semantic_scanned = 0 WHERE id = ?1",
+                params![id],
+            )?;
         }
         tx.commit()?;
         Ok(())
@@ -811,12 +884,25 @@ impl Store {
                 "DELETE FROM album_media WHERE album_id = ?1 AND media_id = ?2",
                 params![album_id, mid],
             )?;
+            self.conn.execute(
+                "UPDATE albums SET cover_media_id = NULL WHERE id = ?1 AND cover_media_id = ?2",
+                params![album_id, mid],
+            )?;
         }
         self.conn.execute(
             "UPDATE albums SET updated_at = ?1 WHERE id = ?2",
             params![now, album_id],
         )?;
         Ok(removed)
+    }
+
+    pub fn set_album_cover(&self, album_id: &str, media_id: Option<&str>) -> Result<Album> {
+        let now = Utc::now().timestamp();
+        self.conn.execute(
+            "UPDATE albums SET cover_media_id = ?1, updated_at = ?2 WHERE id = ?3",
+            params![media_id, now, album_id],
+        )?;
+        self.get_album(album_id)
     }
 
     pub fn albums_for_media(&self, media_id: &str) -> Result<Vec<Album>> {
@@ -1053,7 +1139,7 @@ impl Store {
                        COALESCE(p.cover_face_id, (SELECT f2.id FROM faces f2 WHERE f2.person_id = p.id ORDER BY f2.confidence DESC LIMIT 1)) AS cover_id,
                        COUNT(f.id) AS face_count,
                        COUNT(DISTINCT f.media_id) AS media_count,
-                       p.is_hidden, p.created_at, p.updated_at
+                       p.is_hidden, p.group_id, p.created_at, p.updated_at
                 FROM persons p
                 LEFT JOIN faces f ON f.person_id = p.id
                     AND EXISTS (SELECT 1 FROM media_items m WHERE m.id = f.media_id AND m.deleted = 0)
@@ -1079,7 +1165,7 @@ impl Store {
                    COALESCE(p.cover_face_id, (SELECT f2.id FROM faces f2 WHERE f2.person_id = p.id ORDER BY f2.confidence DESC LIMIT 1)) AS cover_id,
                    COUNT(f.id) AS face_count,
                    COUNT(DISTINCT f.media_id) AS media_count,
-                   p.is_hidden, p.created_at, p.updated_at
+                   p.is_hidden, p.group_id, p.created_at, p.updated_at
             FROM persons p
             LEFT JOIN faces f ON f.person_id = p.id
                     AND EXISTS (SELECT 1 FROM media_items m WHERE m.id = f.media_id AND m.deleted = 0)
@@ -1117,11 +1203,89 @@ impl Store {
         Ok(())
     }
 
+    /// Detach all faces belonging to `person_id` in the given media items ("Not this person").
+    /// Triggered `edits` entries prevent auto-clustering from placing them back automatically.
+    pub fn unassign_person_media(&self, person_id: &str, media_ids: &[String]) -> Result<usize> {
+        if media_ids.is_empty() {
+            return Ok(0);
+        }
+        let now = Utc::now().timestamp();
+        let tx = self.conn.unchecked_transaction()?;
+        let mut changed = 0usize;
+        for mid in media_ids {
+            changed += tx.execute(
+                "UPDATE faces SET person_id = NULL WHERE person_id = ?1 AND media_id = ?2",
+                params![person_id, mid],
+            )?;
+        }
+        if changed > 0 {
+            tx.execute(
+                "UPDATE persons SET cover_face_id = (
+                    SELECT id FROM faces WHERE person_id = ?1 ORDER BY confidence DESC LIMIT 1
+                 ), updated_at = ?2 WHERE id = ?1",
+                params![person_id, now],
+            )?;
+        }
+        tx.commit()?;
+        let _ = self.cleanup_empty_persons();
+        Ok(changed)
+    }
+
+    /// Reassign all faces of `from_person_id` in `media_ids` to `to_person_id`.
+    pub fn reassign_person_media(
+        &self,
+        from_person_id: &str,
+        to_person_id: &str,
+        media_ids: &[String],
+    ) -> Result<usize> {
+        if media_ids.is_empty() || from_person_id == to_person_id {
+            return Ok(0);
+        }
+        let now = Utc::now().timestamp();
+        let tx = self.conn.unchecked_transaction()?;
+        let mut changed = 0usize;
+        for mid in media_ids {
+            changed += tx.execute(
+                "UPDATE faces SET person_id = ?1 WHERE person_id = ?2 AND media_id = ?3",
+                params![to_person_id, from_person_id, mid],
+            )?;
+        }
+        if changed > 0 {
+            tx.execute(
+                "UPDATE persons SET cover_face_id = COALESCE(cover_face_id, (
+                    SELECT id FROM faces WHERE person_id = ?1 ORDER BY confidence DESC LIMIT 1
+                 )), updated_at = ?2 WHERE id = ?1",
+                params![to_person_id, now],
+            )?;
+            tx.execute(
+                "UPDATE persons SET cover_face_id = (
+                    SELECT id FROM faces WHERE person_id = ?1 ORDER BY confidence DESC LIMIT 1
+                 ), updated_at = ?2 WHERE id = ?1",
+                params![from_person_id, now],
+            )?;
+        }
+        tx.commit()?;
+        let _ = self.cleanup_empty_persons();
+        Ok(changed)
+    }
+
     pub fn merge_persons(&self, target_id: &str, source_ids: &[String]) -> Result<Person> {
         let now = Utc::now().timestamp();
+        let mut target_group: Option<String> = self
+            .conn
+            .query_row("SELECT group_id FROM persons WHERE id = ?1", params![target_id], |r| r.get(0))
+            .optional()?
+            .flatten();
         for src in source_ids {
             if src == target_id {
                 continue;
+            }
+            if target_group.is_none() {
+                target_group = self
+                    .conn
+                    .query_row("SELECT group_id FROM persons WHERE id = ?1", params![src], |r| r.get(0))
+                    .optional()?
+                    .flatten();
             }
             self.conn.execute(
                 "UPDATE faces SET person_id = ?1 WHERE person_id = ?2",
@@ -1130,10 +1294,153 @@ impl Store {
             self.conn.execute("DELETE FROM persons WHERE id = ?1", params![src])?;
         }
         self.conn.execute(
-            "UPDATE persons SET updated_at = ?1 WHERE id = ?2",
-            params![now, target_id],
+            "UPDATE persons SET group_id = COALESCE(group_id, ?1), updated_at = ?2 WHERE id = ?3",
+            params![target_group, now, target_id],
         )?;
         self.get_person(target_id)
+    }
+
+    pub fn set_persons_hidden(&self, ids: &[String], hidden: bool) -> Result<usize> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let now = Utc::now().timestamp();
+        let flag = if hidden { 1 } else { 0 };
+        let tx = self.conn.unchecked_transaction()?;
+        let mut changed = 0usize;
+        for id in ids {
+            changed += tx.execute(
+                "UPDATE persons SET is_hidden = ?1, updated_at = ?2 WHERE id = ?3",
+                params![flag, now, id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    pub fn list_person_groups(&self) -> Result<Vec<PersonGroup>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, sort_order, collapsed, created_at, updated_at
+             FROM person_groups
+             ORDER BY sort_order ASC, created_at ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(PersonGroup {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                sort_order: r.get(2)?,
+                collapsed: r.get::<_, i32>(3)? != 0,
+                created_at: r.get(4)?,
+                updated_at: r.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn create_person_group(&self, name: &str) -> Result<PersonGroup> {
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().timestamp();
+        let next_order: i64 = self
+            .conn
+            .query_row("SELECT COALESCE(MAX(sort_order) + 1, 0) FROM person_groups", [], |r| r.get(0))?;
+        self.conn.execute(
+            "INSERT INTO person_groups (id, name, sort_order, collapsed, created_at, updated_at)
+             VALUES (?1, ?2, ?3, 0, ?4, ?5)",
+            params![id, name.trim(), next_order, now, now],
+        )?;
+        Ok(PersonGroup {
+            id,
+            name: name.trim().to_string(),
+            sort_order: next_order,
+            collapsed: false,
+            created_at: now,
+            updated_at: now,
+        })
+    }
+
+    pub fn rename_person_group(&self, id: &str, name: &str) -> Result<PersonGroup> {
+        let now = Utc::now().timestamp();
+        let changed = self.conn.execute(
+            "UPDATE person_groups SET name = ?1, updated_at = ?2 WHERE id = ?3",
+            params![name.trim(), now, id],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound(format!("person group {id}")));
+        }
+        self.conn
+            .query_row(
+                "SELECT id, name, sort_order, collapsed, created_at, updated_at FROM person_groups WHERE id = ?1",
+                params![id],
+                |r| {
+                    Ok(PersonGroup {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        sort_order: r.get(2)?,
+                        collapsed: r.get::<_, i32>(3)? != 0,
+                        created_at: r.get(4)?,
+                        updated_at: r.get(5)?,
+                    })
+                },
+            )
+            .map_err(Into::into)
+    }
+
+    pub fn set_person_group_collapsed(&self, id: &str, collapsed: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE person_groups SET collapsed = ?1 WHERE id = ?2",
+            params![if collapsed { 1 } else { 0 }, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_person_group(&self, id: &str) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("UPDATE persons SET group_id = NULL WHERE group_id = ?1", params![id])?;
+        tx.execute("DELETE FROM person_groups WHERE id = ?1", params![id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn set_persons_group(&self, person_ids: &[String], group_id: Option<&str>) -> Result<usize> {
+        if person_ids.is_empty() {
+            return Ok(0);
+        }
+        let now = Utc::now().timestamp();
+        let tx = self.conn.unchecked_transaction()?;
+        let mut changed = 0usize;
+        for pid in person_ids {
+            changed += tx.execute(
+                "UPDATE persons SET group_id = ?1, updated_at = ?2 WHERE id = ?3",
+                params![group_id, now, pid],
+            )?;
+        }
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    /// Return `(auto_mergeable_ids, visible_person_ids)` for safe automatic cluster consolidation:
+    /// only unnamed `Person N`, non-hidden, ungrouped clusters may be merged as sources,
+    /// and hidden (excluded) persons are never mixed with visible ones.
+    pub fn person_consolidation_sets(&self) -> Result<(HashSet<String>, HashSet<String>)> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, group_id FROM persons WHERE is_hidden = 0",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))
+        })?;
+        let mut auto_ids = HashSet::new();
+        let mut visible_ids = HashSet::new();
+        for row in rows {
+            let (id, name, group_id) = row?;
+            let is_auto = name
+                .strip_prefix("Person ")
+                .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()));
+            if is_auto && group_id.is_none() {
+                auto_ids.insert(id.clone());
+            }
+            visible_ids.insert(id);
+        }
+        Ok((auto_ids, visible_ids))
     }
 
     pub fn cleanup_empty_persons(&self) -> Result<usize> {
@@ -1355,7 +1662,9 @@ impl Store {
 
         let album_count: i64 = self.conn.query_row("SELECT COUNT(*) FROM albums", [], |r| r.get(0))?;
         let person_count: i64 = self.conn.query_row(
-            "SELECT COUNT(DISTINCT f.person_id) FROM faces f WHERE f.person_id IS NOT NULL
+            "SELECT COUNT(DISTINCT f.person_id) FROM faces f
+             JOIN persons p ON p.id = f.person_id AND p.is_hidden = 0
+             WHERE f.person_id IS NOT NULL
                 AND EXISTS (SELECT 1 FROM media_items m WHERE m.id = f.media_id AND m.deleted = 0)",
             [],
             |r| r.get(0),
@@ -1550,10 +1859,10 @@ fn add_conditions(filter: &MediaFilter, conds: &mut Vec<String>, values: &mut Ve
         if !trimmed.is_empty() {
             let pattern = format!("%{trimmed}%");
             conds.push(
-                "(m.file_name LIKE ? OR m.rel_path LIKE ? OR COALESCE(m.camera_model,'') LIKE ? OR COALESCE(m.camera_make,'') LIKE ? OR EXISTS (SELECT 1 FROM faces f JOIN persons p ON p.id = f.person_id WHERE f.media_id = m.id AND p.name LIKE ?) OR m.id IN (SELECT media_id FROM media_tags WHERE tag LIKE ?) OR m.id IN (SELECT s.media_id FROM pet_sightings s JOIN pets p ON p.id = s.pet_id WHERE p.name LIKE ?))"
+                "(m.file_name LIKE ? OR m.rel_path LIKE ? OR COALESCE(m.camera_model,'') LIKE ? OR COALESCE(m.camera_make,'') LIKE ? OR COALESCE(m.location_name,'') LIKE ? OR EXISTS (SELECT 1 FROM faces f JOIN persons p ON p.id = f.person_id WHERE f.media_id = m.id AND p.name LIKE ?) OR m.id IN (SELECT media_id FROM media_tags WHERE tag LIKE ?) OR m.id IN (SELECT s.media_id FROM pet_sightings s JOIN pets p ON p.id = s.pet_id WHERE p.name LIKE ?))"
                     .to_string(),
             );
-            for _ in 0..7 {
+            for _ in 0..8 {
                 values.push(pattern.clone().into());
             }
         }
@@ -1572,7 +1881,7 @@ const MEDIA_COLS: &str = r#"
     m.id, m.storage_id, m.rel_path, m.abs_path, m.file_name, m.media_type, m.format, m.mime_type,
     m.size_bytes, m.width, m.height, m.duration_ms, m.taken_at, m.modified_at, m.created_at,
     m.camera_make, m.camera_model, m.lens_model, m.iso, m.aperture, m.shutter_speed, m.focal_length,
-    m.gps_lat, m.gps_lon, m.video_codec, m.audio_codec, m.bitrate, m.sha256, m.dhash,
+    m.gps_lat, m.gps_lon, m.location_name, m.video_codec, m.audio_codec, m.bitrate, m.sha256, m.dhash,
     m.is_favorite, m.rating, m.thumb_ready, m.faces_scanned,
     m.compressed_path, m.compressed_size, m.original_cleaned
 "#;
@@ -1622,18 +1931,19 @@ fn row_to_media(r: &rusqlite::Row<'_>) -> rusqlite::Result<MediaItem> {
         focal_length: r.get(21)?,
         gps_lat: r.get(22)?,
         gps_lon: r.get(23)?,
-        video_codec: r.get(24)?,
-        audio_codec: r.get(25)?,
-        bitrate: r.get(26)?,
-        sha256: r.get(27)?,
-        dhash: r.get(28)?,
-        is_favorite: r.get::<_, i32>(29)? != 0,
-        rating: r.get(30)?,
-        thumb_ready: r.get::<_, i32>(31)? != 0,
-        faces_scanned: r.get::<_, i32>(32)? != 0,
-        compressed_path: r.get(33)?,
-        compressed_size: r.get(34)?,
-        original_cleaned: r.get::<_, i32>(35)? != 0,
+        location_name: r.get(24)?,
+        video_codec: r.get(25)?,
+        audio_codec: r.get(26)?,
+        bitrate: r.get(27)?,
+        sha256: r.get(28)?,
+        dhash: r.get(29)?,
+        is_favorite: r.get::<_, i32>(30)? != 0,
+        rating: r.get(31)?,
+        thumb_ready: r.get::<_, i32>(32)? != 0,
+        faces_scanned: r.get::<_, i32>(33)? != 0,
+        compressed_path: r.get(34)?,
+        compressed_size: r.get(35)?,
+        original_cleaned: r.get::<_, i32>(36)? != 0,
     })
 }
 
@@ -1658,8 +1968,9 @@ fn row_to_person(r: &rusqlite::Row<'_>) -> rusqlite::Result<Person> {
         face_count: r.get(3)?,
         media_count: r.get(4)?,
         is_hidden: r.get::<_, i32>(5)? != 0,
-        created_at: r.get(6)?,
-        updated_at: r.get(7)?,
+        group_id: r.get(6)?,
+        created_at: r.get(7)?,
+        updated_at: r.get(8)?,
     })
 }
 
@@ -1743,6 +2054,7 @@ mod tests {
             focal_length: Some("35mm".into()),
             gps_lat: None,
             gps_lon: None,
+            location_name: None,
             video_codec: None,
             audio_codec: None,
             bitrate: None,

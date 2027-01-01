@@ -1,10 +1,11 @@
-import { Check, CopyCheck, ScanSearch, Sparkles, Trash2 } from "lucide-react";
-import { useState } from "react";
-import { api, type DuplicateGroup, thumbUrl } from "../lib/api";
+import { Check, ChevronLeft, ChevronRight, CopyCheck, Maximize2, ScanSearch, Sparkles, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, type DuplicateGroup, mediaUrl, thumbUrl } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { formatSize } from "../lib/platform";
+import { useUi } from "../lib/store";
 import { toast } from "./Toast";
-import { Badge, Button, cx, EmptyState, PageHeader, Select } from "./ui";
+import { Badge, Button, cx, EmptyState, IconButton, isPageShortcut, Modal, PageHeader, Select } from "./ui";
 
 interface DuplicatesViewProps {
   onRefreshLibrary: () => void;
@@ -12,11 +13,65 @@ interface DuplicatesViewProps {
 
 export function DuplicatesView({ onRefreshLibrary }: DuplicatesViewProps) {
   const t = useT();
+  const rootRef = useRef<HTMLDivElement>(null);
   const [groups, setGroups] = useState<DuplicateGroup[]>([]);
   const [scanning, setScanning] = useState(false);
   const [scannedOnce, setScannedOnce] = useState(false);
   const [maxHamming, setMaxHamming] = useState(6);
   const [selected, setSelected] = useState<string[]>([]);
+  const [preview, setPreview] = useState<DuplicateGroup["items"][number] | null>(null);
+
+  const allItems = useMemo(() => groups.flatMap((g) => g.items), [groups]);
+
+  const stepPreview = useCallback(
+    (delta: number) => {
+      if (!preview || allItems.length < 2) return;
+      const cur = allItems.findIndex((i) => i.id === preview.id);
+      if (cur < 0) return;
+      const next = allItems[(cur + delta + allItems.length) % allItems.length];
+      if (next) setPreview(next);
+    },
+    [preview, allItems],
+  );
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest?.("input:not([type=range]), textarea, select, [contenteditable]")) return;
+
+      if (preview) {
+        if (e.key === "ArrowRight" && allItems.length > 1) {
+          e.preventDefault();
+          stepPreview(1);
+        } else if (e.key === "ArrowLeft" && allItems.length > 1) {
+          e.preventDefault();
+          stepPreview(-1);
+        } else if (e.key === " " && preview.media_type !== "video") {
+          e.preventDefault();
+          setPreview(null);
+        }
+        return;
+      }
+
+      const ui = useUi.getState();
+      if (ui.lightboxMediaId || ui.slideshow || ui.studio || ui.editing || !isPageShortcut(e)) return;
+      if (e.key !== " ") return;
+      const hovered = rootRef.current?.querySelector<HTMLElement>("[data-dup-id]:hover")?.dataset.dupId;
+      const keyboardControl = Boolean(
+        target?.matches("button:focus-visible, a:focus-visible, [role=slider], input[type=range]"),
+      );
+      if (keyboardControl && !hovered) return;
+      const targetId = hovered ?? selected[selected.length - 1] ?? allItems[0]?.id;
+      const hit = targetId ? allItems.find((i) => i.id === targetId) : undefined;
+      if (!hit) return;
+      e.preventDefault();
+      (document.activeElement as HTMLElement | null)?.blur();
+      setPreview(hit);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [preview, allItems, selected, stepPreview]);
 
   const runScan = async () => {
     setScanning(true);
@@ -59,7 +114,7 @@ export function DuplicatesView({ onRefreshLibrary }: DuplicatesViewProps) {
   const totalReclaimable = groups.reduce((acc, g) => acc + g.reclaimable_bytes, 0);
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-10 pt-2">
+    <div ref={rootRef} className="min-h-0 flex-1 overflow-y-auto px-6 pb-10 pt-2">
       <PageHeader hint={t("dup.subtitle")}>
         <Select
           className="w-40"
@@ -124,6 +179,7 @@ export function DuplicatesView({ onRefreshLibrary }: DuplicatesViewProps) {
                   return (
                     <div
                       key={item.id}
+                      data-dup-id={item.id}
                       onClick={() =>
                         setSelected((prev) =>
                           prev.includes(item.id)
@@ -131,8 +187,9 @@ export function DuplicatesView({ onRefreshLibrary }: DuplicatesViewProps) {
                             : [...prev, item.id],
                         )
                       }
+                      onDoubleClick={() => setPreview(item)}
                       className={cx(
-                        "cursor-pointer overflow-hidden rounded-xl transition",
+                        "group cursor-pointer overflow-hidden rounded-xl transition",
                         checked ? "bg-panel ring-2 ring-accent" : "bg-panel hover:bg-active",
                       )}
                     >
@@ -147,6 +204,17 @@ export function DuplicatesView({ onRefreshLibrary }: DuplicatesViewProps) {
                             {t("dup.bestBadge")}
                           </span>
                         )}
+                        <button
+                          type="button"
+                          aria-label={t("keys.open")}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setPreview(item);
+                          }}
+                          className="absolute bottom-2 right-2 flex size-6 items-center justify-center rounded-md bg-black/55 text-white opacity-0 transition focus-visible:opacity-100 group-hover:opacity-100"
+                        >
+                          <Maximize2 size={12} />
+                        </button>
                         <span
                           className={cx(
                             "absolute right-2 top-2 flex size-5 items-center justify-center rounded-full border",
@@ -175,6 +243,50 @@ export function DuplicatesView({ onRefreshLibrary }: DuplicatesViewProps) {
           ))}
         </div>
       )}
+
+      <Modal
+        open={Boolean(preview)}
+        onClose={() => setPreview(null)}
+        title={preview ? `${preview.file_name} · ${preview.width}×${preview.height} · ${formatSize(preview.size_bytes)}` : ""}
+        width="max-w-4xl"
+      >
+        {preview && (
+          <div className="space-y-2.5">
+            <div className="relative flex items-center justify-center">
+              {allItems.length > 1 && (
+                <IconButton
+                  label={t("slideshow.previous")}
+                  onClick={() => stepPreview(-1)}
+                  className="absolute left-0 z-10 bg-surface/85 shadow-sm"
+                >
+                  <ChevronLeft size={18} />
+                </IconButton>
+              )}
+              <div className="mx-9 flex justify-center">
+                {preview.media_type === "video" ? (
+                  <video src={mediaUrl(preview.id)} controls className="max-h-[68vh] max-w-full rounded-lg" />
+                ) : (
+                  <img
+                    src={mediaUrl(preview.id)}
+                    alt={preview.file_name}
+                    className="max-h-[68vh] max-w-full rounded-lg object-contain"
+                  />
+                )}
+              </div>
+              {allItems.length > 1 && (
+                <IconButton
+                  label={t("slideshow.next")}
+                  onClick={() => stepPreview(1)}
+                  className="absolute right-0 z-10 bg-surface/85 shadow-sm"
+                >
+                  <ChevronRight size={18} />
+                </IconButton>
+              )}
+            </div>
+            <div className="truncate text-center font-mono text-[11px] text-fg-3">{preview.rel_path}</div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

@@ -140,6 +140,98 @@ pub fn cluster_unassigned_faces(
     assignments
 }
 
+/// Suggest safe `(target_person_id, source_person_id)` merges to consolidate fragmented auto-named
+/// clusters whose normalized centroids now match >= `threshold`.
+/// Only persons in `auto_person_ids` can be merged away as sources; hidden persons outside
+/// `visible_person_ids` are never touched, and two user-named persons are never merged.
+pub fn consolidate_auto_clusters(
+    rows: &[FaceEmbeddingRow],
+    auto_person_ids: &HashSet<String>,
+    visible_person_ids: &HashSet<String>,
+    threshold: f32,
+) -> Vec<(String, String)> {
+    let mut person_vecs: HashMap<String, Vec<&[f32]>> = HashMap::new();
+    for r in rows {
+        if let Some(pid) = &r.person_id {
+            if visible_person_ids.contains(pid) && !r.embedding.is_empty() {
+                person_vecs.entry(pid.clone()).or_default().push(&r.embedding);
+            }
+        }
+    }
+
+    let mut centroids: HashMap<String, (Vec<f32>, usize)> = HashMap::new();
+    for (pid, vecs) in person_vecs {
+        let dim = vecs[0].len();
+        let mut mean = vec![0.0f32; dim];
+        let mut count = 0usize;
+        for v in &vecs {
+            if v.len() == dim {
+                for (m, &x) in mean.iter_mut().zip(v.iter()) {
+                    *m += x;
+                }
+                count += 1;
+            }
+        }
+        if count > 0 {
+            l2_normalize(&mut mean);
+            centroids.insert(pid, (mean, count));
+        }
+    }
+
+    // Merge smaller auto-created fragments into named or larger clusters first.
+    let mut candidates: Vec<(String, usize)> = centroids
+        .iter()
+        .filter(|(pid, _)| auto_person_ids.contains(*pid))
+        .map(|(pid, (_, count))| (pid.clone(), *count))
+        .collect();
+    candidates.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+
+    let mut merges = Vec::new();
+    for (src_id, _) in candidates {
+        let Some((src_vec, src_count)) = centroids.get(&src_id).cloned() else {
+            continue;
+        };
+        let mut best: Option<(String, bool, usize, f32)> = None;
+        for (tgt_id, (tgt_vec, tgt_count)) in &centroids {
+            if tgt_id == &src_id {
+                continue;
+            }
+            let sim = cosine_similarity(&src_vec, tgt_vec);
+            if sim < threshold {
+                continue;
+            }
+            let tgt_is_named = !auto_person_ids.contains(tgt_id);
+            let better = match &best {
+                None => true,
+                Some((_, best_named, best_count, best_sim)) => {
+                    (tgt_is_named, sim > *best_sim + 0.03, *tgt_count, sim)
+                        > (*best_named, false, *best_count, *best_sim)
+                }
+            };
+            if better {
+                best = Some((tgt_id.clone(), tgt_is_named, *tgt_count, sim));
+            }
+        }
+        if let Some((tgt_id, ..)) = best {
+            centroids.remove(&src_id);
+            if let Some((tgt_vec, tgt_count)) = centroids.get_mut(&tgt_id) {
+                if tgt_vec.len() == src_vec.len() {
+                    let total = (*tgt_count + src_count) as f32;
+                    let tw = *tgt_count as f32 / total;
+                    let sw = src_count as f32 / total;
+                    for (t, &s) in tgt_vec.iter_mut().zip(src_vec.iter()) {
+                        *t = *t * tw + s * sw;
+                    }
+                    l2_normalize(tgt_vec);
+                    *tgt_count += src_count;
+                }
+            }
+            merges.push((tgt_id, src_id));
+        }
+    }
+    merges
+}
+
 /// Somebody seen in one picture of a video.
 pub struct Seen<T> {
     pub at_ms: i64,

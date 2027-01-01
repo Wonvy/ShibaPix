@@ -1,10 +1,26 @@
-import { ArrowLeft, Cat, Check, Dog, Download, Maximize2, PawPrint, Pencil, Play, Search, Trash2, X } from "lucide-react";
-import { type Dispatch, type ReactNode, type SetStateAction, useCallback, useEffect, useState } from "react";
+import {
+  ArrowLeft,
+  Cat,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Dog,
+  Download,
+  Maximize2,
+  PawPrint,
+  Pencil,
+  Play,
+  Search,
+  Trash2,
+  X,
+} from "lucide-react";
+import { type Dispatch, type ReactNode, type SetStateAction, useCallback, useEffect, useRef, useState } from "react";
 import { api, mediaUrl, type Pet, type PetStatus, petUrl, type Sighting, type Species, thumbUrl } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { formatDuration, formatSize } from "../lib/platform";
+import { useUi } from "../lib/store";
 import { toast } from "./Toast";
-import { Button, cx, EmptyState, IconButton, Modal, PageHeader, Segmented, TextInput } from "./ui";
+import { Button, cx, EmptyState, IconButton, isPageShortcut, Modal, PageHeader, Segmented, TextInput } from "./ui";
 
 export interface PetScan {
   processed: number;
@@ -454,16 +470,74 @@ function CropGrid({
   onSelect: Dispatch<SetStateAction<string[]>>;
 }) {
   const t = useT();
+  const gridRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState<Sighting | null>(null);
   const [played, setPlayed] = useState(false);
+  const openIndex = open ? items.findIndex((s) => s.id === open.id) : -1;
   const [x, y, w, h] = open?.bbox ?? [0, 0, 0, 0];
+
+  const stepOpen = useCallback(
+    (delta: number) => {
+      if (!open || items.length < 2) return;
+      const cur = items.findIndex((s) => s.id === open.id);
+      if (cur < 0) return;
+      const next = items[(cur + delta + items.length) % items.length];
+      if (next) {
+        setPlayed(false);
+        setOpen(next);
+      }
+    },
+    [open, items],
+  );
+
+  // Spacebar quick preview on hovered/selected sighting, plus arrow-key stepping while previewing.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest?.("input:not([type=range]), textarea, select, [contenteditable]")) return;
+
+      if (open) {
+        if (e.key === "ArrowRight" && items.length > 1) {
+          e.preventDefault();
+          stepOpen(1);
+        } else if (e.key === "ArrowLeft" && items.length > 1) {
+          e.preventDefault();
+          stepOpen(-1);
+        } else if (e.key === " " && open.at_ms === null) {
+          e.preventDefault();
+          setOpen(null);
+        }
+        return;
+      }
+
+      const ui = useUi.getState();
+      if (ui.lightboxMediaId || ui.slideshow || ui.studio || ui.editing || !isPageShortcut(e)) return;
+      if (e.key !== " ") return;
+      const hovered = gridRef.current?.querySelector<HTMLElement>("[data-sighting-id]:hover")?.dataset.sightingId;
+      const keyboardControl = Boolean(
+        target?.matches("button:focus-visible, a:focus-visible, [role=slider], input[type=range]"),
+      );
+      if (keyboardControl && !hovered) return;
+      const targetId = hovered ?? selected[selected.length - 1] ?? items[0]?.id;
+      const hit = targetId ? items.find((s) => s.id === targetId) : undefined;
+      if (!hit) return;
+      e.preventDefault();
+      (document.activeElement as HTMLElement | null)?.blur();
+      setPlayed(false);
+      setOpen(hit);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, items, selected, stepOpen]);
+
   return (
     <>
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(120px,1fr))] gap-2">
+      <div ref={gridRef} className="grid grid-cols-[repeat(auto-fill,minmax(120px,1fr))] gap-2">
         {items.map((s) => {
           const on = selected.includes(s.id);
           return (
-            <div key={s.id} className="group relative aspect-square overflow-hidden rounded-lg bg-hover">
+            <div key={s.id} data-sighting-id={s.id} className="group relative aspect-square overflow-hidden rounded-lg bg-hover">
               <button
                 type="button"
                 aria-pressed={on}
@@ -504,10 +578,24 @@ function CropGrid({
           );
         })}
       </div>
-      <Modal open={Boolean(open)} onClose={() => setOpen(null)} title={t("pets.view")} width="max-w-3xl">
+      <Modal
+        open={Boolean(open)}
+        onClose={() => setOpen(null)}
+        title={openIndex >= 0 && items.length > 1 ? `${t("pets.view")} (${openIndex + 1} / ${items.length})` : t("pets.view")}
+        width="max-w-3xl"
+      >
         {open && (
-          <div className="flex justify-center">
-            <div className="relative">
+          <div className="relative flex items-center justify-center">
+            {items.length > 1 && (
+              <IconButton
+                label={t("slideshow.previous")}
+                onClick={() => stepOpen(-1)}
+                className="absolute left-0 z-10 bg-surface/85 shadow-sm"
+              >
+                <ChevronLeft size={18} />
+              </IconButton>
+            )}
+            <div className="relative mx-9">
               {open.at_ms === null ? (
                 <img src={thumbUrl(open.media_id, "lg")} alt="" className="max-h-[65vh] max-w-full rounded-lg" />
               ) : (
@@ -525,6 +613,15 @@ function CropGrid({
                 />
               )}
             </div>
+            {items.length > 1 && (
+              <IconButton
+                label={t("slideshow.next")}
+                onClick={() => stepOpen(1)}
+                className="absolute right-0 z-10 bg-surface/85 shadow-sm"
+              >
+                <ChevronRight size={18} />
+              </IconButton>
+            )}
           </div>
         )}
       </Modal>

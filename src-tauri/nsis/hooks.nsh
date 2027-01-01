@@ -5,9 +5,9 @@
 ; ============================================================================
 
 !define SHIBA_ZH_SHORTCUT_NAME "小柴相册"
-!define SHIBA_ZH_WIN_TITLE "安装 - 小柴相册 (ShibaPix)"
+!define SHIBA_ZH_WIN_TITLE "安装 - 小柴相册"
 !define SHIBA_EN_WIN_TITLE "Setup - ShibaPix"
-!define SHIBA_ZH_INSTALLING_TITLE "正在安装 小柴相册 (ShibaPix)"
+!define SHIBA_ZH_INSTALLING_TITLE "正在安装 小柴相册"
 !define SHIBA_EN_INSTALLING_TITLE "Installing ShibaPix"
 !define SHIBA_HERO_ASSET_DIR "${__FILEDIR__}\..\icons"
 !define SHIBA_NSIS_DIR "${__FILEDIR__}"
@@ -913,6 +913,8 @@ FunctionEnd
   !endif
 
   ${If} $LANGUAGE == ${SHIBA_LANG_SIMPCHINESE}
+    WriteRegStr SHCTX "${UNINSTKEY}" "DisplayName" "${SHIBA_ZH_SHORTCUT_NAME}"
+
     ${If} $AppStartMenuFolder != ""
       !insertmacro ShibaMigrateShortcutTarget "$SMPROGRAMS\$AppStartMenuFolder\${SHIBA_ZH_SHORTCUT_NAME}.lnk"
       !insertmacro ShibaReplaceShortcut "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk" "$SMPROGRAMS\$AppStartMenuFolder\${SHIBA_ZH_SHORTCUT_NAME}.lnk"

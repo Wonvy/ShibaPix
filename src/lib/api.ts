@@ -43,6 +43,7 @@ export interface MediaItem {
   focal_length: string | null;
   gps_lat: number | null;
   gps_lon: number | null;
+  location_name?: string | null;
   video_codec: string | null;
   audio_codec: string | null;
   bitrate: number | null;
@@ -253,6 +254,7 @@ export interface GeoMediaPoint {
   taken_at: number;
   gps_lat: number;
   gps_lon: number;
+  location_name?: string | null;
   width: number;
   height: number;
   is_favorite: boolean;
@@ -267,6 +269,15 @@ export interface CacheStats {
   misses: number;
   disk_cache_bytes: number;
   unthumbed_count: number;
+}
+
+export interface LogSnapshot {
+  dir: string;
+  current_file: string;
+  crash_file: string | null;
+  has_crash: boolean;
+  total_bytes: number;
+  lines: string[];
 }
 
 export interface Album {
@@ -292,6 +303,15 @@ export interface Facets {
   lenses: NameCount[];
 }
 
+export interface PersonGroup {
+  id: string;
+  name: string;
+  sort_order: number;
+  collapsed: boolean;
+  created_at: number;
+  updated_at: number;
+}
+
 export interface Person {
   id: string;
   name: string;
@@ -299,6 +319,7 @@ export interface Person {
   face_count: number;
   media_count: number;
   is_hidden: boolean;
+  group_id: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -387,6 +408,28 @@ export interface FaceModelStatus {
   ready: boolean;
 }
 
+export interface SemanticModelStatus {
+  models_dir: string;
+  visual_ready: boolean;
+  visual_bytes: number;
+  text_ready: boolean;
+  text_bytes: number;
+  vocab_ready: boolean;
+  ready: boolean;
+}
+
+export interface SemanticStatus {
+  models: SemanticModelStatus;
+  scanning: boolean;
+  indexed: number;
+  waiting: number;
+}
+
+export interface SemanticHit {
+  id: string;
+  score: number;
+}
+
 export interface AppStatus {
   version: string;
   data_dir: string;
@@ -395,6 +438,7 @@ export interface AppStatus {
   queue_paused: boolean;
   tools: ToolStatus;
   face_models: FaceModelStatus;
+  semantic_models?: SemanticModelStatus;
 }
 
 export interface ImageCompressOptions {
@@ -462,7 +506,7 @@ export interface Vlog {
   version: number;
   plan: VlogPlan;
   /** By id; empty in lists. */
-  media: Record<string, { video: boolean; duration_ms: number | null; file_name: string }>;
+  media: Record<string, { video: boolean; duration_ms: number | null; file_name: string; width?: number; height?: number }>;
   duration_ms: number;
   output_path: string | null;
   updated_at: number;
@@ -510,6 +554,7 @@ export type CoreEvent =
   | { type: "scan_failed"; storage_id: string; error: string }
   | { type: "face_scan_progress"; processed: number; total: number; faces_found: number; done: boolean; error: string | null }
   | { type: "pet_scan_progress"; processed: number; total: number; found: number; done: boolean; error: string | null }
+  | { type: "semantic_scan_progress"; processed: number; total: number; done: boolean; error: string | null }
   | { type: "videos_unreadable"; count: number }
   | { type: "model_download_progress"; model: string; downloaded: number; total: number | null }
   | { type: "thumb_warm_progress"; processed: number; total: number; done: boolean };
@@ -563,6 +608,11 @@ export function compressedUrl(mediaId: string): string {
 /** The last video made of a draft. `path` makes the address a new one for a new video. */
 export function vlogUrl(id: string, path: string): string {
   return `${schemeOrigin()}/vlog/${encodeURIComponent(id)}?${encodeURIComponent(path)}`;
+}
+
+/** Background music stream for a vlog draft. `path` busts browser cache when switching songs. */
+export function vlogMusicUrl(id: string, path: string): string {
+  return `${schemeOrigin()}/vlog-music/${encodeURIComponent(id)}?${encodeURIComponent(path)}`;
 }
 
 export function petUrl(sightingId: string): string {
@@ -666,14 +716,26 @@ export const api = {
     rpc<{ added: number }>("albums.add_media", { album_id, media_ids }),
   removeFromAlbum: (album_id: string, media_ids: string[]) =>
     rpc<{ removed: number }>("albums.remove_media", { album_id, media_ids }),
+  setAlbumCover: (album_id: string, media_id: string | null) =>
+    rpc<Album>("albums.set_cover", { album_id, media_id }),
 
   faceModelStatus: () => rpc<FaceModelStatus>("faces.model_status"),
   downloadFaceModels: () => rpc<FaceModelStatus>("faces.download_models"),
   importFaceModel: (kind: "detector" | "embedder", path: string) =>
     rpc<FaceModelStatus>("faces.import_model", { kind, path }),
   scanFaces: (rescan_all = false) => rpc<{ started: boolean }>("faces.scan_library", { rescan_all }),
-  reclusterFaces: (threshold = 0.58) => rpc<{ assigned: number }>("faces.recluster", { threshold }),
+  reclusterFaces: (threshold = 0.54) => rpc<{ assigned: number; merged: number }>("faces.recluster", { threshold }),
   petStatus: () => rpc<PetStatus>("pets.status"),
+  semanticStatus: () => rpc<SemanticStatus>("semantic.status"),
+  downloadSemanticModels: () => rpc<SemanticModelStatus>("semantic.download_models"),
+  importSemanticModel: (kind: "visual" | "text" | "vocab", path: string) =>
+    rpc<SemanticModelStatus>("semantic.import_model", { kind, path }),
+  scanSemantic: (rescan_all = false) => rpc<{ started: boolean }>("semantic.scan", { rescan_all }),
+  stopSemanticScan: () => rpc<{ ok: boolean }>("semantic.stop_scan"),
+  semanticSearch: (query: string, limit = 150, min_score = 0.2) =>
+    rpc<SemanticHit[]>("semantic.search", { query, limit, min_score }),
+  semanticSimilar: (media_id: string, limit = 60, min_score = 0.55) =>
+    rpc<SemanticHit[]>("semantic.similar", { media_id, limit, min_score }),
   downloadPetModels: () => rpc<PetStatus["models"]>("pets.download_models"),
   scanPets: () => rpc<{ ok: boolean }>("pets.scan"),
   stopPetScan: () => rpc<{ ok: boolean }>("pets.stop_scan"),
@@ -689,13 +751,35 @@ export const api = {
     rpc<{ ok: boolean }>("pets.assign", { sighting_ids, pet_id }),
   refusePets: (sighting_ids: string[], pet_id: string) => rpc<{ ok: boolean }>("pets.refuse", { sighting_ids, pet_id }),
   dismissPets: (sighting_ids: string[]) => rpc<{ ok: boolean }>("pets.dismiss", { sighting_ids }),
-  listPersons: () => rpc<Person[]>("faces.persons"),
+  listPersons: (include_hidden = false) => rpc<Person[]>("faces.persons", { include_hidden }),
   createPerson: (name: string, face_id?: string) => rpc<Person>("faces.create_person", { name, face_id }),
   renamePerson: (id: string, name: string) => rpc<Person>("faces.rename_person", { id, name }),
   mergePersons: (target_id: string, source_ids: string[]) =>
     rpc<Person>("faces.merge_persons", { target_id, source_ids }),
+  setPersonsHidden: (ids: string[], hidden: boolean) =>
+    rpc<{ changed: number }>("faces.set_hidden", { ids, hidden }),
+  listPersonGroups: () => rpc<PersonGroup[]>("faces.groups"),
+  createPersonGroup: (name: string) => rpc<PersonGroup>("faces.create_group", { name }),
+  renamePersonGroup: (id: string, name: string) => rpc<PersonGroup>("faces.rename_group", { id, name }),
+  setPersonGroupCollapsed: (id: string, collapsed: boolean) =>
+    rpc<{ ok: boolean }>("faces.set_group_collapsed", { id, collapsed }),
+  deletePersonGroup: (id: string) => rpc<{ ok: boolean }>("faces.delete_group", { id }),
+  setPersonsGroup: (ids: string[], group_id: string | null) =>
+    rpc<{ changed: number }>("faces.set_persons_group", { ids, group_id }),
   assignFace: (face_id: string, person_id: string | null) =>
     rpc<{ ok: boolean }>("faces.assign_face", { face_id, person_id }),
+  unassignPersonMedia: (person_id: string, media_ids: string[]) =>
+    rpc<{ changed: number }>("faces.unassign_person_media", { person_id, media_ids }),
+  reassignPersonMedia: (
+    from_person_id: string,
+    media_ids: string[],
+    target: { to_person_id?: string; new_person_name?: string },
+  ) =>
+    rpc<{ target_person_id: string; changed: number }>("faces.reassign_person_media", {
+      from_person_id,
+      media_ids,
+      ...target,
+    }),
 
   enqueueCompress: (
     media_ids: string[],
@@ -758,6 +842,11 @@ export const api = {
 
   getSettings: () => rpc<Record<string, unknown>>("settings.get"),
   setSetting: (key: string, value: unknown) => rpc<{ ok: boolean }>("settings.set", { key, value }),
+
+  readLogs: (max_lines = 400, level?: string) => rpc<LogSnapshot>("logs.read", { max_lines, level }),
+  writeLog: (level: "info" | "warn" | "error", source: string, message: string) =>
+    rpc<{ ok: boolean }>("logs.write", { level, source, message }),
+  clearLogs: () => rpc<{ freed_bytes: number }>("logs.clear"),
 };
 
 // Lightweight fallback for browser-only Vite dev preview
@@ -816,6 +905,10 @@ function browserMockRpc(method: string, _params?: Record<string, unknown>): unkn
       unthumbed_count: 0,
     };
   }
+  if (method === "logs.read") {
+    return { dir: "Browser Preview Mode", current_file: "", crash_file: null, has_crash: false, total_bytes: 0, lines: [] };
+  }
+  if (method === "logs.clear") return { freed_bytes: 0 };
   if (method === "media.list_compact") return "[]";
   if (method === "media.facets") return { tags: [], cameras: [], lenses: [] };
   if (method === "tags.of") return [];
@@ -840,11 +933,21 @@ function browserMockRpc(method: string, _params?: Record<string, unknown>): unkn
     running: false, addresses: [], devices: 0, password_set: false, upload: { enabled: false, dir: null, by_month: false },
   };
   if (method === "pets.status") return { models: { ready: false, missing_bytes: 108752596 }, scanning: false, waiting: 0, species: {}, pets: [] };
+  if (method === "semantic.status") {
+    return {
+      models: { models_dir: "models/semantic", visual_ready: false, visual_bytes: 0, text_ready: false, text_bytes: 0, vocab_ready: false, ready: false },
+      scanning: false,
+      indexed: 0,
+      waiting: 0,
+    };
+  }
+  if (method === "semantic.search" || method === "semantic.similar") return [];
   if (["pets.unnamed", "pets.sightings", "pets.suggestions", "pets.in_photo"].includes(method)) return [];
   if (method === "settings.get" || method === "media.category_counts") return {};
   if (
     method.endsWith(".list") ||
     method === "faces.persons" ||
+    method === "faces.groups" ||
     method === "duplicates.scan" ||
     method === "media.timeline_buckets" ||
     method === "media.geo_points"

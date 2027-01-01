@@ -166,10 +166,57 @@ pub fn rename_clip(store: &Store, photo: &MediaItem, clip: &MediaItem) -> Result
 /// Folder inside a storage that takes deleted files. It starts with a dot, so scans skip it.
 pub const TRASH_DIR: &str = ".shibapix_trash";
 
+/// Strip `root` from `path`, comparing components case-insensitively on Windows so drive letter
+/// casing (`d:\` vs `D:\`) or slash differences never force a fallback to the OS shell recycle bin.
+fn strip_prefix_os(path: &Path, root: &Path) -> Option<PathBuf> {
+    if let Ok(rel) = path.strip_prefix(root) {
+        return Some(rel.to_path_buf());
+    }
+    #[cfg(windows)]
+    {
+        let norm = |p: &Path| {
+            let s = p.to_string_lossy().replace('/', "\\");
+            s.strip_prefix(r"\\?\").unwrap_or(&s).trim_end_matches('\\').to_string()
+        };
+        let p_str = norm(path);
+        let r_str = norm(root);
+        let p_low = p_str.to_ascii_lowercase();
+        let r_low = r_str.to_ascii_lowercase();
+        if p_low.starts_with(&r_low) {
+            let rest = &p_str[r_str.len()..];
+            if let Some(rel) = rest.strip_prefix('\\') {
+                if !rel.is_empty() {
+                    return Some(PathBuf::from(rel));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Move a file to the OS recycle bin on a dedicated OS thread with `catch_unwind`.
+/// On Windows, `trash::delete` uses Shell COM (STA), which can conflict with Tokio blocking threads
+/// initialized as MTA by Media Foundation.
+fn system_trash_safe(path: &Path) -> std::result::Result<(), String> {
+    let owned = path.to_path_buf();
+    let handle = std::thread::Builder::new()
+        .name("shibapix-trash".into())
+        .spawn(move || {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                trash::delete(&owned).map_err(|e| e.to_string())
+            }))
+            .unwrap_or_else(|_| Err("system recycle bin panicked".into()))
+        })
+        .map_err(|e| format!("failed to spawn trash thread: {e}"))?;
+    handle
+        .join()
+        .unwrap_or_else(|_| Err("system recycle bin thread aborted".into()))
+}
+
 /// Move a file to [`TRASH_DIR`] of its storage and return where it is now, as path inside the storage
 /// and full path. Files outside of the storage go to the system recycle bin instead (`None`).
 pub fn move_to_trash(path: &Path, storage_root: Option<&Path>) -> std::result::Result<Option<(String, PathBuf)>, String> {
-    let inside = storage_root.and_then(|root| Some((root, path.strip_prefix(root).ok()?)));
+    let inside = storage_root.and_then(|root| Some((root, strip_prefix_os(path, root)?)));
     let moved = match inside {
         Some((root, rel)) => {
             let target = Path::new(TRASH_DIR).join(Local::now().format("%Y-%m-%d").to_string()).join(rel);
@@ -178,7 +225,9 @@ pub fn move_to_trash(path: &Path, storage_root: Option<&Path>) -> std::result::R
         None => Err("the file is outside of its storage".to_string()),
     };
     // The system refuses, rather than deletes, where it has no recycle bin.
-    moved.map(Some).or_else(|error| trash::delete(path).map(|()| None).map_err(|e| format!("{error}; {e}")))
+    moved
+        .map(Some)
+        .or_else(|error| system_trash_safe(path).map(|()| None).map_err(|e| format!("{error}; {e}")))
 }
 
 /// Move a file to `root/rel`, or a free name next to it. Never replaces a file.
@@ -278,10 +327,29 @@ pub fn delete_files(items: &[MediaItem], mode: &str, root_of: impl Fn(&str) -> O
             }
         };
         if let Err(e) = result {
+            tracing::warn!(path = %item.abs_path, mode, error = %e, "delete_files failed for item");
             out.failed.push(format!("{}: {e}", item.file_name));
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_prefix_handles_standard_paths() {
+        assert_eq!(
+            strip_prefix_os(Path::new("/photos/2026/a.jpg"), Path::new("/photos")),
+            Some(PathBuf::from("2026/a.jpg"))
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            strip_prefix_os(Path::new(r"d:\Photos\2026\a.jpg"), Path::new(r"D:\photos\")),
+            Some(PathBuf::from(r"2026\a.jpg"))
+        );
+    }
 }
 
 /// After user explicitly confirms cleaning the original file for a completed compression job:

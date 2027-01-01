@@ -63,3 +63,24 @@ export function previewRename(item: GridItem, pattern: string, idx: number): str
     .replace(/[\/\\:*?"<>|]/g, "_");
   return `${rendered}${ext}`;
 }
+
+/** Format an offline reverse-geocoded bilingual `"zh | en"` location string for the active UI language. */
+export function formatLocation(raw: string | null | undefined, lang: BaseLang): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const sep = trimmed.indexOf(" | ");
+  if (sep < 0) return trimmed;
+  return lang === "zh" ? trimmed.slice(0, sep).trim() : trimmed.slice(sep + 3).trim();
+}
+
+/** Extract the short city/place label from a bilingual location string (for compact map badges). */
+export function shortCityName(raw: string | null | undefined, lang: BaseLang): string | null {
+  const full = formatLocation(raw, lang);
+  if (!full) return null;
+  if (lang === "zh") {
+    const parts = full.split(" · ").filter(Boolean);
+    return parts[parts.length - 1] ?? full;
+  }
+  return full.split(",")[0]?.trim() || full;
+}

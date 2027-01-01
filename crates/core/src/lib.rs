@@ -5,6 +5,7 @@ mod edit;
 mod export;
 pub mod file_ops;
 mod folder_data;
+pub mod geo;
 mod import;
 pub mod mcp;
 pub mod music;
@@ -12,6 +13,7 @@ mod local_api;
 mod indexer;
 mod lan;
 mod lan_upload;
+pub mod logs;
 pub mod queue;
 pub mod rpc;
 pub mod thumb_cache;
@@ -19,9 +21,11 @@ mod live;
 mod pets;
 mod pick;
 mod recognise;
+pub mod semantic;
 mod tiles;
 mod trash_bin;
 pub mod vlog;
+mod watcher;
 
 pub use export::{Export, Photos};
 pub use import::Import;
@@ -33,7 +37,9 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
-use shibapix_faces::{OnnxFaceSession, cluster_unassigned_faces, detector_path, embedder_path};
+use shibapix_faces::{
+    OnnxFaceSession, cluster_unassigned_faces, consolidate_auto_clusters, detector_path, embedder_path,
+};
 use shibapix_media::thumbs::{
     ThumbSize, decode_image_any, ensure_preview, ensure_thumbnail, save_face_crop, thumb_path,
 };
@@ -115,6 +121,12 @@ pub enum Event {
         done: bool,
         error: Option<String>,
     },
+    SemanticScanProgress {
+        processed: usize,
+        total: usize,
+        done: bool,
+        error: Option<String>,
+    },
     ModelDownloadProgress {
         model: String,
         downloaded: u64,
@@ -144,6 +156,10 @@ pub struct Core {
     pub(crate) pet_session: Mutex<Option<Arc<shibapix_faces::pets::PetSession>>>,
     pub(crate) pet_scanning: AtomicBool,
     pub(crate) pet_scan_stop: AtomicBool,
+    pub(crate) semantic_vision: Mutex<Option<Arc<shibapix_faces::semantic::SemanticVisionSession>>>,
+    pub(crate) semantic_text: Mutex<Option<Arc<shibapix_faces::semantic::SemanticTextSession>>>,
+    pub(crate) semantic_scanning: AtomicBool,
+    pub(crate) semantic_scan_stop: AtomicBool,
     pub(crate) face_scanning: AtomicBool,
     pub(crate) recognising: AtomicBool,
     pub(crate) recognise_requested: AtomicBool,
@@ -174,7 +190,11 @@ pub struct Core {
     pub(crate) folder_pace: Mutex<folder_data::Pace>,
     /// Set if the library file was damaged at this start: whether a backup could be restored.
     pub(crate) recovered: Option<bool>,
+    pub(crate) watcher: Mutex<watcher::WatcherState>,
 }
+
+/// Default cosine similarity threshold for MobileFaceNet face clustering.
+pub const DEFAULT_FACE_THRESHOLD: f32 = 0.54;
 
 impl Core {
     pub fn open(data_dir: PathBuf) -> Result<Arc<Self>> {
@@ -197,6 +217,10 @@ impl Core {
             pet_session: Mutex::new(None),
             pet_scanning: AtomicBool::new(false),
             pet_scan_stop: AtomicBool::new(false),
+            semantic_vision: Mutex::new(None),
+            semantic_text: Mutex::new(None),
+            semantic_scanning: AtomicBool::new(false),
+            semantic_scan_stop: AtomicBool::new(false),
             face_scanning: AtomicBool::new(false),
             recognising: AtomicBool::new(false),
             recognise_requested: AtomicBool::new(false),
@@ -217,6 +241,7 @@ impl Core {
             folder_states: Mutex::new(HashMap::new()),
             folder_pace: Mutex::default(),
             recovered,
+            watcher: Mutex::new(watcher::WatcherState::default()),
         });
 
         queue::spawn_worker(Arc::clone(&core));
@@ -225,7 +250,40 @@ impl Core {
         core.start_folder_data();
         core.resume_local_api();
         core.heal_unclustered_faces_async();
+        core.backfill_locations_async();
+        core.refresh_watchers();
         Ok(core)
+    }
+
+    fn backfill_locations_async(self: &Arc<Self>) {
+        let core = Arc::clone(self);
+        tokio::task::spawn_blocking(move || {
+            let mut total = 0usize;
+            loop {
+                let batch = match core.reader.lock().unwrap().list_media_missing_location(500) {
+                    Ok(b) if !b.is_empty() => b,
+                    _ => break,
+                };
+                let updates: Vec<(String, String)> = batch
+                    .into_iter()
+                    .map(|(id, lat, lon)| {
+                        let loc = crate::geo::reverse_geocode(lat, lon).unwrap_or_default();
+                        (id, loc)
+                    })
+                    .collect();
+                match core.store.lock().unwrap().apply_locations(&updates) {
+                    Ok(n) => total += n,
+                    Err(e) => {
+                        tracing::warn!("Location backfill failed: {e}");
+                        break;
+                    }
+                }
+            }
+            if total > 0 {
+                tracing::info!(count = total, "Backfilled offline place names for geotagged media");
+                core.emit(Event::LibraryChanged);
+            }
+        });
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
@@ -453,6 +511,32 @@ impl Core {
         Ok(store.apply_face_clusters(&batch)?)
     }
 
+    /// Assign unassigned faces AND consolidate fragmented auto-named clusters whose centroids
+    /// now match >= `threshold`. Never merges two named persons or touches excluded persons.
+    pub fn recluster_faces(&self, threshold: f32) -> Result<(usize, usize)> {
+        let assigned = self.cluster_faces(threshold)?;
+        let _one_at_a_time = self.cluster_lock.lock().unwrap();
+        let (rows, auto_ids, visible_ids) = {
+            let reader = self.reader.lock().unwrap();
+            let rows = reader.list_all_face_embeddings()?;
+            let (auto_ids, visible_ids) = reader.person_consolidation_sets()?;
+            (rows, auto_ids, visible_ids)
+        };
+        let merges = consolidate_auto_clusters(&rows, &auto_ids, &visible_ids, threshold);
+        if merges.is_empty() {
+            return Ok((assigned, 0));
+        }
+        let store = self.store.lock().unwrap();
+        let mut merged = 0usize;
+        for (target_id, source_id) in merges {
+            if store.merge_persons(&target_id, &[source_id]).is_ok() {
+                merged += 1;
+            }
+        }
+        let _ = store.cleanup_empty_persons();
+        Ok((assigned, merged))
+    }
+
     /// On startup, cluster any faces left ungrouped from a previous interrupted scan.
     pub(crate) fn heal_unclustered_faces_async(self: &Arc<Self>) {
         let core = Arc::clone(self);
@@ -464,7 +548,7 @@ impl Core {
                 .count_unclustered_faces()
                 .unwrap_or(0);
             if pending > 0 {
-                if let Ok(assigned) = core.cluster_faces(0.58) {
+                if let Ok(assigned) = core.cluster_faces(DEFAULT_FACE_THRESHOLD) {
                     if assigned > 0 {
                         core.emit(Event::LibraryChanged);
                     }

@@ -7,6 +7,10 @@ export default defineConfig({
   server: {
     port: 1421,
     strictPort: true,
+    watch: {
+      // Prevent Vite's file watcher from scanning Rust build artifacts and huge target/ directories.
+      ignored: ["**/target/**", "**/src-tauri/**", "**/crates/**", "**/dist/**"],
+    },
   },
   clearScreen: false,
   build: {

@@ -214,6 +214,88 @@ async fn drag_media(window: tauri::WebviewWindow, state: tauri::State<'_, AppSta
     dropped.await.map_err(|e| e.to_string())?
 }
 
+#[cfg(windows)]
+fn is_chinese_windows() -> bool {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetUserDefaultUILanguage() -> u16;
+    }
+    // Primary language ID 0x04 = LANG_CHINESE (zh-CN, zh-TW, zh-HK, zh-SG)
+    (unsafe { GetUserDefaultUILanguage() } & 0x03ff) == 0x04
+}
+
+#[cfg(windows)]
+fn shortcut_targets_our_exe(lnk: &std::path::Path, exe_name: &str) -> bool {
+    let Ok(bytes) = std::fs::read(lnk) else {
+        return false;
+    };
+    let lower_ascii: Vec<u8> = exe_name.to_ascii_lowercase().into_bytes();
+    let lower_bytes: Vec<u8> = bytes.iter().map(|b| b.to_ascii_lowercase()).collect();
+    if lower_bytes.windows(lower_ascii.len()).any(|w| w == lower_ascii.as_slice()) {
+        return true;
+    }
+    // Also check UTF-16LE encoding inside Windows Shell Link binary
+    let utf16_le: Vec<u8> = exe_name
+        .to_ascii_lowercase()
+        .encode_utf16()
+        .flat_map(|u| u.to_le_bytes())
+        .collect();
+    let mut lowered_u16 = bytes.clone();
+    for pair in lowered_u16.chunks_exact_mut(2) {
+        if pair[1] == 0 && pair[0].is_ascii_uppercase() {
+            pair[0] = pair[0].to_ascii_lowercase();
+        }
+    }
+    lowered_u16.windows(utf16_le.len()).any(|w| w == utf16_le.as_slice())
+}
+
+/// Rename existing Desktop / Start Menu shortcuts targeting our executable so Chinese mode uses
+/// `小柴相册.lnk` and English mode uses `ShibaPix.lnk`.
+#[cfg(windows)]
+fn sync_windows_shortcuts(chinese: bool) {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let Some(exe_name) = exe.file_name().and_then(|n| n.to_str()) else { return };
+    let (from_name, to_name) = if chinese {
+        ("ShibaPix.lnk", "小柴相册.lnk")
+    } else {
+        ("小柴相册.lnk", "ShibaPix.lnk")
+    };
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(profile) = std::env::var_os("USERPROFILE") {
+        let base = std::path::PathBuf::from(profile);
+        dirs.push(base.join("Desktop"));
+        dirs.push(base.join("OneDrive").join("Desktop"));
+    }
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        let programs = std::path::PathBuf::from(appdata)
+            .join("Microsoft")
+            .join("Windows")
+            .join("Start Menu")
+            .join("Programs");
+        dirs.push(programs.join("ShibaPix"));
+        dirs.push(programs);
+    }
+    for dir in dirs {
+        let src = dir.join(from_name);
+        let dst = dir.join(to_name);
+        if src.is_file() && !dst.exists() && shortcut_targets_our_exe(&src, exe_name) {
+            let _ = std::fs::rename(&src, &dst);
+        }
+    }
+}
+
+#[tauri::command]
+fn sync_app_identity(window: tauri::WebviewWindow, chinese: bool, title: String) -> Result<(), String> {
+    let _ = window.set_title(&title);
+    #[cfg(windows)]
+    {
+        std::thread::spawn(move || sync_windows_shortcuts(chinese));
+    }
+    #[cfg(not(windows))]
+    let _ = chinese;
+    Ok(())
+}
+
 fn bring_to_front(app: &tauri::AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.unminimize();
@@ -223,13 +305,6 @@ fn bring_to_front(app: &tauri::AppHandle) {
 }
 
 pub fn run() {
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .try_init();
-
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             bring_to_front(app);
@@ -258,6 +333,9 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_decorations(false);
+                if is_chinese_windows() {
+                    let _ = window.set_title("小柴相册");
+                }
             }
             if let Some(window) = app.get_webview_window("main") {
                 center_on_screen(&window);
@@ -267,9 +345,14 @@ pub fn run() {
                 Some(dir) => dir,
                 None => app.path().app_local_data_dir()?,
             };
+            shibapix_core::logs::init_logging(&local_dir);
+            tracing::info!(data_dir = %local_dir.display(), "ShibaPix starting");
             // Enter Tauri's Tokio runtime so background task queue worker can spawn cleanly
             let core = tauri::async_runtime::block_on(async { Core::open(local_dir) })
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| {
+                    tracing::error!("ShibaPix core failed to initialize: {e}");
+                    e.to_string()
+                })?;
             tracing::info!("ShibaPix core initialized");
 
             let handle = app.handle().clone();
@@ -296,6 +379,7 @@ pub fn run() {
             drag_media,
             save_text_file,
             save_image_file,
+            sync_app_identity,
             updater_supported,
             update_needs_password
         ])

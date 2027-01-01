@@ -80,6 +80,8 @@ pub struct MediaItem {
     pub focal_length: Option<String>,
     pub gps_lat: Option<f64>,
     pub gps_lon: Option<f64>,
+    #[serde(default)]
+    pub location_name: Option<String>,
     pub video_codec: Option<String>,
     pub audio_codec: Option<String>,
     pub bitrate: Option<i64>,
@@ -150,6 +152,8 @@ pub struct GeoMediaPoint {
     pub taken_at: i64,
     pub gps_lat: f64,
     pub gps_lon: f64,
+    #[serde(default)]
+    pub location_name: Option<String>,
     pub width: i32,
     pub height: i32,
     pub is_favorite: bool,
@@ -169,6 +173,16 @@ pub struct Album {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PersonGroup {
+    pub id: String,
+    pub name: String,
+    pub sort_order: i64,
+    pub collapsed: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Person {
     pub id: String,
     pub name: String,
@@ -176,6 +190,8 @@ pub struct Person {
     pub face_count: i64,
     pub media_count: i64,
     pub is_hidden: bool,
+    #[serde(default)]
+    pub group_id: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }

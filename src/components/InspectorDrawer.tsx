@@ -16,7 +16,7 @@ import {
   type Sighting,
   type StorageLocation,
 } from "../lib/api";
-import { formatDateTime } from "../lib/format";
+import { formatDateTime, formatLocation } from "../lib/format";
 import { useLang, useT } from "../lib/i18n";
 import { formatDuration, formatSize, revealInDir } from "../lib/platform";
 import { useUi } from "../lib/store";
@@ -260,7 +260,12 @@ export function InspectorDrawer({
                 {t("inspector.location")}
               </div>
               <div className="text-[12px]">
-                <div className="tabular font-mono text-[11.5px] text-fg-2">
+                {formatLocation(item.location_name, lang) && (
+                  <div className="mb-0.5 font-medium text-fg">
+                    {formatLocation(item.location_name, lang)}
+                  </div>
+                )}
+                <div className="tabular font-mono text-[11.5px] text-fg-3">
                   {item.gps_lat.toFixed(5)}, {item.gps_lon.toFixed(5)}
                 </div>
                 <Button

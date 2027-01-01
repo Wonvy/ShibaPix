@@ -6,14 +6,14 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use shibapix_faces::{DetectedFace, OnnxFaceSession, Seen, detector_path, embedder_path, keep_distinct, pets};
+use shibapix_faces::{DetectedFace, OnnxFaceSession, Seen, keep_distinct, pets, semantic};
 use shibapix_media::thumbs::{decode_image_any, save_face_crop};
 use shibapix_media::video;
 use shibapix_store::{NewFace, PetWork, StorageKind};
 use uuid::Uuid;
 
 use crate::indexer::is_online;
-use crate::{Core, Event, Result, VIDEO_DIM};
+use crate::{Core, DEFAULT_FACE_THRESHOLD, Event, Result, VIDEO_DIM};
 
 const BATCH: i64 = 50;
 /// Cluster newly discovered faces incrementally every N faces or every 2 seconds so people appear live.
@@ -29,9 +29,11 @@ impl Core {
     pub(crate) fn auto_recognise_changed(self: &Arc<Self>, on: bool) {
         if on {
             self.pet_scan_stop.store(false, Ordering::SeqCst);
+            self.semantic_scan_stop.store(false, Ordering::SeqCst);
             self.recognise_new();
         } else if self.recognising.load(Ordering::SeqCst) {
             self.pet_scan_stop.store(true, Ordering::SeqCst);
+            self.semantic_scan_stop.store(true, Ordering::SeqCst);
         }
     }
 
@@ -54,7 +56,7 @@ impl Core {
 
     fn recognise_waiting(&self) -> Result<()> {
         if self.reader.lock().unwrap().count_unclustered_faces()? > 0 {
-            if self.cluster_faces(0.58)? > 0 {
+            if self.cluster_faces(DEFAULT_FACE_THRESHOLD)? > 0 {
                 self.emit(Event::LibraryChanged);
             }
         }
@@ -63,15 +65,28 @@ impl Core {
         }
         // Videos that cannot be opened keep waiting for a decoder.
         let more_than_broken = |waiting: i64| waiting > self.unplayable.lock().unwrap().len() as i64;
-        let has_models = detector_path(&self.data_dir).is_file() && embedder_path(&self.data_dir).is_file();
-        if has_models && more_than_broken(self.count_faces_waiting()?) {
+        let has_models = shibapix_faces::model_status(&self.data_dir).ready;
+        let faces_waiting = self.count_faces_waiting()?;
+        if has_models && more_than_broken(faces_waiting) {
+            tracing::info!(waiting = faces_waiting, "Auto-scanning newly imported photos for faces");
             self.scan_faces(true)?;
         }
         let waiting = self.reader.lock().unwrap().count_pet_work()?;
         // Whoever pressed stop does not want it to start again by itself.
         let stopped = self.pet_scan_stop.load(Ordering::SeqCst);
         if pets::model_status(&self.data_dir).ready && !stopped && self.auto_recognise() && more_than_broken(waiting) {
+            tracing::info!(waiting, "Auto-scanning newly imported photos for pets");
             self.run_pet_scan(true);
+        }
+        let semantic_waiting = self.reader.lock().unwrap().count_semantic_work()?;
+        let semantic_stopped = self.semantic_scan_stop.load(Ordering::SeqCst);
+        if semantic::model_status(&self.data_dir).visual_ready
+            && !semantic_stopped
+            && self.auto_recognise()
+            && semantic_waiting > 0
+        {
+            tracing::info!(waiting = semantic_waiting, "Auto-indexing newly imported photos for semantic search");
+            self.run_semantic_scan();
         }
         Ok(())
     }
@@ -109,6 +124,9 @@ impl Core {
         let (mut processed, mut faces_found, mut unreadable) = (0, 0, 0);
         let mut unclustered_faces = 0usize;
         let mut last_cluster: Option<Instant> = None;
+        if total > 0 {
+            progress(0, 0, false);
+        }
 
         'storages: for storage in storages.iter().filter(|s| s.enabled && s.kind != StorageKind::R2) {
             let root = Path::new(&storage.root_path);
@@ -146,7 +164,7 @@ impl Core {
                         || (unclustered_faces > 0
                             && last_cluster.map_or(true, |t| t.elapsed() >= CLUSTER_INTERVAL));
                     if should_cluster {
-                        if self.cluster_faces(0.58)? > 0 {
+                        if self.cluster_faces(DEFAULT_FACE_THRESHOLD)? > 0 {
                             self.emit(Event::LibraryChanged);
                         }
                         unclustered_faces = 0;
@@ -159,7 +177,7 @@ impl Core {
             }
         }
         if unclustered_faces > 0 || !auto || self.reader.lock().unwrap().count_unclustered_faces()? > 0 {
-            self.cluster_faces(0.58)?;
+            self.cluster_faces(DEFAULT_FACE_THRESHOLD)?;
         }
         if unreadable > 0 && !auto {
             self.emit(Event::VideosUnreadable { count: unreadable });

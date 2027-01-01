@@ -1,10 +1,13 @@
-import { Activity, Clapperboard, Cloud, CopyCheck, Film, FolderHeart, FolderPlus, HardDrive, Heart, Images, Keyboard, MapPin, Minimize2, PanelLeftClose, PanelLeftOpen, PawPrint, Server, Settings, Smartphone, Trash2, Users } from "lucide-react";
-import type { Job, SpaceStats, StorageLocation } from "../lib/api";
+import { Activity, Clapperboard, Cloud, Copy, CopyCheck, Film, FolderHeart, FolderPlus, HardDrive, Heart, Images, Keyboard, MapPin, Minimize2, PanelLeftClose, PanelLeftOpen, PawPrint, Server, Settings, Smartphone, Trash2, Users } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { api, type Job, type LanStatus, type SpaceStats, type StorageLocation } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { hasInsetTitlebar } from "../lib/platform";
 import { type ActiveView, useUi } from "../lib/store";
+import { QrCode } from "./PhoneDialog";
+import { toast } from "./Toast";
 import { UpdateButton } from "./UpdateDialog";
-import { cx, ICON, IconButton, Tip } from "./ui";
+import { Button, cx, ICON, IconButton, Spinner, Tip } from "./ui";
 
 interface NavRailProps {
   storages: StorageLocation[];
@@ -77,7 +80,7 @@ export function NavRail({
           <div className="flex items-center gap-2 overflow-hidden" data-tauri-drag-region>
             <img
               src="/app-logo.png"
-              alt="ShibaPix"
+              alt={t("app.name")}
               draggable={false}
               className="size-6 shrink-0 object-contain"
             />
@@ -246,23 +249,7 @@ export function NavRail({
             </>
           )}
         </button>
-        <button
-          type="button"
-          onClick={() => useUi.getState().setPhoneOpen(true)}
-          title={collapsed ? t("phone.title") : undefined}
-          className={cx(
-            "flex h-8 items-center gap-2.5 rounded-lg px-2 text-[12.5px] text-fg-2 transition-colors hover:bg-hover hover:text-fg",
-            collapsed && "justify-center px-0",
-          )}
-        >
-          <Smartphone size={15} className={cx("shrink-0", phoneRunning && "text-accent")} />
-          {!collapsed && (
-            <>
-              <span className="min-w-0 flex-1 truncate text-left">{t("phone.title")}</span>
-              {phoneRunning && <span className="text-[11px] font-medium text-accent">{t("phone.on")}</span>}
-            </>
-          )}
-        </button>
+        <PhoneHoverButton collapsed={collapsed} phoneRunning={phoneRunning} />
         <button
           type="button"
           onClick={() => useUi.getState().setShortcutsOpen(true)}
@@ -288,5 +275,177 @@ export function NavRail({
         </button>
       </div>
     </aside>
+  );
+}
+
+/** Phone access nav button with an instant hover QR popover (always floats above Map/Gallery). */
+function PhoneHoverButton({ collapsed, phoneRunning }: { collapsed: boolean; phoneRunning: boolean }) {
+  const t = useT();
+  const phoneOpen = useUi((s) => s.phoneOpen);
+  const setPhoneOpen = useUi((s) => s.setPhoneOpen);
+  const setPhoneRunning = useUi((s) => s.setPhoneRunning);
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const enterTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const leaveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  const [hovered, setHovered] = useState(false);
+  const [pos, setPos] = useState<{ left: number; bottom: number } | null>(null);
+  const [status, setStatus] = useState<LanStatus | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [starting, setStarting] = useState(false);
+
+  const clearTimers = () => {
+    clearTimeout(enterTimer.current);
+    clearTimeout(leaveTimer.current);
+  };
+
+  useEffect(() => clearTimers, []);
+
+  useEffect(() => {
+    if (phoneOpen) setHovered(false);
+  }, [phoneOpen]);
+
+  const openPopover = () => {
+    clearTimers();
+    if (phoneOpen) return;
+    enterTimer.current = setTimeout(() => {
+      const rect = btnRef.current?.getBoundingClientRect();
+      if (rect) {
+        setPos({
+          left: rect.right + 10,
+          bottom: Math.max(12, window.innerHeight - rect.bottom),
+        });
+      }
+      setHovered(true);
+      setLoading(true);
+      void api
+        .lanStatus()
+        .then((next) => {
+          setStatus(next);
+          setPhoneRunning(next.running);
+        })
+        .catch(() => {})
+        .finally(() => setLoading(false));
+    }, 120);
+  };
+
+  const scheduleClose = () => {
+    clearTimers();
+    leaveTimer.current = setTimeout(() => setHovered(false), 180);
+  };
+
+  const startFromHover = async () => {
+    setStarting(true);
+    try {
+      const next = await api.lanStart();
+      setStatus(next);
+      setPhoneRunning(next.running);
+    } catch (err) {
+      toast(String(err), "error");
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  const addr = status?.addresses[0];
+
+  return (
+    <div onMouseEnter={openPopover} onMouseLeave={scheduleClose}>
+      <button
+        ref={btnRef}
+        type="button"
+        onClick={() => {
+          setHovered(false);
+          setPhoneOpen(true);
+        }}
+        title={collapsed ? t("phone.title") : undefined}
+        className={cx(
+          "flex h-8 w-full items-center gap-2.5 rounded-lg px-2 text-[12.5px] text-fg-2 transition-colors hover:bg-hover hover:text-fg",
+          collapsed && "justify-center px-0",
+        )}
+      >
+        <Smartphone size={15} className={cx("shrink-0", phoneRunning && "text-accent")} />
+        {!collapsed && (
+          <>
+            <span className="min-w-0 flex-1 truncate text-left">{t("phone.title")}</span>
+            {phoneRunning && <span className="text-[11px] font-medium text-accent">{t("phone.on")}</span>}
+          </>
+        )}
+      </button>
+
+      {hovered && !phoneOpen && pos && (
+        <div
+          onMouseEnter={clearTimers}
+          onMouseLeave={scheduleClose}
+          style={{ left: pos.left, bottom: pos.bottom }}
+          className="anim-fade fixed z-[65] w-60 rounded-2xl border border-line bg-surface p-3.5 shadow-pop"
+        >
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <span className="text-[12.5px] font-semibold text-fg">{t("phone.title")}</span>
+            {status?.running && (
+              <span className="tabular text-[11px] text-accent">{t("phone.devices", { n: status.devices })}</span>
+            )}
+          </div>
+
+          {loading && !status ? (
+            <div className="flex justify-center py-8 text-fg-3">
+              <Spinner size={16} />
+            </div>
+          ) : status?.running && addr ? (
+            <div className="space-y-2.5">
+              <div className="mx-auto w-44">
+                <QrCode rows={addr.qr} label={t("phone.scan")} />
+              </div>
+              <p className="text-center text-[11.5px] text-fg-2">{t("phone.scan")}</p>
+              <div className="flex items-center gap-1.5">
+                <span className="tabular min-w-0 flex-1 truncate text-[11px] text-fg-3" title={addr.url}>
+                  {addr.ip}
+                </span>
+                <IconButton
+                  label={t("phone.copy")}
+                  onClick={() =>
+                    void navigator.clipboard.writeText(addr.url).then(
+                      () => toast(t("phone.copied")),
+                      (err) => toast(String(err), "error"),
+                    )
+                  }
+                >
+                  <Copy size={13} />
+                </IconButton>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setHovered(false);
+                    setPhoneOpen(true);
+                  }}
+                >
+                  {t("phone.hoverSettings")}
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              <p className="text-[12px] leading-relaxed text-fg-3">{t("phone.intro")}</p>
+              <div className="flex items-center gap-1.5">
+                <Button size="sm" variant="primary" className="flex-1" busy={starting} onClick={() => void startFromHover()}>
+                  <Smartphone size={13} /> {t("phone.hoverStart")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setHovered(false);
+                    setPhoneOpen(true);
+                  }}
+                >
+                  {t("phone.hoverSettings")}
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
   );
 }

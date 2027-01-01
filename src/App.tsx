@@ -1,33 +1,46 @@
 import * as Tooltip from "@radix-ui/react-tooltip";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AddStorageDialog } from "./components/AddStorageDialog";
 import { AlbumsView } from "./components/AlbumsView";
 import { BatchDialogs, type BatchModalState } from "./components/BatchDialogs";
-import { CompressView } from "./components/CompressView";
-import { DuplicatesView } from "./components/DuplicatesView";
+import { ImportDialog } from "./components/ImportDialog";
 import { InspectorDrawer } from "./components/InspectorDrawer";
 import { Lightbox } from "./components/Lightbox";
-import { MapView } from "./components/MapView";
 import { NavRail } from "./components/NavRail";
 import { PeopleView } from "./components/PeopleView";
 import { type PetScan, PetsView } from "./components/PetsView";
 import { PhoneDialog } from "./components/PhoneDialog";
-import { SettingsDialog } from "./components/SettingsDialog";
-import { ShortcutsDialog } from "./components/ShortcutsDialog";
 import { Slideshow } from "./components/Slideshow";
-import { StorageView } from "./components/StorageView";
-import { EditDialog } from "./components/EditDialog";
-import { StudioDialog } from "./components/StudioDialog";
-import { ImportDialog } from "./components/ImportDialog";
 import { TaskQueueDrawer } from "./components/TaskQueueDrawer";
 import { TimelineView } from "./components/TimelineView";
 import { toast, ToastHost } from "./components/Toast";
-import { TrashView } from "./components/TrashView";
 import { TopBar } from "./components/TopBar";
-import { isPageShortcut } from "./components/ui";
+import { isPageShortcut, Spinner } from "./components/ui";
 import { UpdateDialog, UpdateNotice } from "./components/UpdateDialog";
-import { VlogTargetDialog, VlogView } from "./components/VlogView";
 import { WindowControls } from "./components/WindowControls";
+
+// Lazy-load secondary views & heavy dialogs (Leaflet map, Vlog editor, Studio, Editor, Settings)
+// to keep the initial gallery bundle lean and fast on cold start.
+const MapView = lazy(() => import("./components/MapView").then((m) => ({ default: m.MapView })));
+const VlogView = lazy(() => import("./components/VlogView").then((m) => ({ default: m.VlogView })));
+const VlogTargetDialog = lazy(() => import("./components/VlogView").then((m) => ({ default: m.VlogTargetDialog })));
+const CompressView = lazy(() => import("./components/CompressView").then((m) => ({ default: m.CompressView })));
+const DuplicatesView = lazy(() => import("./components/DuplicatesView").then((m) => ({ default: m.DuplicatesView })));
+const TrashView = lazy(() => import("./components/TrashView").then((m) => ({ default: m.TrashView })));
+const StorageView = lazy(() => import("./components/StorageView").then((m) => ({ default: m.StorageView })));
+const StudioDialog = lazy(() => import("./components/StudioDialog").then((m) => ({ default: m.StudioDialog })));
+const EditDialog = lazy(() => import("./components/EditDialog").then((m) => ({ default: m.EditDialog })));
+const SettingsDialog = lazy(() => import("./components/SettingsDialog").then((m) => ({ default: m.SettingsDialog })));
+const ShortcutsDialog = lazy(() => import("./components/ShortcutsDialog").then((m) => ({ default: m.ShortcutsDialog })));
+const ReassignPersonModal = lazy(() =>
+  import("./components/ReassignPersonModal").then((m) => ({ default: m.ReassignPersonModal })),
+);
+
+const ViewFallback = (
+  <div className="flex flex-1 items-center justify-center text-fg-3">
+    <Spinner size={18} />
+  </div>
+);
 import { accentVars, type ResolvedTheme } from "./lib/accent";
 import {
   type Album,
@@ -38,14 +51,15 @@ import {
   type GridItem,
   type Job,
   type Person,
+  type PersonGroup,
   type SpaceStats,
   type StorageLocation,
   subscribeEvents,
 } from "./lib/api";
 import { currentFilter } from "./lib/filters";
-import { useT } from "./lib/i18n";
+import { useLang, useT } from "./lib/i18n";
 import { jobMessage, justOver } from "./lib/jobs";
-import { pickDirectory, pickMediaFiles } from "./lib/platform";
+import { pickDirectory, pickMediaFiles, syncAppIdentity } from "./lib/platform";
 import { useUi } from "./lib/store";
 import { initUpdater } from "./lib/updater";
 
@@ -73,6 +87,7 @@ function useThrottled(fn: () => void, ms: number): () => void {
 
 export function App() {
   const t = useT();
+  const baseLang = useLang();
   const theme = useUi((s) => s.theme);
   const paperGrain = useUi((s) => s.paperGrain);
   const accent = useUi((s) => s.accent);
@@ -89,6 +104,7 @@ export function App() {
   const moreFilters = useUi((s) => s.moreFilters);
   const sort = useUi((s) => s.sort);
   const searchQuery = useUi((s) => s.searchQuery);
+  const semanticSearchMode = useUi((s) => s.semanticSearchMode);
   const navigate = useUi((s) => s.navigate);
   const openLightbox = useUi((s) => s.openLightbox);
   const addStorageOpen = useUi((s) => s.addStorageOpen);
@@ -101,6 +117,9 @@ export function App() {
   const studio = useUi((s) => s.studio);
   const editing = useUi((s) => s.editing);
   const openStudio = useUi((s) => s.openStudio);
+  const settingsOpen = useUi((s) => s.settingsOpen);
+  const shortcutsOpen = useUi((s) => s.shortcutsOpen);
+  const phoneOpen = useUi((s) => s.phoneOpen);
 
   const [status, setStatus] = useState<AppStatus | null>(null);
   const [storages, setStorages] = useState<StorageLocation[]>([]);
@@ -108,8 +127,11 @@ export function App() {
   const [items, setItems] = useState<GridItem[]>([]);
   const [albums, setAlbums] = useState<Album[]>([]);
   const [persons, setPersons] = useState<Person[]>([]);
+  const [personGroups, setPersonGroups] = useState<PersonGroup[]>([]);
+  const activePersons = useMemo(() => persons.filter((p) => !p.is_hidden), [persons]);
   const [geoPoints, setGeoPoints] = useState<GeoMediaPoint[]>([]);
   const [mapFocus, setMapFocus] = useState<{ lat: number; lon: number; mediaId?: string } | null>(null);
+  const [mapScopeIds, setMapScopeIds] = useState<string[] | null>(null);
   const [jobs, setJobs] = useState<Job[]>([]);
   /** As of the last look, to notice what ended since. */
   const jobsRef = useRef<Job[] | null>(null);
@@ -125,6 +147,9 @@ export function App() {
     facesFound: 0,
   });
   const [petScan, setPetScan] = useState<PetScan | null>(null);
+  const [semanticScan, setSemanticScan] = useState<{ processed: number; total: number } | null>(null);
+  const [semanticRankIds, setSemanticRankIds] = useState<string[] | null>(null);
+  const [semanticSearching, setSemanticSearching] = useState(false);
   const [libraryVersion, setLibraryVersion] = useState(0);
   const [modelDownload, setModelDownload] = useState({
     active: false,
@@ -133,6 +158,7 @@ export function App() {
   });
   const [vlogIds, setVlogIds] = useState<string[] | null>(null);
   const [batchModal, setBatchModal] = useState<BatchModalState>(null);
+  const [reassignIds, setReassignIds] = useState<string[] | null>(null);
 
   // Sync ShibaPost theme, paper grain, and contrast-safe accent tokens to <html>
   useEffect(() => {
@@ -156,6 +182,12 @@ export function App() {
     return () => mq.removeEventListener("change", apply);
   }, [theme, paperGrain, accent]);
 
+  // Sync window title, HTML lang, and Windows Desktop/Start Menu shortcut name with UI language.
+  const appName = t("app.name");
+  useEffect(() => {
+    void syncAppIdentity(baseLang === "zh", appName);
+  }, [baseLang, appName]);
+
   // Looks for ffmpeg & co. on every call, so only on start and when settings or the queue change.
   const refreshStatus = useCallback(() => {
     void api.status().then(setStatus).catch(console.error);
@@ -167,11 +199,12 @@ export function App() {
 
   const refreshMetadata = useCallback(async () => {
     try {
-      const [sts, sp, alb, prs, jbs, counts] = await Promise.all([
+      const [sts, sp, alb, prs, grps, jbs, counts] = await Promise.all([
         api.listStorages(),
         api.spaceStats(),
         api.listAlbums(),
-        api.listPersons(),
+        api.listPersons(true),
+        api.listPersonGroups(),
         api.listJobs(200),
         api.categoryCounts(activeStorageId),
       ]);
@@ -179,6 +212,7 @@ export function App() {
       setStats(sp);
       setAlbums(alb);
       setPersons(prs);
+      setPersonGroups(grps);
       jobsRef.current ??= jbs;
       setJobs(jbs);
       setCategoryCounts(counts);
@@ -200,7 +234,7 @@ export function App() {
       categoryFilter,
       ratingFilter,
       moreFilters,
-      searchQuery,
+      searchQuery: semanticSearchMode ? "" : searchQuery,
     }),
     [
       activeView,
@@ -215,6 +249,7 @@ export function App() {
       ratingFilter,
       moreFilters,
       searchQuery,
+      semanticSearchMode,
     ],
   );
   const lastRaw = useRef<string | undefined>(undefined);
@@ -292,7 +327,40 @@ export function App() {
   }, 500);
   useEffect(() => {
     if (activeView === "map") refreshGeo();
+    else setMapScopeIds(null);
   }, [activeView, refreshGeo]);
+
+  // Debounced offline semantic search (Chinese-CLIP text -> image similarity ranking)
+  useEffect(() => {
+    const q = searchQuery.trim();
+    if (!semanticSearchMode || !q) {
+      setSemanticRankIds(null);
+      setSemanticSearching(false);
+      return;
+    }
+    let alive = true;
+    setSemanticSearching(true);
+    const timer = setTimeout(() => {
+      void api
+        .semanticSearch(q, 200, 0.2)
+        .then((hits) => {
+          if (!alive) return;
+          setSemanticRankIds(hits.map((h) => h.id));
+        })
+        .catch((err) => {
+          if (!alive) return;
+          setSemanticRankIds([]);
+          toast(String(err), "error");
+        })
+        .finally(() => {
+          if (alive) setSemanticSearching(false);
+        });
+    }, 280);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [semanticSearchMode, searchQuery]);
 
   // Subscribe to real-time Rust Core events
   useEffect(() => {
@@ -330,6 +398,10 @@ export function App() {
         setPetScan(ev.done ? null : { processed: ev.processed, total: ev.total, found: ev.found });
         if (ev.error) toast(ev.error, "error");
         if (ev.done) onLibraryChanged();
+      } else if (ev.type === "semantic_scan_progress") {
+        setSemanticScan(ev.done ? null : { processed: ev.processed, total: ev.total });
+        if (ev.error) toast(ev.error, "error");
+        if (ev.done) onLibraryChanged();
       } else if (ev.type === "model_download_progress") {
         const pct = ev.total ? Math.min(100, Math.round((ev.downloaded / ev.total) * 100)) : 0;
         setModelDownload({ active: pct < 100, model: ev.model, percent: pct });
@@ -355,7 +427,9 @@ export function App() {
         ? t("scan.faces", { n: faceScan.processed, total: faceScan.total })
         : petScan && petScan.total > 0
           ? t("scan.pets", { n: petScan.processed, total: petScan.total })
-          : null;
+          : semanticScan && semanticScan.total > 0
+            ? t("scan.semantic", { n: semanticScan.processed, total: semanticScan.total })
+            : null;
 
   // Quick Add Local Folder (Reference mode — one click!)
   const handleQuickAddLocalFolder = async () => {
@@ -465,6 +539,69 @@ export function App() {
     }
   };
 
+  const activeAlbumObj = useMemo(
+    () => (activeView === "albums" && activeAlbumId ? albums.find((a) => a.id === activeAlbumId) ?? null : null),
+    [activeView, activeAlbumId, albums],
+  );
+  const activePersonObj = useMemo(
+    () => (activeView === "people" && activePersonId ? persons.find((p) => p.id === activePersonId) ?? null : null),
+    [activeView, activePersonId, persons],
+  );
+
+  const handleRemoveFromAlbum = async (ids: string[]) => {
+    if (!activeAlbumObj || ids.length === 0) return;
+    try {
+      await api.removeFromAlbum(activeAlbumObj.id, ids);
+      toast(t("albums.removedDone", { n: ids.length }));
+      clearSelection();
+      refreshAll();
+    } catch (err) {
+      toast(String(err), "error");
+    }
+  };
+
+  const handleSetAlbumCover = async (mediaId: string) => {
+    if (!activeAlbumObj) return;
+    try {
+      await api.setAlbumCover(activeAlbumObj.id, mediaId);
+      toast(t("albums.coverUpdated"));
+      refreshMetadata();
+    } catch (err) {
+      toast(String(err), "error");
+    }
+  };
+
+  const handleUnassignPersonMedia = async (ids: string[]) => {
+    if (!activePersonObj || ids.length === 0) return;
+    try {
+      await api.unassignPersonMedia(activePersonObj.id, ids);
+      toast(t("people.unassignDone", { n: ids.length }));
+      clearSelection();
+      refreshAll();
+    } catch (err) {
+      toast(String(err), "error");
+    }
+  };
+
+  const handleFindSimilar = async (mediaId: string) => {
+    if (!status?.semantic_models?.visual_ready) {
+      toast(t("semantic.needModels"));
+      useUi.getState().openSettings(true, "faces");
+      return;
+    }
+    try {
+      const hits = await api.semanticSimilar(mediaId, 60, 0.55);
+      if (hits.length === 0) {
+        toast(t("semantic.noSimilar"));
+        return;
+      }
+      useUi.getState().showPhotos([mediaId, ...hits.map((h) => h.id)]);
+      toast(t("semantic.similarFound", { n: hits.length }));
+    } catch (err) {
+      toast(String(err), "error");
+    }
+  };
+
   const showGalleryControls =
     activeView === "timeline" ||
     activeView === "favorites" ||
@@ -505,13 +642,29 @@ export function App() {
     }
   }, [activeView, activeStorageId, storages, t]);
 
+  const displayedItems = useMemo(() => {
+    if (!semanticSearchMode || semanticRankIds === null) return items;
+    if (semanticRankIds.length === 0) return [];
+    const byId = new Map(items.map((m) => [m.id, m]));
+    return semanticRankIds.map((id) => byId.get(id)).filter((m): m is GridItem => Boolean(m));
+  }, [items, semanticSearchMode, semanticRankIds]);
+
   const editedItem = useMemo(() => (editing ? items.find((m) => m.id === editing) : undefined), [editing, items]);
+
+  const lightboxItems = useMemo(() => {
+    if (activeView !== "map" || !mapScopeIds || mapScopeIds.length === 0) return displayedItems;
+    const byId = new Map(items.map((m) => [m.id, m]));
+    const scoped = mapScopeIds.map((id) => byId.get(id)).filter((m): m is GridItem => Boolean(m));
+    return scoped.length > 0 ? scoped : displayedItems;
+  }, [activeView, mapScopeIds, items, displayedItems]);
 
   const galleryElement = (
     <TimelineView
-      items={items}
+      items={displayedItems}
       loading={loading}
       hasStorages={storages.length > 0}
+      activeAlbum={activeAlbumObj}
+      activePerson={activePersonObj}
       onQuickAddLocal={() => void handleQuickAddLocalFolder()}
       onOpenAddStorage={() => setAddStorageOpen(true)}
       onToggleFavorite={(ids, fav) => void handleToggleFavorite(ids, fav)}
@@ -519,6 +672,11 @@ export function App() {
       onRate={(ids, rating) => void handleRate(ids, rating)}
       onOpenStudio={openStudio}
       onPlay={(ids) => startSlideshow(ids)}
+      onRemoveFromAlbum={(ids) => void handleRemoveFromAlbum(ids)}
+      onSetAlbumCover={(id) => void handleSetAlbumCover(id)}
+      onUnassignPersonMedia={(ids) => void handleUnassignPersonMedia(ids)}
+      onReassignPersonMedia={(ids) => setReassignIds(ids)}
+      onFindSimilar={(id) => void handleFindSimilar(id)}
     />
   );
 
@@ -541,16 +699,18 @@ export function App() {
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <TopBar
             title={topTitle}
-            count={showGalleryControls ? items.length : undefined}
+            count={showGalleryControls ? displayedItems.length : undefined}
             showGalleryControls={showGalleryControls}
             scanning={scan !== null}
             activity={activity}
             categoryCounts={categoryCounts}
+            semanticReady={Boolean(status?.semantic_models?.ready)}
+            semanticSearching={semanticSearching}
             onPlay={() => {
               const { selectedIds } = useUi.getState();
               startSlideshow(selectedIds.length > 1 ? selectedIds : null);
             }}
-            canPlay={items.length > 0}
+            canPlay={displayedItems.length > 0}
             onRescan={() => {
               if (activeStorageId) void api.scanStorage(activeStorageId);
               else void api.scanAllStorages();
@@ -576,6 +736,7 @@ export function App() {
             ) : activeView === "people" ? (
               <PeopleView
                 persons={persons}
+                groups={personGroups}
                 activePersonId={activePersonId}
                 modelStatus={status?.face_models ?? null}
                 faceScan={faceScan}
@@ -600,32 +761,48 @@ export function App() {
                 {galleryElement}
               </PetsView>
             ) : activeView === "map" ? (
-              <MapView
-                points={geoPoints}
-                focusCoord={mapFocus}
-                onClearFocus={() => setMapFocus(null)}
-                onOpenLightbox={(id) => openLightbox(id)}
-              />
+              <Suspense fallback={ViewFallback}>
+                <MapView
+                  points={geoPoints}
+                  focusCoord={mapFocus}
+                  onClearFocus={() => setMapFocus(null)}
+                  onOpenLightbox={(id, scope) => {
+                    setMapScopeIds(scope ?? null);
+                    openLightbox(id);
+                  }}
+                />
+              </Suspense>
             ) : activeView === "vlog" ? (
-              <VlogView jobs={jobs} version={libraryVersion} />
+              <Suspense fallback={ViewFallback}>
+                <VlogView jobs={jobs} version={libraryVersion} />
+              </Suspense>
             ) : activeView === "compress" ? (
-              <CompressView
-                items={items}
-                jobs={jobs}
-                status={status}
-                onRefresh={refreshAll}
-                onOpenCompare={(id) => openLightbox(id, true)}
-              />
+              <Suspense fallback={ViewFallback}>
+                <CompressView
+                  items={items}
+                  jobs={jobs}
+                  status={status}
+                  categoryCounts={categoryCounts}
+                  onRefresh={refreshAll}
+                  onOpenCompare={(id) => openLightbox(id, true)}
+                />
+              </Suspense>
             ) : activeView === "duplicates" ? (
-              <DuplicatesView onRefreshLibrary={refreshAll} />
+              <Suspense fallback={ViewFallback}>
+                <DuplicatesView onRefreshLibrary={refreshAll} />
+              </Suspense>
             ) : activeView === "trash" ? (
-              <TrashView onRefreshLibrary={refreshAll} />
+              <Suspense fallback={ViewFallback}>
+                <TrashView onRefreshLibrary={refreshAll} />
+              </Suspense>
             ) : activeView === "storage" ? (
-              <StorageView
-                stats={stats}
-                onAddStorage={() => setAddStorageOpen(true)}
-                onRefresh={refreshAll}
-              />
+              <Suspense fallback={ViewFallback}>
+                <StorageView
+                  stats={stats}
+                  onAddStorage={() => setAddStorageOpen(true)}
+                  onRefresh={refreshAll}
+                />
+              </Suspense>
             ) : (
               galleryElement
             )}
@@ -649,8 +826,8 @@ export function App() {
 
         {/* Full-screen Immersive Lightbox */}
         <Lightbox
-          items={items}
-          persons={persons}
+          items={lightboxItems}
+          persons={activePersons}
           onToggleFavorite={(ids, fav) => void handleToggleFavorite(ids, fav)}
           onRate={(ids, rating) => void handleRate(ids, rating)}
           onDelete={(ids) => void handleBatchAction("delete", ids)}
@@ -658,18 +835,39 @@ export function App() {
         />
 
         {slideshow && items.length > 0 && <Slideshow items={items} />}
-        {studio && <StudioDialog items={items} />}
-        {editedItem && (
-          <EditDialog
-            key={editedItem.id}
-            item={editedItem}
-            onSaved={() => {
-              // Draw everything anew, since an edited photo keeps its id.
-              lastRaw.current = undefined;
-              refreshAll();
-            }}
-          />
-        )}
+        <Suspense fallback={null}>
+          {studio && <StudioDialog items={items} />}
+          {editedItem && (
+            <EditDialog
+              key={editedItem.id}
+              item={editedItem}
+              onSaved={() => {
+                // Draw everything anew, since an edited photo keeps its id.
+                lastRaw.current = undefined;
+                refreshAll();
+              }}
+            />
+          )}
+          {vlogIds && <VlogTargetDialog ids={vlogIds} onClose={() => setVlogIds(null)} />}
+          {settingsOpen && (
+            <SettingsDialog status={status} modelDownload={modelDownload} onRefreshStatus={refreshStatus} />
+          )}
+          {shortcutsOpen && <ShortcutsDialog />}
+          {phoneOpen && <PhoneDialog />}
+          {reassignIds && activePersonObj && (
+            <ReassignPersonModal
+              open
+              fromPerson={activePersonObj}
+              mediaIds={reassignIds}
+              persons={persons}
+              onClose={() => setReassignIds(null)}
+              onDone={() => {
+                clearSelection();
+                refreshAll();
+              }}
+            />
+          )}
+        </Suspense>
 
         {/* Dialogs & Overlays */}
         <AddStorageDialog
@@ -677,7 +875,6 @@ export function App() {
           onClose={() => setAddStorageOpen(false)}
           onAdded={refreshAll}
         />
-        {vlogIds && <VlogTargetDialog ids={vlogIds} onClose={() => setVlogIds(null)} />}
         <BatchDialogs
           modal={batchModal}
           items={items}
@@ -700,9 +897,6 @@ export function App() {
             refreshStatus();
           }}
         />
-        <SettingsDialog status={status} onRefreshStatus={refreshStatus} />
-        <ShortcutsDialog />
-        <PhoneDialog />
         <UpdateNotice currentVersion={status?.version} />
         <UpdateDialog currentVersion={status?.version} />
         <ToastHost />

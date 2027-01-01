@@ -8,7 +8,7 @@ import { toast } from "./Toast";
 import { Button, IconButton, Modal, Select, Switch, TextInput } from "./ui";
 
 /** QR codes need dark dots on a light quiet zone, whatever the theme. */
-function QrCode({ rows, label }: { rows: string[]; label: string }) {
+export function QrCode({ rows, label }: { rows: string[]; label: string }) {
   const size = rows.length + 8;
   const path = rows
     .flatMap((row, y) => [...row].map((dot, x) => (dot === "1" ? `M${x + 4} ${y + 4}h1v1h-1z` : "")))

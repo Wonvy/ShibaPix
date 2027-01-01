@@ -1,16 +1,21 @@
 import {
   CheckCircle2,
   Columns2,
+  Film,
+  Image as ImageIcon,
   Pause,
   Play,
   RotateCcw,
+  Smartphone,
+  Sparkles,
   Trash2,
   TriangleAlert,
 } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   api,
   type AppStatus,
+  type CategoryCounts,
   type ImageCompressOptions,
   type Job,
   type GridItem,
@@ -18,13 +23,18 @@ import {
 } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { formatSize } from "../lib/platform";
+import { useUi } from "../lib/store";
 import { toast } from "./Toast";
 import { Badge, Button, Field, Modal, PageHeader, Select, Slider, Switch } from "./ui";
+
+const LARGE_IMAGE_BYTES = 5 * 1024 * 1024;
+const LARGE_VIDEO_BYTES = 50 * 1024 * 1024;
 
 interface CompressViewProps {
   items: GridItem[];
   jobs: Job[];
   status: AppStatus | null;
+  categoryCounts: CategoryCounts;
   onRefresh: () => void;
   onOpenCompare: (mediaId: string) => void;
 }
@@ -33,10 +43,15 @@ export function CompressView({
   items,
   jobs,
   status,
+  categoryCounts,
   onRefresh,
   onOpenCompare,
 }: CompressViewProps) {
   const t = useT();
+  const navigate = useUi((s) => s.navigate);
+  const clearFilters = useUi((s) => s.clearFilters);
+  const setCategoryFilter = useUi((s) => s.setCategoryFilter);
+  const setQuickSelect = useUi((s) => s.setQuickSelect);
   const [imgOpts, setImgOpts] = useState<ImageCompressOptions>({
     jpeg_quality: 92,
     convert_heic_to_jpeg: true,
@@ -50,6 +65,7 @@ export function CompressView({
     audio_bitrate_kbps: 192,
   });
   const [cleanTarget, setCleanTarget] = useState<{ mediaId: string; jobId: string } | null>(null);
+  const [cleanAllOpen, setCleanAllOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const compressJobs = jobs.filter(
@@ -59,10 +75,44 @@ export function CompressView({
     .filter((j) => j.status === "completed" && j.input_bytes > j.output_bytes && j.output_bytes > 0)
     .reduce((acc, j) => acc + (j.input_bytes - j.output_bytes), 0);
 
-  const enqueueAll = async (kind: "image" | "video") => {
-    const targets = items
-      .filter((m) => m.media_type === kind && !m.has_compressed && !m.original_cleaned)
-      .map((m) => m.id);
+  // Smart cleanup quick-filter buckets computed directly from the library grid.
+  const guide = useMemo(() => {
+    const largeImages = items.filter(
+      (m) =>
+        m.media_type === "image" &&
+        !m.has_compressed &&
+        !m.original_cleaned &&
+        m.size_bytes >= LARGE_IMAGE_BYTES,
+    );
+    const largeVideos = items.filter(
+      (m) =>
+        m.media_type === "video" &&
+        !m.has_compressed &&
+        !m.original_cleaned &&
+        m.size_bytes >= LARGE_VIDEO_BYTES,
+    );
+    const pendingClean = items.filter(
+      (m) => m.has_compressed && !m.original_cleaned && m.compressed_size !== null,
+    );
+    const largeImageBytes = largeImages.reduce((s, m) => s + m.size_bytes, 0);
+    const largeVideoBytes = largeVideos.reduce((s, m) => s + m.size_bytes, 0);
+    const cleanableBytes = pendingClean.reduce(
+      (s, m) => s + Math.max(0, m.size_bytes - (m.compressed_size ?? m.size_bytes)),
+      0,
+    );
+    const screenshots = (categoryCounts.screenshot ?? 0) + (categoryCounts.chat_screenshot ?? 0);
+    return {
+      largeImages,
+      largeImageBytes,
+      largeVideos,
+      largeVideoBytes,
+      pendingClean,
+      cleanableBytes,
+      screenshots,
+    };
+  }, [items, categoryCounts]);
+
+  const enqueueIds = async (targets: string[]) => {
     if (targets.length === 0) {
       toast(t("empty.noMatches"));
       return;
@@ -71,12 +121,49 @@ export function CompressView({
     try {
       await api.enqueueCompress(targets, imgOpts, vidOpts);
       onRefresh();
-      toast(`${targets.length} tasks queued`);
+      toast(t("compress.queuedCount", { n: targets.length }));
     } catch (err) {
       toast(String(err), "error");
     } finally {
       setBusy(false);
     }
+  };
+
+  const enqueueAll = async (kind: "image" | "video") => {
+    const targets = items
+      .filter((m) => m.media_type === kind && !m.has_compressed && !m.original_cleaned)
+      .map((m) => m.id);
+    await enqueueIds(targets);
+  };
+
+  const cleanAllOriginals = async () => {
+    if (guide.pendingClean.length === 0) return;
+    setBusy(true);
+    let ok = 0;
+    let failed = 0;
+    for (const m of guide.pendingClean) {
+      const matchJob = compressJobs.find(
+        (j) => j.media_id === m.id && j.status === "completed" && j.original_retained,
+      );
+      try {
+        await api.confirmCleanOriginal(m.id, matchJob?.id);
+        ok++;
+      } catch {
+        failed++;
+      }
+    }
+    setCleanAllOpen(false);
+    setBusy(false);
+    onRefresh();
+    if (ok > 0) toast(t("compress.cleanedMany", { n: ok }));
+    if (failed > 0) toast(t("compress.cleanedFailed", { n: failed }), "error");
+  };
+
+  const openScreenshotCleanup = () => {
+    clearFilters();
+    navigate("timeline");
+    setCategoryFilter("screenshot");
+    setQuickSelect(true);
   };
 
   const confirmClean = async () => {
@@ -104,6 +191,120 @@ export function CompressView({
           <span>{t("compress.ffmpegWarn")}</span>
         </div>
       )}
+
+      {/* Smart Space Cleanup Guide */}
+      <div className="mb-8">
+        <div className="mb-3 flex items-center gap-2 text-[14px] font-medium text-fg">
+          <Sparkles size={15} className="text-accent" />
+          <span>{t("compress.guideTitle")}</span>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="flex flex-col justify-between rounded-xl bg-panel p-4">
+            <div>
+              <div className="flex items-center justify-between text-[12.5px] font-medium text-fg">
+                <span className="flex items-center gap-1.5">
+                  <ImageIcon size={14} className="text-accent" />
+                  {t("compress.guideLargeImages")}
+                </span>
+                <span className="tabular text-fg-3">{guide.largeImages.length}</span>
+              </div>
+              <div className="tabular mt-2 text-[12px] text-fg-2">
+                {formatSize(guide.largeImageBytes)}
+              </div>
+              <div className="tabular mt-0.5 text-[11.5px] text-success">
+                {t("compress.guideEstSave", { size: formatSize(Math.round(guide.largeImageBytes * 0.55)) })}
+              </div>
+            </div>
+            <Button
+              size="sm"
+              className="mt-3.5 w-full"
+              busy={busy}
+              disabled={guide.largeImages.length === 0}
+              onClick={() => void enqueueIds(guide.largeImages.map((m) => m.id))}
+            >
+              {t("compress.guideCompressNow")}
+            </Button>
+          </div>
+
+          <div className="flex flex-col justify-between rounded-xl bg-panel p-4">
+            <div>
+              <div className="flex items-center justify-between text-[12.5px] font-medium text-fg">
+                <span className="flex items-center gap-1.5">
+                  <Film size={14} className="text-accent" />
+                  {t("compress.guideLargeVideos")}
+                </span>
+                <span className="tabular text-fg-3">{guide.largeVideos.length}</span>
+              </div>
+              <div className="tabular mt-2 text-[12px] text-fg-2">
+                {formatSize(guide.largeVideoBytes)}
+              </div>
+              <div className="tabular mt-0.5 text-[11.5px] text-success">
+                {t("compress.guideEstSave", { size: formatSize(Math.round(guide.largeVideoBytes * 0.5)) })}
+              </div>
+            </div>
+            <Button
+              size="sm"
+              className="mt-3.5 w-full"
+              busy={busy}
+              disabled={guide.largeVideos.length === 0 || !status?.tools.ffmpeg_path}
+              onClick={() => void enqueueIds(guide.largeVideos.map((m) => m.id))}
+            >
+              {t("compress.guideTranscodeNow")}
+            </Button>
+          </div>
+
+          <div className="flex flex-col justify-between rounded-xl bg-panel p-4">
+            <div>
+              <div className="flex items-center justify-between text-[12.5px] font-medium text-fg">
+                <span className="flex items-center gap-1.5">
+                  <Smartphone size={14} className="text-accent" />
+                  {t("compress.guideScreenshots")}
+                </span>
+                <span className="tabular text-fg-3">{guide.screenshots}</span>
+              </div>
+              <p className="mt-2 text-[11.5px] leading-relaxed text-fg-3">
+                {t("compress.guideScreenshotsHint")}
+              </p>
+            </div>
+            <Button
+              size="sm"
+              className="mt-3.5 w-full"
+              disabled={guide.screenshots === 0}
+              onClick={openScreenshotCleanup}
+            >
+              {t("compress.guideReviewScreenshots")}
+            </Button>
+          </div>
+
+          <div className="flex flex-col justify-between rounded-xl bg-panel p-4">
+            <div>
+              <div className="flex items-center justify-between text-[12.5px] font-medium text-fg">
+                <span className="flex items-center gap-1.5">
+                  <Trash2 size={14} className="text-success" />
+                  {t("compress.guidePendingClean")}
+                </span>
+                <span className="tabular text-fg-3">{guide.pendingClean.length}</span>
+              </div>
+              <div className="tabular mt-2 text-[12px] text-success">
+                {t("compress.guideReclaimNow", { size: formatSize(guide.cleanableBytes) })}
+              </div>
+              <p className="mt-0.5 text-[11.5px] text-fg-3">
+                {t("compress.guidePendingHint")}
+              </p>
+            </div>
+            <Button
+              size="sm"
+              variant={guide.pendingClean.length > 0 ? "danger" : "secondary"}
+              className="mt-3.5 w-full"
+              busy={busy}
+              disabled={guide.pendingClean.length === 0}
+              onClick={() => setCleanAllOpen(true)}
+            >
+              {t("compress.guideCleanAll")}
+            </Button>
+          </div>
+        </div>
+      </div>
 
       {/* Preset cards */}
       <div className="mb-10 grid gap-4 lg:grid-cols-2">
@@ -367,6 +568,31 @@ export function CompressView({
         }
       >
         <p className="text-[13px] leading-relaxed text-fg-2">{t("compress.cleanConfirmBody")}</p>
+      </Modal>
+
+      {/* Confirm Clean All Originals Modal */}
+      <Modal
+        open={cleanAllOpen}
+        onClose={() => setCleanAllOpen(false)}
+        title={t("compress.cleanAllTitle", { n: guide.pendingClean.length })}
+        width="max-w-md"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setCleanAllOpen(false)}>
+              {t("common.cancel")}
+            </Button>
+            <Button variant="danger" busy={busy} onClick={() => void cleanAllOriginals()}>
+              {t("common.confirm")}
+            </Button>
+          </>
+        }
+      >
+        <p className="text-[13px] leading-relaxed text-fg-2">
+          {t("compress.cleanAllBody", {
+            n: guide.pendingClean.length,
+            size: formatSize(guide.cleanableBytes),
+          })}
+        </p>
       </Modal>
     </div>
   );

@@ -80,6 +80,7 @@ pub fn handle_media_request(core: &Arc<Core>, request: Request<Vec<u8>>) -> Resp
             .map_err(|e| e.to_string()),
         "compressed" => core.resolve_compressed_file(id).map_err(|e| e.to_string()),
         "vlog" => core.vlog_file(id).map(|p| (p, "video/mp4".to_string())).map_err(|e| e.to_string()),
+        "vlog-music" => core.vlog_music_file(id).map_err(|e| e.to_string()),
         "face" => core
             .resolve_face_crop(id)
             .map(|p| (p, "image/jpeg".to_string()))

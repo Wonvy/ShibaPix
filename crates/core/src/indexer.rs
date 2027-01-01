@@ -266,12 +266,19 @@ impl Core {
                 .iter()
                 .zip(results)
                 .map(|(f, r)| {
-                    r.unwrap_or_else(|_| MetaUpdate {
+                    let mut u = r.unwrap_or_else(|_| MetaUpdate {
                         id: f.id.clone(),
                         taken_at: f.modified_at,
                         category: f.category.clone(),
                         ..Default::default()
-                    })
+                    });
+                    if u.location_name.is_none() {
+                        u.location_name = u
+                            .gps_lat
+                            .zip(u.gps_lon)
+                            .and_then(|(lat, lon)| crate::geo::reverse_geocode(lat, lon));
+                    }
+                    u
                 })
                 .collect();
             self.store.lock().unwrap().apply_metadata(&updates)?;
@@ -471,6 +478,7 @@ impl Core {
                     focal_length: None,
                     gps_lat: None,
                     gps_lon: None,
+                    location_name: None,
                     video_codec: None,
                     audio_codec: None,
                     bitrate: None,

@@ -22,6 +22,7 @@ impl Core {
                     .await
                     .map_err(|e| CoreError::Internal(e.to_string()))?;
                 let face_models = shibapix_faces::model_status(&self.data_dir);
+                let semantic_models = shibapix_faces::semantic::model_status(&self.data_dir);
                 Ok(json!({
                     "version": env!("CARGO_PKG_VERSION"),
                     "data_dir": self.data_dir.to_string_lossy(),
@@ -30,6 +31,7 @@ impl Core {
                     "queue_paused": self.paused.load(Ordering::Relaxed),
                     "tools": tools,
                     "face_models": face_models,
+                    "semantic_models": semantic_models,
                 }))
             }
 
@@ -46,6 +48,7 @@ impl Core {
                     let store = self.store.lock().unwrap();
                     store.add_storage(input)?
                 };
+                self.refresh_watchers();
                 self.emit(Event::LibraryChanged);
                 // Kick off immediate background scan in reference mode
                 let core = Arc::clone(self);
@@ -63,6 +66,7 @@ impl Core {
                     let store = self.store.lock().unwrap();
                     store.remove_storage(&id)?;
                 }
+                self.refresh_watchers();
                 self.emit(Event::LibraryChanged);
                 Ok(json!({ "ok": true }))
             }
@@ -71,6 +75,7 @@ impl Core {
                 let scan_id = id.clone();
                 let ok = self.in_background(move |core| core.relocate_storage(&id, &path)).await?;
                 if ok {
+                    self.refresh_watchers();
                     self.emit(Event::LibraryChanged);
                     let core = Arc::clone(self);
                     tokio::spawn(async move {
@@ -221,9 +226,12 @@ impl Core {
                 let ids = req_str_vec(&params, "ids")?;
                 let lat = params.get("lat").and_then(|v| v.as_f64());
                 let lon = params.get("lon").and_then(|v| v.as_f64());
+                let loc = lat.zip(lon).and_then(|(la, lo)| crate::geo::reverse_geocode(la, lo));
                 let changed = {
                     let store = self.store.lock().unwrap();
-                    store.set_media_gps(&ids, lat, lon)?
+                    let n = store.set_media_gps(&ids, lat, lon)?;
+                    let _ = store.set_media_location(&ids, loc.as_deref());
+                    n
                 };
                 self.emit(Event::LibraryChanged);
                 Ok(json!({ "changed": changed }))
@@ -437,6 +445,16 @@ impl Core {
                 self.emit(Event::LibraryChanged);
                 Ok(json!({ "removed": removed }))
             }
+            "albums.set_cover" => {
+                let album_id = req_str(&params, "album_id")?;
+                let media_id = params.get("media_id").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+                let album = {
+                    let store = self.store.lock().unwrap();
+                    store.set_album_cover(&album_id, media_id)?
+                };
+                self.emit(Event::LibraryChanged);
+                Ok(serde_json::to_value(album)?)
+            }
 
             // ---------------------------------------------------------------
             // Face Recognition & People Clustering
@@ -459,6 +477,7 @@ impl Core {
                 // Reset cached session so new models load cleanly
                 *self.face_session.lock().unwrap() = None;
                 self.emit(Event::LibraryChanged);
+                self.recognise_new();
                 Ok(serde_json::to_value(status)?)
             }
             "faces.import_model" => {
@@ -471,6 +490,8 @@ impl Core {
                 )
                 .map_err(|e| CoreError::Internal(e.to_string()))?;
                 *self.face_session.lock().unwrap() = None;
+                self.emit(Event::LibraryChanged);
+                self.recognise_new();
                 Ok(serde_json::to_value(status)?)
             }
             "faces.scan_library" => {
@@ -502,10 +523,10 @@ impl Core {
                 let threshold = params
                     .get("threshold")
                     .and_then(|v| v.as_f64())
-                    .unwrap_or(0.58) as f32;
-                let assigned = self.cluster_faces(threshold)?;
+                    .unwrap_or(crate::DEFAULT_FACE_THRESHOLD as f64) as f32;
+                let (assigned, merged) = self.recluster_faces(threshold)?;
                 self.emit(Event::LibraryChanged);
-                Ok(json!({ "assigned": assigned }))
+                Ok(json!({ "assigned": assigned, "merged": merged }))
             }
             "faces.persons" => {
                 let include_hidden = params
@@ -549,6 +570,67 @@ impl Core {
                 self.emit(Event::LibraryChanged);
                 Ok(serde_json::to_value(merged)?)
             }
+            "faces.set_hidden" => {
+                let ids = req_str_vec(&params, "ids")?;
+                let hidden = params.get("hidden").and_then(|v| v.as_bool()).unwrap_or(true);
+                let changed = {
+                    let store = self.store.lock().unwrap();
+                    store.set_persons_hidden(&ids, hidden)?
+                };
+                self.emit(Event::LibraryChanged);
+                Ok(json!({ "changed": changed }))
+            }
+            "faces.groups" => {
+                let store = self.reader.lock().unwrap();
+                Ok(serde_json::to_value(store.list_person_groups()?)?)
+            }
+            "faces.create_group" => {
+                let name = req_str(&params, "name")?;
+                let group = {
+                    let store = self.store.lock().unwrap();
+                    store.create_person_group(&name)?
+                };
+                self.emit(Event::LibraryChanged);
+                Ok(serde_json::to_value(group)?)
+            }
+            "faces.rename_group" => {
+                let id = req_str(&params, "id")?;
+                let name = req_str(&params, "name")?;
+                let group = {
+                    let store = self.store.lock().unwrap();
+                    store.rename_person_group(&id, &name)?
+                };
+                self.emit(Event::LibraryChanged);
+                Ok(serde_json::to_value(group)?)
+            }
+            "faces.set_group_collapsed" => {
+                let id = req_str(&params, "id")?;
+                let collapsed = params.get("collapsed").and_then(|v| v.as_bool()).unwrap_or(false);
+                {
+                    let store = self.store.lock().unwrap();
+                    store.set_person_group_collapsed(&id, collapsed)?;
+                }
+                Ok(json!({ "ok": true }))
+            }
+            "faces.delete_group" => {
+                let id = req_str(&params, "id")?;
+                {
+                    let store = self.store.lock().unwrap();
+                    store.delete_person_group(&id)?;
+                }
+                self.emit(Event::LibraryChanged);
+                Ok(json!({ "ok": true }))
+            }
+            "faces.set_persons_group" => {
+                let ids = req_str_vec(&params, "ids")?;
+                let group_id = params.get("group_id").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+                let changed = {
+                    let store = self.store.lock().unwrap();
+                    store.set_persons_group(&ids, group_id)?
+                };
+                self.emit(Event::LibraryChanged);
+                Ok(json!({ "changed": changed }))
+            }
             "faces.assign_face" => {
                 let face_id = req_str(&params, "face_id")?;
                 let person_id = params.get("person_id").and_then(|v| v.as_str());
@@ -560,11 +642,107 @@ impl Core {
                 self.emit(Event::LibraryChanged);
                 Ok(json!({ "ok": true }))
             }
+            "faces.unassign_person_media" => {
+                let person_id = req_str(&params, "person_id")?;
+                let media_ids = req_str_vec(&params, "media_ids")?;
+                let changed = {
+                    let store = self.store.lock().unwrap();
+                    store.unassign_person_media(&person_id, &media_ids)?
+                };
+                self.emit(Event::LibraryChanged);
+                Ok(json!({ "changed": changed }))
+            }
+            "faces.reassign_person_media" => {
+                let from_person_id = req_str(&params, "from_person_id")?;
+                let media_ids = req_str_vec(&params, "media_ids")?;
+                let to_person_id = params.get("to_person_id").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+                let new_person_name = params.get("new_person_name").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
+                let (target_id, changed) = {
+                    let store = self.store.lock().unwrap();
+                    let target = if let Some(name) = new_person_name {
+                        store.create_person(name, None)?.id
+                    } else if let Some(pid) = to_person_id {
+                        pid.to_string()
+                    } else {
+                        return Err(CoreError::BadRequest("Missing to_person_id or new_person_name".into()));
+                    };
+                    let n = store.reassign_person_media(&from_person_id, &target, &media_ids)?;
+                    (target, n)
+                };
+                self.emit(Event::LibraryChanged);
+                Ok(json!({ "target_person_id": target_id, "changed": changed }))
+            }
 
             // ---------------------------------------------------------------
             // Pets
             // ---------------------------------------------------------------
             "pets.status" => Ok(serde_json::to_value(self.pet_status()?)?),
+
+            // ---------------------------------------------------------------
+            // Offline Semantic Search (Chinese-CLIP ONNX)
+            // ---------------------------------------------------------------
+            "semantic.status" => Ok(serde_json::to_value(self.semantic_status()?)?),
+            "semantic.download_models" => {
+                let core = Arc::clone(self);
+                let status = shibapix_faces::semantic::download_models(&self.data_dir, |model, got, total| {
+                    core.emit(Event::ModelDownloadProgress {
+                        model: model.to_string(),
+                        downloaded: got,
+                        total,
+                    });
+                })
+                .await
+                .map_err(|e| CoreError::Internal(e.to_string()))?;
+                *self.semantic_vision.lock().unwrap() = None;
+                *self.semantic_text.lock().unwrap() = None;
+                self.semantic_scan_stop.store(false, Ordering::SeqCst);
+                self.emit(Event::LibraryChanged);
+                self.recognise_new();
+                Ok(serde_json::to_value(status)?)
+            }
+            "semantic.import_model" => {
+                let kind = req_str(&params, "kind")?;
+                let path = req_str(&params, "path")?;
+                let status = shibapix_faces::semantic::import_model_file(
+                    &self.data_dir,
+                    &kind,
+                    std::path::Path::new(&path),
+                )
+                .map_err(|e| CoreError::Internal(e.to_string()))?;
+                *self.semantic_vision.lock().unwrap() = None;
+                *self.semantic_text.lock().unwrap() = None;
+                self.semantic_scan_stop.store(false, Ordering::SeqCst);
+                self.emit(Event::LibraryChanged);
+                self.recognise_new();
+                Ok(serde_json::to_value(status)?)
+            }
+            "semantic.scan" => {
+                let rescan_all = params.get("rescan_all").and_then(|v| v.as_bool()).unwrap_or(false);
+                self.start_semantic_scan(rescan_all)?;
+                Ok(json!({ "started": true }))
+            }
+            "semantic.stop_scan" => {
+                self.stop_semantic_scan();
+                Ok(json!({ "ok": true }))
+            }
+            "semantic.search" => {
+                let query = req_str(&params, "query")?;
+                let limit = params.get("limit").and_then(|v| v.as_u64()).unwrap_or(150).clamp(1, 500) as usize;
+                let min_score = params.get("min_score").and_then(|v| v.as_f64()).unwrap_or(0.20) as f32;
+                let hits = self
+                    .in_background(move |core| core.semantic_search(&query, limit, min_score))
+                    .await?;
+                Ok(serde_json::to_value(hits)?)
+            }
+            "semantic.similar" => {
+                let media_id = req_str(&params, "media_id")?;
+                let limit = params.get("limit").and_then(|v| v.as_u64()).unwrap_or(60).clamp(1, 300) as usize;
+                let min_score = params.get("min_score").and_then(|v| v.as_f64()).unwrap_or(0.55) as f32;
+                let hits = self
+                    .in_background(move |core| core.semantic_similar(&media_id, limit, min_score))
+                    .await?;
+                Ok(serde_json::to_value(hits)?)
+            }
             "pets.download_models" => {
                 let core = Arc::clone(self);
                 let status = shibapix_faces::pets::download_models(&self.data_dir, |model, got, total| {
@@ -572,6 +750,9 @@ impl Core {
                 })
                 .await
                 .map_err(|e| CoreError::Internal(e.to_string()))?;
+                self.pet_scan_stop.store(false, std::sync::atomic::Ordering::SeqCst);
+                self.emit(Event::LibraryChanged);
+                self.recognise_new();
                 Ok(serde_json::to_value(status)?)
             }
             "pets.scan" => {
@@ -929,8 +1110,42 @@ impl Core {
                 }
                 if key == "auto_recognise" {
                     self.auto_recognise_changed(value != json!(false));
+                } else if key == "watch_local_folders" {
+                    self.refresh_watchers();
                 }
                 Ok(json!({ "ok": true }))
+            }
+            "logs.read" => {
+                let max_lines = params
+                    .get("max_lines")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(300)
+                    .clamp(10, 2000) as usize;
+                let level = params.get("level").and_then(|v| v.as_str()).map(String::from);
+                let dir = self.data_dir.clone();
+                let snapshot = tokio::task::spawn_blocking(move || {
+                    crate::logs::read_recent_logs(&dir, max_lines, level.as_deref())
+                })
+                .await
+                .map_err(|e| CoreError::Internal(e.to_string()))?;
+                Ok(serde_json::to_value(snapshot)?)
+            }
+            "logs.write" => {
+                let level = params.get("level").and_then(|v| v.as_str()).unwrap_or("info");
+                let source = params.get("source").and_then(|v| v.as_str()).unwrap_or("ui");
+                let message = params.get("message").and_then(|v| v.as_str()).unwrap_or("");
+                if !message.is_empty() {
+                    crate::logs::append_client_log(&self.data_dir, level, source, message);
+                }
+                Ok(json!({ "ok": true }))
+            }
+            "logs.clear" => {
+                let dir = self.data_dir.clone();
+                let freed = tokio::task::spawn_blocking(move || crate::logs::clear_logs(&dir))
+                    .await
+                    .map_err(|e| CoreError::Internal(e.to_string()))?
+                    .map_err(|e| CoreError::Internal(e.to_string()))?;
+                Ok(json!({ "freed_bytes": freed }))
             }
 
             _ => Err(CoreError::BadRequest(format!("Unknown RPC method: {method}"))),

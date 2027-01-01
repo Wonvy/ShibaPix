@@ -50,6 +50,7 @@ pub struct MetaUpdate {
     pub focal_length: Option<String>,
     pub gps_lat: Option<f64>,
     pub gps_lon: Option<f64>,
+    pub location_name: Option<String>,
     pub video_codec: Option<String>,
     pub audio_codec: Option<String>,
     pub bitrate: Option<i64>,
@@ -83,6 +84,8 @@ impl Store {
             ("live", "live INTEGER NOT NULL DEFAULT 0"),
             ("live_of", "live_of TEXT"),
             ("thumb_attempts", "thumb_attempts INTEGER NOT NULL DEFAULT 0"),
+            ("location_name", "location_name TEXT"),
+            ("semantic_scanned", "semantic_scanned INTEGER NOT NULL DEFAULT 0"),
         ] {
             if !cols.contains(name) {
                 self.conn.execute(&format!("ALTER TABLE media_items ADD COLUMN {ddl}"), [])?;
@@ -110,7 +113,8 @@ impl Store {
             "CREATE INDEX IF NOT EXISTS idx_media_category ON media_items(deleted, category);
              CREATE INDEX IF NOT EXISTS idx_media_live_of ON media_items(live_of) WHERE live_of IS NOT NULL;
              CREATE INDEX IF NOT EXISTS idx_media_pending ON media_items(storage_id) WHERE indexed = 0;
-             CREATE INDEX IF NOT EXISTS idx_media_unthumbed ON media_items(taken_at DESC) WHERE thumb_ready = 0;",
+             CREATE INDEX IF NOT EXISTS idx_media_unthumbed ON media_items(taken_at DESC) WHERE thumb_ready = 0;
+             CREATE INDEX IF NOT EXISTS idx_media_location ON media_items(location_name) WHERE location_name IS NOT NULL;",
         )?;
         Ok(())
     }
@@ -133,6 +137,7 @@ impl Store {
                     thumb_attempts = CASE WHEN {SAME} THEN thumb_attempts ELSE 0 END,
                     faces_scanned = CASE WHEN {SAME} THEN faces_scanned ELSE 0 END,
                     pets_scanned = CASE WHEN {SAME} THEN pets_scanned ELSE 0 END,
+                    semantic_scanned = CASE WHEN {SAME} THEN semantic_scanned ELSE 0 END,
                     sha256 = CASE WHEN {SAME} THEN sha256 END,
                     dhash = CASE WHEN {SAME} THEN dhash END,
                     category = CASE WHEN {SAME} THEN category ELSE excluded.category END,
@@ -217,6 +222,7 @@ impl Store {
                     camera_make = ?6, camera_model = ?7, lens_model = ?8, iso = ?9, aperture = ?10,
                     shutter_speed = ?11, focal_length = ?12,
                     gps_lat = COALESCE(?13, gps_lat), gps_lon = COALESCE(?14, gps_lon),
+                    location_name = COALESCE(?20, location_name),
                     video_codec = ?15, audio_codec = ?16, bitrate = ?17,
                     category = CASE WHEN category = 'chat_screenshot' AND ?18 = 'screenshot' THEN category ELSE ?18 END,
                     live = CASE WHEN ?19 THEN 2 WHEN live = 2 THEN 0 ELSE live END,
@@ -227,7 +233,7 @@ impl Store {
                 stmt.execute(params![
                     u.id, u.width, u.height, u.duration_ms, u.taken_at, u.camera_make, u.camera_model,
                     u.lens_model, u.iso, u.aperture, u.shutter_speed, u.focal_length, u.gps_lat, u.gps_lon,
-                    u.video_codec, u.audio_codec, u.bitrate, u.category, u.embedded_clip
+                    u.video_codec, u.audio_codec, u.bitrate, u.category, u.embedded_clip, u.location_name
                 ])?;
             }
         }

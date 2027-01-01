@@ -98,15 +98,49 @@ export function TrashView({ onRefreshLibrary }: { onRefreshLibrary: () => void }
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (confirming || preview || !isPageShortcut(e)) return;
+      if (confirming) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest?.("input:not([type=range]), textarea, select, [contenteditable]")) return;
+
+      if (preview) {
+        if (e.ctrlKey || e.metaKey || e.altKey) return;
+        const idx = items.findIndex((i) => i.id === preview.id);
+        if (e.key === "ArrowRight" && items.length > 1 && idx >= 0) {
+          setPreview(items[(idx + 1) % items.length] ?? null);
+        } else if (e.key === "ArrowLeft" && items.length > 1 && idx >= 0) {
+          setPreview(items[(idx - 1 + items.length) % items.length] ?? null);
+        } else if (e.key === " " && !preview.is_video) {
+          setPreview(null);
+        } else if (e.key === "Escape") {
+          setPreview(null);
+        } else {
+          return;
+        }
+        e.preventDefault();
+        return;
+      }
+
+      if (!isPageShortcut(e)) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") setSelected(new Set(items.map((i) => i.id)));
       else if (e.key === "Escape") setSelected(new Set());
-      else return;
+      else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key === " ") {
+        const hovered = scrollRef.current?.querySelector<HTMLElement>("[data-trash-id]:hover")?.dataset.trashId;
+        const keyboardControl = Boolean(
+          target?.matches("button:focus-visible, a:focus-visible, [role=slider], input[type=range]"),
+        );
+        if (keyboardControl && !hovered) return;
+        const selectedArr = [...selected];
+        const targetId = hovered ?? selectedArr[selectedArr.length - 1] ?? items[0]?.id;
+        const hit = targetId ? items.find((i) => i.id === targetId) : undefined;
+        if (!hit) return;
+        (document.activeElement as HTMLElement | null)?.blur();
+        setPreview(hit);
+      } else return;
       e.preventDefault();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [items, confirming, preview]);
+  }, [items, selected, confirming, preview]);
 
   const days = status?.days ?? 30;
   const left = (item: TrashItem) => Math.max(0, Math.ceil(days - (Date.now() / 1000 - item.trashed_at) / 86_400));
@@ -173,7 +207,7 @@ export function TrashView({ onRefreshLibrary }: { onRefreshLibrary: () => void }
                   const index = row.index * cols + i;
                   const checked = selected.has(item.id);
                   return (
-                    <div key={item.id} style={{ width: cell }}>
+                    <div key={item.id} data-trash-id={item.id} style={{ width: cell }}>
                       <button
                         type="button"
                         aria-pressed={checked}

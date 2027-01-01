@@ -224,6 +224,7 @@ mod tests {
             focal_length: None,
             gps_lat: None,
             gps_lon: None,
+            location_name: None,
             video_codec: None,
             audio_codec: None,
             bitrate: None,

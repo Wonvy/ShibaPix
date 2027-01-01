@@ -48,14 +48,22 @@ impl Core {
 
     /// `mode`: "trash" (default) | "index_only" | "permanent".
     pub fn delete_media(&self, items: &[MediaItem], mode: &str) -> Result<file_ops::DeleteOutcome> {
-        let _one_at_a_time = self.trash_lock.lock().unwrap();
+        tracing::info!(count = items.len(), mode, "delete_media started");
+        let _one_at_a_time = self.trash_lock.lock().unwrap_or_else(|e| e.into_inner());
         let roots = self.storage_roots()?;
         let out = file_ops::delete_files(items, mode, |id| roots.get(id).cloned());
         {
-            let store = self.store.lock().unwrap();
+            let store = self.store.lock().unwrap_or_else(|e| e.into_inner());
             store.mark_trashed(&out.trashed, now())?;
             store.mark_media_deleted(&out.gone)?;
         }
+        tracing::info!(
+            trashed = out.trashed.len(),
+            gone = out.gone.len(),
+            system_bin = out.system_bin,
+            failed = out.failed.len(),
+            "delete_media finished"
+        );
         self.emit(Event::LibraryChanged);
         Ok(out)
     }

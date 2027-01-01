@@ -93,6 +93,8 @@ pub struct ShotMedia {
     pub video: bool,
     pub duration_ms: Option<i64>,
     pub file_name: String,
+    pub width: i32,
+    pub height: i32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -271,6 +273,8 @@ impl Core {
             video: m.media_type == "video",
             duration_ms: m.duration_ms,
             file_name: m.file_name,
+            width: m.width,
+            height: m.height,
         };
         vlog.media = items.into_iter().map(|(id, m)| (id, known(m))).collect();
         Ok(vlog)
@@ -300,6 +304,33 @@ impl Core {
     pub fn vlog_file(&self, id: &str) -> Result<PathBuf> {
         let row = self.reader.lock().unwrap().get_vlog(id)?;
         row.and_then(|r| r.output_path).map(PathBuf::from).ok_or_else(|| bad("there is no video yet"))
+    }
+
+    /// The background music file chosen for a draft, plus its audio MIME type.
+    pub fn vlog_music_file(&self, id: &str) -> Result<(PathBuf, String)> {
+        let row = self.reader.lock().unwrap().get_vlog(id)?;
+        let Some(row) = row else {
+            return Err(bad("there is no such vlog"));
+        };
+        let plan: Plan = serde_json::from_value(row.plan).unwrap_or_default();
+        let Some(music) = plan.music else {
+            return Err(bad("this vlog has no music"));
+        };
+        let path = PathBuf::from(music);
+        if !path.is_file() {
+            return Err(bad("music file not found"));
+        }
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        let mime = match ext.as_str() {
+            "mp3" => "audio/mpeg",
+            "m4a" | "aac" => "audio/mp4",
+            "wav" => "audio/wav",
+            "flac" => "audio/flac",
+            "ogg" | "opus" => "audio/ogg",
+            "wma" => "audio/x-ms-wma",
+            _ => "audio/mpeg",
+        };
+        Ok((path, mime.to_string()))
     }
 
     pub fn delete_vlog(&self, id: &str) -> Result<()> {

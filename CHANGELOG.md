@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.6.0 - 2027-01-01
+
+### English
+- **Vlog live preview & lightweight editor**: preview drafts inline with Ken Burns motion, synced video clips, background music auto-ducking, proportional timeline track, edge-drag trim handles, split (`S`), duplicate, Undo/Redo, and in-editor media picker — plus inline playback of exported MP4s.
+- **Gallery view options (adaptive card height & crop controls)**: added a View Options panel supporting **Justified Rows**, **Adaptive-Height Masonry**, and **Uniform Grid** (`1:1`, `4:3`, `3:2`, `3:4`, `16:9`), plus **Fill & Crop (`cover`)** vs **Fit Whole (`contain`)**, global **Flat / By-Date** grouping, and global **Quick Select** (click, Shift-range, drag-marquee) across every gallery view.
+- **Spacebar Quick Look everywhere**: pressing `Space` now previews hovered or selected photos reliably across Timeline, People, Map (clusters & pins), Pets (unnamed/suggested/confirmed crops & photos), Duplicates, Trash, and all filtered views. In Lightbox, `Space` closes photo preview or plays/pauses video, while `I` toggles EXIF info.
+- **People management overhaul**: drag avatars directly onto another person to merge or onto groups to organize, multi-select merge & exclude into a dedicated **Excluded** tab, persisted collapsible **Person Groups**, and batch **“Not this person” / “Reassign to another person”** error correction inside a person’s photos.
+- **Albums & Smart Cleanup Guide**: set any photo as album cover or remove items from manual albums right from the grid; added a 4-card **Smart Space Cleanup Guide** in Smart Compress for large images (>5 MB), large videos (>50 MB), screenshots, and batch cleaning retained originals.
+- **Local folder auto-watcher**: automatically watches enabled local folders with 2.5 s debounced incremental syncing (toggleable in Settings → Media).
+- **Offline reverse geocoding**: resolves GPS coordinates offline into bilingual city/region names (China & global hubs) searchable right from the search bar, displayed in Inspector, and selectable as clickable city quick-jump pills on the Map.
+- **Offline semantic image search (Chinese-CLIP ONNX)**: pure-Rust `tract-onnx` Chinese & English text-to-image search and “Find Visually Similar” powered by cached SQLite embeddings (optional model download or local import in Settings).
+- **Auto recognition on import, hover QR, logging & crash hardening**: new photos automatically scan for faces, pets, and semantic embeddings when models are ready; Phone Access supports hover QR popover and sits cleanly above Map layers; added 7-day rolling logs + panic crash log + Windows STA delete crash protection; localized Chinese app & shortcut identity (“小柴相册”); code-split secondary views for ~27% faster cold start.
+
+### 中文
+- **Vlog 实时预览与轻量化剪辑**：支持草稿内实时播放预览（肯·伯恩斯推拉、视频片段同步、背景音乐自动闪避）、比例时间轴拖拽裁剪边缘、拆分（`S`）、复制镜头、撤销/重做、编辑器内直接加素材，以及导出 MP4 内置直接播放。
+- **照片墙视图优化（瀑布流自适应高度 & 裁剪控制）**：顶部新增「视图设置」面板，支持**自适应行 / 瀑布流（自适应卡片框高度）/ 统一网格（1:1、4:3、3:2、3:4、16:9）**、**填充裁剪 / 完整显示不裁剪**切换，并在全视图提供**平铺/按日期分组**与**批量勾选/框选**开关。
+- **全视图空格快速预览闭环**：修复点击筛选/人物/宠物按钮后空格失效的问题，时间轴、人物、地图（聚合点与气泡）、宠物（未命名/待确认/已确认裁剪图与照片）、重复检测、回收站及所有筛选结果均支持空格预览；大图内按 `Space` 关闭图片预览或控制视频播放/暂停，按 `I` 开关照片信息栏。
+- **人物管理全面升级**：支持拖拽头像合并与拖入分组、多选批量合并与排除（独立「已排除」分类）、持久化可折叠人物分组，以及人物详情页批量**「不是此人 / 改派给其他人」**纠错。
+- **相册管理与空间清理一键引导**：普通相册支持右键/多选栏「设为相册封面」与「从当前相册移出」；智能压缩页新增「空间清理一键引导」（大体积图片、大体积视频、截图平铺清理、待清理原文件批量替换）。
+- **本地文件夹自动增量监听**：本地引用目录增删照片后 2.5 秒防抖自动增量同步入库（可在「设置 → 媒体引擎」开关）。
+- **离线反地理编码（经纬度 → 城市地名）**：纯本地内置国内外主要城市坐标库，自动解析拍摄地点并支持在搜索框直接搜城市名、详情栏显示地名、地图左上角一键按城市快跳。
+- **离线语义搜图（Chinese-CLIP ONNX）与找相似照片**：支持中英文自然语言离线搜图（如“海边日落”“柴犬”“发票”）及右键「找视觉相似照片」，向量一次计算存入 SQLite 缓存，支持在线下载与本地模型导入。
+- **体验与稳定性加固**：首次导入与下载模型后自动后台识别人物/宠物并缓存；手机访问支持悬停直接显示二维码且修复地图层级遮挡；新增 7 天滚动运行日志与崩溃堆栈记录、修复 Windows 删除文件时的 COM 线程闪退；中文界面下软件名称与快捷方式统一为「小柴相册」；前端路由按需拆包，首屏体积减少约 27%。
+
 ## 0.5.1 - 2027-01-01
 
 ### English

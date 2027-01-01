@@ -1,21 +1,32 @@
+import * as Popover from "@radix-ui/react-popover";
 import {
+  CalendarDays,
+  Check,
+  CheckSquare,
+  Columns3,
+  Crop,
   FolderPlus,
   Grid2x2,
   Import,
   Info,
   LayoutGrid,
+  Maximize2,
   Play,
   RefreshCw,
   Search,
   SlidersHorizontal,
+  Sparkles,
   X,
 } from "lucide-react";
 import type { CategoryCounts } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { hasWindowControls, WINDOW_CONTROLS_WIDTH } from "../lib/platform";
-import { type MediaSort, useUi } from "../lib/store";
+import { type GridAspect, type GridFit, type GridMode, type MediaSort, useUi } from "../lib/store";
 import { FilterPanel } from "./FilterPanel";
+import { toast } from "./Toast";
 import { cx, IconButton, Menu, MenuItem, Slider, Spinner } from "./ui";
+
+const GRID_ASPECTS: GridAspect[] = ["1:1", "4:3", "3:2", "3:4", "16:9"];
 
 interface TopBarProps {
   title: string;
@@ -26,6 +37,8 @@ interface TopBarProps {
   activity: string | null;
   categoryCounts: CategoryCounts;
   canPlay: boolean;
+  semanticReady?: boolean;
+  semanticSearching?: boolean;
   onPlay: () => void;
   onRescan: () => void;
   onQuickAddFolder: () => void;
@@ -40,6 +53,8 @@ export function TopBar({
   activity,
   categoryCounts,
   canPlay,
+  semanticReady = false,
+  semanticSearching = false,
   onPlay,
   onRescan,
   onQuickAddFolder,
@@ -56,8 +71,21 @@ export function TopBar({
   const setSort = useUi((s) => s.setSort);
   const gridMode = useUi((s) => s.gridMode);
   const setGridMode = useUi((s) => s.setGridMode);
+  const gridFit = useUi((s) => s.gridFit);
+  const setGridFit = useUi((s) => s.setGridFit);
+  const gridAspect = useUi((s) => s.gridAspect);
+  const setGridAspect = useUi((s) => s.setGridAspect);
   const gridSize = useUi((s) => s.gridSize);
   const setGridSize = useUi((s) => s.setGridSize);
+  const groupOverride = useUi((s) => s.groupOverride);
+  const setGroupOverride = useUi((s) => s.setGroupOverride);
+  const categoryFilter = useUi((s) => s.categoryFilter);
+  const quickSelect = useUi((s) => s.quickSelect);
+  const setQuickSelect = useUi((s) => s.setQuickSelect);
+  const semanticSearchMode = useUi((s) => s.semanticSearchMode);
+  const setSemanticSearchMode = useUi((s) => s.setSemanticSearchMode);
+  const openSettings = useUi((s) => s.openSettings);
+  const isFlat = groupOverride === "flat" || (groupOverride === "auto" && categoryFilter !== "all");
   const inspectorOpen = useUi((s) => s.inspectorOpen);
   const setInspectorOpen = useUi((s) => s.setInspectorOpen);
 
@@ -78,25 +106,58 @@ export function TopBar({
       {/* Gallery search & filter controls */}
       {showGalleryControls && (
         <>
-          <div className="relative ml-2 w-[220px] min-w-[96px] shrink">
-            <Search size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-fg-3" />
-            <input
-              id="library-search"
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={t("topbar.searchPlaceholder")}
-              className="h-8 w-full rounded-lg border border-transparent bg-hover pl-8 pr-7 text-[12.5px] text-fg placeholder:text-fg-3 outline-none transition-colors focus:border-accent focus:bg-bg"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery("")}
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-fg-3 hover:text-fg"
-              >
-                <X size={12} />
-              </button>
-            )}
+          <div className="relative ml-2 flex w-[256px] min-w-[120px] shrink items-center gap-1">
+            <div className="relative min-w-0 flex-1">
+              {semanticSearching ? (
+                <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-accent">
+                  <Spinner size={13} />
+                </span>
+              ) : (
+                <Search
+                  size={14}
+                  className={cx(
+                    "pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2",
+                    semanticSearchMode ? "text-accent" : "text-fg-3",
+                  )}
+                />
+              )}
+              <input
+                id="library-search"
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={
+                  semanticSearchMode ? t("semantic.searchPlaceholder") : t("topbar.searchPlaceholder")
+                }
+                className={cx(
+                  "h-8 w-full rounded-lg border bg-hover pl-8 pr-7 text-[12.5px] text-fg placeholder:text-fg-3 outline-none transition-colors focus:border-accent focus:bg-bg",
+                  semanticSearchMode ? "border-accent/55 bg-accent-soft/20" : "border-transparent",
+                )}
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery("")}
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-fg-3 hover:text-fg"
+                >
+                  <X size={12} />
+                </button>
+              )}
+            </div>
+            <IconButton
+              label={t("semantic.toggle")}
+              active={semanticSearchMode}
+              onClick={() => {
+                if (!semanticSearchMode && !semanticReady) {
+                  toast(t("semantic.needModels"));
+                  openSettings(true, "faces");
+                  return;
+                }
+                setSemanticSearchMode(!semanticSearchMode);
+              }}
+            >
+              <Sparkles size={14} />
+            </IconButton>
           </div>
 
           {/* Quiet text filters */}
@@ -142,6 +203,14 @@ export function TopBar({
         )}
         {showGalleryControls && (
           <>
+            <IconButton
+              label={t(quickSelect ? "timeline.exitQuickSelect" : "timeline.quickSelect")}
+              active={quickSelect}
+              onClick={() => setQuickSelect(!quickSelect)}
+            >
+              <CheckSquare size={15} />
+            </IconButton>
+
             <IconButton label={t("slideshow.start")} shortcut="P" onClick={onPlay} disabled={!canPlay}>
               <Play size={15} />
             </IconButton>
@@ -157,12 +226,165 @@ export function TopBar({
               />
             </div>
 
-            <IconButton
-              label={gridMode === "justified" ? t("topbar.gridSquare") : t("topbar.gridJustified")}
-              onClick={() => setGridMode(gridMode === "justified" ? "square" : "justified")}
-            >
-              {gridMode === "justified" ? <LayoutGrid size={15} /> : <Grid2x2 size={15} />}
-            </IconButton>
+            <Popover.Root>
+              <Popover.Trigger asChild>
+                <IconButton
+                  label={t("topbar.viewOptions")}
+                  active={gridMode !== "justified" || gridFit !== "cover"}
+                >
+                  {gridMode === "masonry" ? (
+                    <Columns3 size={15} />
+                  ) : gridMode === "square" ? (
+                    <Grid2x2 size={15} />
+                  ) : (
+                    <LayoutGrid size={15} />
+                  )}
+                </IconButton>
+              </Popover.Trigger>
+              <Popover.Portal>
+                <Popover.Content
+                  align="end"
+                  sideOffset={6}
+                  collisionPadding={12}
+                  aria-label={t("topbar.viewOptions")}
+                  className="anim-pop z-[65] w-[268px] space-y-3 rounded-xl bg-surface p-3.5 text-[12.5px] text-fg shadow-pop outline-none"
+                >
+                  <div>
+                    <div className="mb-1.5 text-[11px] font-medium text-fg-3">{t("topbar.layoutMode")}</div>
+                    <div className="space-y-1">
+                      {(
+                        [
+                          ["justified", t("topbar.gridJustified"), t("topbar.gridJustifiedHint"), LayoutGrid],
+                          ["masonry", t("topbar.gridMasonry"), t("topbar.gridMasonryHint"), Columns3],
+                          ["square", t("topbar.gridSquare"), t("topbar.gridSquareHint"), Grid2x2],
+                        ] as [GridMode, string, string, typeof LayoutGrid][]
+                      ).map(([mode, label, hint, Icon]) => {
+                        const active = gridMode === mode;
+                        return (
+                          <button
+                            key={mode}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => setGridMode(mode)}
+                            className={cx(
+                              "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors",
+                              active ? "bg-active text-fg" : "text-fg-2 hover:bg-hover hover:text-fg",
+                            )}
+                          >
+                            <Icon size={15} className={cx("shrink-0", active ? "text-accent" : "text-fg-3")} />
+                            <div className="min-w-0 flex-1">
+                              <div className="text-[12.5px] font-medium leading-tight">{label}</div>
+                              <div className="mt-0.5 truncate text-[11px] text-fg-3">{hint}</div>
+                            </div>
+                            {active && <Check size={13} className="shrink-0 text-accent" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="border-t border-line pt-2.5">
+                    <div className="mb-1.5 text-[11px] font-medium text-fg-3">{t("topbar.imageFit")}</div>
+                    <div className="grid grid-cols-2 gap-1">
+                      {(
+                        [
+                          ["cover", t("topbar.fitCover"), Crop],
+                          ["contain", t("topbar.fitContain"), Maximize2],
+                        ] as [GridFit, string, typeof Crop][]
+                      ).map(([fit, label, Icon]) => {
+                        const active = gridFit === fit;
+                        return (
+                          <button
+                            key={fit}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => setGridFit(fit)}
+                            className={cx(
+                              "flex h-8 items-center justify-center gap-1.5 rounded-lg px-2 text-[12px] font-medium transition-colors",
+                              active ? "bg-active text-fg" : "text-fg-2 hover:bg-hover hover:text-fg",
+                            )}
+                          >
+                            <Icon size={13} className={active ? "text-accent" : "text-fg-3"} />
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {gridMode === "square" && (
+                    <div className="border-t border-line pt-2.5">
+                      <div className="mb-1.5 text-[11px] font-medium text-fg-3">{t("topbar.cardAspect")}</div>
+                      <div className="grid grid-cols-5 gap-1">
+                        {GRID_ASPECTS.map((ratio) => {
+                          const active = gridAspect === ratio;
+                          return (
+                            <button
+                              key={ratio}
+                              type="button"
+                              aria-pressed={active}
+                              onClick={() => setGridAspect(ratio)}
+                              className={cx(
+                                "tabular h-7 rounded-md text-[11.5px] font-medium transition-colors",
+                                active ? "bg-active text-accent" : "text-fg-2 hover:bg-hover hover:text-fg",
+                              )}
+                            >
+                              {ratio}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="border-t border-line pt-2.5">
+                    <div className="mb-1.5 text-[11px] font-medium text-fg-3">{t("topbar.grouping")}</div>
+                    <div className="grid grid-cols-2 gap-1">
+                      <button
+                        type="button"
+                        aria-pressed={!isFlat}
+                        onClick={() => setGroupOverride("day")}
+                        className={cx(
+                          "flex h-8 items-center justify-center gap-1.5 rounded-lg px-2 text-[12px] font-medium transition-colors",
+                          !isFlat ? "bg-active text-fg" : "text-fg-2 hover:bg-hover hover:text-fg",
+                        )}
+                      >
+                        <CalendarDays size={13} className={!isFlat ? "text-accent" : "text-fg-3"} />
+                        {t("timeline.groupByDate")}
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={isFlat}
+                        onClick={() => setGroupOverride("flat")}
+                        className={cx(
+                          "flex h-8 items-center justify-center gap-1.5 rounded-lg px-2 text-[12px] font-medium transition-colors",
+                          isFlat ? "bg-active text-fg" : "text-fg-2 hover:bg-hover hover:text-fg",
+                        )}
+                      >
+                        <LayoutGrid size={13} className={isFlat ? "text-accent" : "text-fg-3"} />
+                        {t("timeline.flatView")}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="border-t border-line pt-2.5">
+                    <div className="mb-1.5 flex items-center justify-between text-[11px] text-fg-3">
+                      <span className="font-medium">{t("topbar.tileSize")}</span>
+                      <span className="tabular">{gridSize}px</span>
+                    </div>
+                    <Slider
+                      value={gridSize}
+                      min={130}
+                      max={320}
+                      step={10}
+                      onChange={setGridSize}
+                      label={t("topbar.tileSize")}
+                      className="w-full"
+                    />
+                  </div>
+                </Popover.Content>
+              </Popover.Portal>
+            </Popover.Root>
 
             <Menu
               align="end"

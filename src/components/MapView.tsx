@@ -11,12 +11,12 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { type GeoMediaPoint, mapTileUrl, thumbUrl } from "../lib/api";
-import { formatDateTime } from "../lib/format";
+import { formatDateTime, formatLocation, shortCityName } from "../lib/format";
 import { clusterGeoPoints, type GeoCluster } from "../lib/geoCluster";
 import { useLang, useT } from "../lib/i18n";
 import { openExternal } from "../lib/platform";
 import { useUi } from "../lib/store";
-import { Badge, Button, cx, IconButton, Menu, MenuItem } from "./ui";
+import { Badge, Button, cx, IconButton, isPageShortcut, Menu, MenuItem } from "./ui";
 
 type TileStyle = "auto" | "light" | "dark" | "voyager" | "satellite";
 
@@ -45,7 +45,7 @@ interface MapViewProps {
   points: GeoMediaPoint[];
   focusCoord: { lat: number; lon: number; mediaId?: string } | null;
   onClearFocus: () => void;
-  onOpenLightbox: (mediaId: string) => void;
+  onOpenLightbox: (mediaId: string, scopeIds?: string[]) => void;
 }
 
 export function MapView({
@@ -59,6 +59,7 @@ export function MapView({
   const theme = useUi((s) => s.theme);
   const setInspectorOpen = useUi((s) => s.setInspectorOpen);
 
+  const rootRef = useRef<HTMLDivElement>(null);
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
   const tileLayerRef = useRef<L.TileLayer | null>(null);
@@ -68,7 +69,24 @@ export function MapView({
   const [zoom, setZoom] = useState(4);
   const [bounds, setBounds] = useState<L.LatLngBounds | null>(null);
   const [selectedCluster, setSelectedCluster] = useState<GeoCluster | null>(null);
+  const [activeCity, setActiveCity] = useState<string | null>(null);
   const hasAutoFittedRef = useRef(false);
+
+  // Top cities aggregated offline from reverse-geocoded coordinates for quick jumping.
+  const cityBuckets = useMemo(() => {
+    const map = new Map<string, { raw: string; label: string; points: GeoMediaPoint[] }>();
+    for (const p of points) {
+      const label = shortCityName(p.location_name, lang);
+      if (!label || !p.location_name) continue;
+      let entry = map.get(p.location_name);
+      if (!entry) {
+        entry = { raw: p.location_name, label, points: [] };
+        map.set(p.location_name, entry);
+      }
+      entry.points.push(p);
+    }
+    return [...map.values()].sort((a, b) => b.points.length - a.points.length).slice(0, 14);
+  }, [points, lang]);
 
   const resolvedTileKey = useMemo<Exclude<TileStyle, "auto">>(() => {
     if (tileStyle !== "auto") return tileStyle;
@@ -178,7 +196,7 @@ export function MapView({
       const src = thumbUrl(cluster.cover.id, "sm");
       const active = selectedCluster?.id === cluster.id;
       const html = `
-        <div class="shiba-map-pin ${active ? "is-active" : ""}">
+        <div class="shiba-map-pin ${active ? "is-active" : ""}" data-map-media-id="${cluster.cover.id}">
           <div class="shiba-map-pin-frame">
             <img src="${src}" alt="" loading="lazy" decoding="async" />
           </div>
@@ -226,12 +244,65 @@ export function MapView({
       map.fitBounds(L.latLngBounds(latLngs), { padding: [64, 64], maxZoom: 14 });
     }
     setSelectedCluster(null);
+    setActiveCity(null);
   };
 
-  const stripItems = selectedCluster ? selectedCluster.items : visiblePoints.slice(0, 60);
+  const focusCity = (bucket: { raw: string; label: string; points: GeoMediaPoint[] }) => {
+    const map = mapRef.current;
+    if (!map || bucket.points.length === 0) return;
+    setActiveCity(bucket.raw);
+    const latLngs = bucket.points.map((p) => [p.gps_lat, p.gps_lon] as [number, number]);
+    if (latLngs.length === 1) {
+      map.flyTo(latLngs[0]!, 13, { duration: 0.6 });
+    } else {
+      map.fitBounds(L.latLngBounds(latLngs), { padding: [72, 72], maxZoom: 14 });
+    }
+    setSelectedCluster(null);
+  };
+
+  const stripItems = selectedCluster
+    ? selectedCluster.items
+    : activeCity
+      ? points.filter((p) => p.location_name === activeCity).slice(0, 80)
+      : visiblePoints.slice(0, 60);
+  const activePlaceLabel = selectedCluster
+    ? formatLocation(selectedCluster.cover.location_name, lang)
+    : activeCity
+      ? formatLocation(activeCity, lang)
+      : null;
+
+  // Spacebar quick preview on hovered strip photo, hovered map pin, selected cluster, or first visible item.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const ui = useUi.getState();
+      if (ui.lightboxMediaId || ui.slideshow || ui.studio || ui.editing || !isPageShortcut(e)) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.key !== " ") return;
+      const root = rootRef.current;
+      const hoveredStrip = root?.querySelector<HTMLElement>("[data-media-id]:hover")?.dataset.mediaId;
+      const hoveredPin = root?.querySelector<HTMLElement>("[data-map-media-id]:hover")?.dataset.mapMediaId;
+      const hovered = hoveredStrip ?? hoveredPin;
+      const target = e.target as HTMLElement | null;
+      const keyboardControl = Boolean(
+        target?.matches("button:focus-visible, a:focus-visible, [role=slider], input[type=range]"),
+      );
+      if (keyboardControl && !hovered) return;
+      const id = hovered ?? selectedCluster?.cover.id ?? stripItems[0]?.id;
+      if (!id) return;
+      e.preventDefault();
+      (document.activeElement as HTMLElement | null)?.blur();
+      setInspectorOpen(ui.inspectorOpen, id);
+      const scope =
+        selectedCluster && selectedCluster.items.some((x) => x.id === id)
+          ? selectedCluster.items.map((x) => x.id)
+          : (visiblePoints.length > 0 ? visiblePoints : points).map((x) => x.id);
+      onOpenLightbox(id, scope);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selectedCluster, stripItems, visiblePoints, points, onOpenLightbox, setInspectorOpen]);
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-bg">
+    <div ref={rootRef} className="relative isolate z-0 flex min-h-0 flex-1 flex-col overflow-hidden bg-bg">
       {/* Leaflet Canvas */}
       <div
         ref={mapContainerRef}
@@ -249,19 +320,44 @@ export function MapView({
         )}
       />
 
-      {/* Top-Left Floating Footprint Stats Pill */}
-      <div className="glass-bar absolute left-4 top-4 z-[400] flex items-center gap-2.5 min-h-9 rounded-xl px-3.5 py-1 shadow-pop">
-        <MapPin size={15} className="text-accent" />
-        <span className="tabular text-[12.5px] font-medium text-fg">
-          {t("map.stats", { photos: points.length, spots: clusters.length })}
-        </span>
-        {points.length > 0 && (
-          <>
-            <div className="h-3.5 w-px bg-line-strong" />
-            <Button size="sm" variant="ghost" onClick={fitAll}>
-              <Crosshair size={13} /> {t("map.fitAll")}
-            </Button>
-          </>
+      {/* Top-Left Floating Footprint Stats & City Quick-Jump Pills */}
+      <div className="pointer-events-none absolute left-4 right-36 top-4 z-[400] flex flex-col items-start gap-2">
+        <div className="glass-bar pointer-events-auto flex min-h-9 items-center gap-2.5 rounded-xl px-3.5 py-1 shadow-pop">
+          <MapPin size={15} className="text-accent" />
+          <span className="tabular text-[12.5px] font-medium text-fg">
+            {t("map.stats", { photos: points.length, spots: clusters.length })}
+          </span>
+          {points.length > 0 && (
+            <>
+              <div className="h-3.5 w-px bg-line-strong" />
+              <Button size="sm" variant="ghost" onClick={fitAll}>
+                <Crosshair size={13} /> {t("map.fitAll")}
+              </Button>
+            </>
+          )}
+        </div>
+        {cityBuckets.length > 0 && (
+          <div className="no-scrollbar pointer-events-auto flex max-w-full items-center gap-1.5 overflow-x-auto pb-0.5">
+            {cityBuckets.map((c) => {
+              const active = activeCity === c.raw;
+              return (
+                <button
+                  key={c.raw}
+                  type="button"
+                  onClick={() => (active ? fitAll() : focusCity(c))}
+                  className={cx(
+                    "glass-bar flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px] font-medium shadow-sm transition-colors",
+                    active ? "bg-accent-strong text-white" : "text-fg hover:text-accent",
+                  )}
+                >
+                  <span>{c.label}</span>
+                  <span className={cx("tabular text-[10.5px]", active ? "text-white/80" : "text-fg-3")}>
+                    {c.points.length}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         )}
       </div>
 
@@ -328,16 +424,27 @@ export function MapView({
               <Badge>
                 {selectedCluster
                   ? t("map.clusterCount", { n: selectedCluster.items.length })
-                  : t("map.inViewCount", { n: visiblePoints.length })}
+                  : activeCity
+                    ? t("map.clusterCount", { n: stripItems.length })
+                    : t("map.inViewCount", { n: visiblePoints.length })}
               </Badge>
+              {activePlaceLabel && (
+                <span className="truncate text-[12px] font-medium text-fg">{activePlaceLabel}</span>
+              )}
               {selectedCluster && (
-                <span className="tabular font-mono text-[11.5px] text-fg-3">
+                <span className="tabular hidden font-mono text-[11px] text-fg-3 sm:inline">
                   {selectedCluster.lat.toFixed(4)}, {selectedCluster.lon.toFixed(4)}
                 </span>
               )}
             </div>
-            {selectedCluster && (
-              <IconButton label={t("common.close")} onClick={() => setSelectedCluster(null)}>
+            {(selectedCluster || activeCity) && (
+              <IconButton
+                label={t("common.close")}
+                onClick={() => {
+                  setSelectedCluster(null);
+                  setActiveCity(null);
+                }}
+              >
                 <X size={14} />
               </IconButton>
             )}
@@ -348,9 +455,10 @@ export function MapView({
               <button
                 key={pt.id}
                 type="button"
+                data-media-id={pt.id}
                 onClick={() => {
                   setInspectorOpen(useUi.getState().inspectorOpen, pt.id);
-                  onOpenLightbox(pt.id);
+                  onOpenLightbox(pt.id, stripItems.map((x) => x.id));
                 }}
                 className="group relative h-[74px] w-[96px] shrink-0 overflow-hidden rounded-lg bg-surface"
               >

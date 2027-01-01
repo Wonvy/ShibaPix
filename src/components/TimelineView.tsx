@@ -1,18 +1,23 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ArrowRightLeft,
+  CalendarDays,
   Check,
+  CheckSquare,
   Clapperboard,
   CircleDot,
   Copy,
   FolderHeart,
   FolderInput,
+  FolderMinus,
   FolderOpen,
   FolderPlus,
   Heart,
   HardDrive,
+  Image as ImageIcon,
   ImagePlus,
   Images,
+  LayoutGrid,
   Minimize2,
   Pencil,
   Play,
@@ -21,17 +26,26 @@ import {
   Star,
   Tag,
   Trash2,
+  UserMinus,
+  UserRoundPen,
   X,
 } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { api, type GridItem, thumbUrl } from "../lib/api";
+import { type Album, api, type GridItem, type Person, thumbUrl } from "../lib/api";
 import { groupMediaByDay } from "../lib/format";
+import {
+  computeMasonryLayout,
+  computeUniformGridCell,
+  GRID_GAP,
+  type MasonryLayout,
+  visibleMasonryCards,
+} from "../lib/gridLayout";
 import { useLang, useT } from "../lib/i18n";
 import { dayStart, dayValue } from "../lib/filters";
 import { type Memory, onThisDay } from "../lib/memories";
 import { dragOut, formatDuration, formatSize, revealInDir } from "../lib/platform";
 import { toast } from "./Toast";
-import { useUi } from "../lib/store";
+import { type GridFit, useUi } from "../lib/store";
 import { TagManager } from "./TagEditor";
 import { Button, ContextItem, ContextMenu, ContextSeparator, cx, EmptyState, IconButton, isPageShortcut, StarRating } from "./ui";
 
@@ -39,6 +53,8 @@ interface TimelineViewProps {
   items: GridItem[];
   loading: boolean;
   hasStorages: boolean;
+  activeAlbum?: Album | null;
+  activePerson?: Person | null;
   onQuickAddLocal: () => void;
   onOpenAddStorage: () => void;
   onToggleFavorite: (ids: string[], favorite: boolean) => void;
@@ -46,6 +62,11 @@ interface TimelineViewProps {
   onRate: (ids: string[], rating: number) => void;
   onOpenStudio: (ids: string[]) => void;
   onPlay: (ids: string[]) => void;
+  onRemoveFromAlbum?: (ids: string[]) => void;
+  onSetAlbumCover?: (mediaId: string) => void;
+  onUnassignPersonMedia?: (ids: string[]) => void;
+  onReassignPersonMedia?: (ids: string[]) => void;
+  onFindSimilar?: (mediaId: string) => void;
 }
 
 type VirtualRow =
@@ -56,16 +77,25 @@ type VirtualRow =
       key: string;
       height: number;
       cells: { item: GridItem; width: number; height: number }[];
+    }
+  | {
+      kind: "masonry";
+      key: string;
+      layout: MasonryLayout<GridItem>;
     };
 
-const GAP = 5;
+const GAP = GRID_GAP;
 const MEMORIES_HEIGHT = 168;
+const MASONRY_SCROLL_BAND = 160;
+const MASONRY_OVERSCAN = 640;
 const pad = (n: number) => String(n).padStart(2, "0");
 
 export function TimelineView({
   items,
   loading,
   hasStorages,
+  activeAlbum,
+  activePerson,
   onQuickAddLocal,
   onOpenAddStorage,
   onToggleFavorite,
@@ -73,10 +103,17 @@ export function TimelineView({
   onRate,
   onOpenStudio,
   onPlay,
+  onRemoveFromAlbum,
+  onSetAlbumCover,
+  onUnassignPersonMedia,
+  onReassignPersonMedia,
+  onFindSimilar,
 }: TimelineViewProps) {
   const t = useT();
   const lang = useLang();
   const gridMode = useUi((s) => s.gridMode);
+  const gridFit = useUi((s) => s.gridFit);
+  const gridAspect = useUi((s) => s.gridAspect);
   const gridSize = useUi((s) => s.gridSize);
   const selectedIds = useUi((s) => s.selectedIds);
   const setSelectedIds = useUi((s) => s.setSelectedIds);
@@ -101,23 +138,63 @@ export function TimelineView({
     more.min_size && t("filter.larger", { size: formatSize(more.min_size) }),
   ].filter(Boolean);
   const filtered = filterNames.length > 0;
-  const setInfoOpen = useUi((s) => s.setInfoOpen);
+  const groupOverride = useUi((s) => s.groupOverride);
+  const setGroupOverride = useUi((s) => s.setGroupOverride);
+  const quickSelect = useUi((s) => s.quickSelect);
+  const setQuickSelect = useUi((s) => s.setQuickSelect);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const [containerWidth, setContainerWidth] = useState(1000);
+  const [viewportHeight, setViewportHeight] = useState(800);
+  const [masonryScrollTop, setMasonryScrollTop] = useState(0);
   const lastClickedRef = useRef<string | null>(null);
   const [menuItem, setMenuItem] = useState<GridItem | null>(null);
+  const [marquee, setMarquee] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
+  const marqueeRef = useRef<{
+    startX: number;
+    startY: number;
+    active: boolean;
+    baseSelected: Set<string>;
+  } | null>(null);
+  const suppressClickRef = useRef(false);
+
+  // Reset layout override whenever the category filter changes (category views default to flat grid for fast cleanup).
+  useEffect(() => {
+    setGroupOverride("auto");
+    if (categoryFilter === "all") setQuickSelect(false);
+  }, [categoryFilter, setGroupOverride, setQuickSelect]);
+
+  const isFlat = groupOverride === "flat" || (groupOverride === "auto" && categoryFilter !== "all");
+  const inQuickSelect = quickSelect || selectedIds.length > 0;
+  const canEditManualAlbum = Boolean(activeAlbum && !activeAlbum.rules);
 
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     const ro = new ResizeObserver((entries) => {
-      const w = entries[0]?.contentRect.width ?? 1000;
+      const rect = entries[0]?.contentRect;
+      const w = rect?.width ?? 1000;
+      const h = rect?.height ?? 800;
       if (w > 120) setContainerWidth(Math.floor(w - 4)); // contentRect already excludes padding
+      if (h > 120) setViewportHeight(Math.ceil(h));
     });
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
+
+  // Track coarse scroll band for O(log N + K) viewport windowing inside large masonry sections.
+  useEffect(() => {
+    if (gridMode !== "masonry") return;
+    const el = scrollRef.current;
+    if (!el) return;
+    const sync = () => {
+      const band = Math.floor(el.scrollTop / MASONRY_SCROLL_BAND) * MASONRY_SCROLL_BAND;
+      setMasonryScrollTop((prev) => (prev === band ? prev : band));
+    };
+    sync();
+    el.addEventListener("scroll", sync, { passive: true });
+    return () => el.removeEventListener("scroll", sync);
+  }, [gridMode]);
 
   const totalBytes = useMemo(
     () => (!filtered ? 0 : items.reduce((sum, m) => sum + m.size_bytes, 0)),
@@ -130,13 +207,81 @@ export function TimelineView({
   );
   const memories = useMemo(() => (wholeLibrary && !filtered ? onThisDay(items, new Date()) : []), [items, wholeLibrary, filtered]);
 
-  // Compute virtualized justified / square rows grouped by day
+  // Compute virtualized justified / square rows (either flat dense grid or grouped by day)
   const { rows, monthAnchors } = useMemo(() => {
-    const groups = groupMediaByDay(items, lang);
     const out: VirtualRow[] = [];
     const anchors: { label: string; year: number; month: number; rowIndex: number }[] = [];
     const seenYm = new Set<string>();
     const availW = Math.max(300, containerWidth);
+
+    const appendItemRows = (bucketKey: string, list: GridItem[]) => {
+      if (gridMode === "masonry") {
+        if (list.length === 0) return;
+        out.push({
+          kind: "masonry",
+          key: `masonry:${bucketKey}`,
+          layout: computeMasonryLayout(list, availW, gridSize, GAP),
+        });
+      } else if (gridMode === "square") {
+        const { cols, cellW, cellH } = computeUniformGridCell(availW, gridSize, gridAspect, GAP);
+        for (let i = 0; i < list.length; i += cols) {
+          const slice = list.slice(i, i + cols);
+          out.push({
+            kind: "photos",
+            key: `row:${bucketKey}:${i}`,
+            height: cellH + GAP,
+            cells: slice.map((item) => ({ item, width: cellW, height: cellH })),
+          });
+        }
+      } else {
+        // Justified aspect-ratio layout (Apple Photos / Google Photos style)
+        let current: { item: GridItem; ar: number }[] = [];
+        let arSum = 0;
+        const targetH = gridSize;
+
+        const flushRow = (isLast: boolean, rowIdx: number) => {
+          if (current.length === 0) return;
+          const totalGap = GAP * (current.length - 1);
+          const rawH = (availW - totalGap) / arSum;
+          const h = isLast
+            ? Math.min(targetH, Math.round(rawH))
+            : Math.max(110, Math.min(targetH * 1.45, Math.round(rawH)));
+          out.push({
+            kind: "photos",
+            key: `jrow:${bucketKey}:${rowIdx}`,
+            height: h + GAP,
+            cells: current.map(({ item, ar }) => ({
+              item,
+              width: Math.max(64, Math.round(h * ar)),
+              height: h,
+            })),
+          });
+          current = [];
+          arSum = 0;
+        };
+
+        let rowIdx = 0;
+        for (const item of list) {
+          const ar =
+            item.width > 0 && item.height > 0
+              ? Math.max(0.48, Math.min(2.4, item.width / item.height))
+              : 1.33;
+          current.push({ item, ar });
+          arSum += ar;
+          if (arSum * targetH + GAP * (current.length - 1) >= availW) {
+            flushRow(false, rowIdx++);
+          }
+        }
+        flushRow(true, rowIdx);
+      }
+    };
+
+    if (isFlat) {
+      appendItemRows("flat", items);
+      return { rows: out, monthAnchors: anchors };
+    }
+
+    const groups = groupMediaByDay(items, lang);
     if (memories.length > 0) out.push({ kind: "memories", key: "memories", memories });
 
     for (const g of groups) {
@@ -158,61 +303,10 @@ export function TimelineView({
         month: g.month,
         itemIds: g.items.map((x) => x.id),
       });
-
-      if (gridMode === "square") {
-        const cols = Math.max(2, Math.floor((availW + GAP) / (gridSize + GAP)));
-        const cellW = Math.floor((availW - GAP * (cols - 1)) / cols);
-        for (let i = 0; i < g.items.length; i += cols) {
-          const slice = g.items.slice(i, i + cols);
-          out.push({
-            kind: "photos",
-            key: `row:${g.key}:${i}`,
-            height: cellW + GAP,
-            cells: slice.map((item) => ({ item, width: cellW, height: cellW })),
-          });
-        }
-      } else {
-        // Justified aspect-ratio layout (Apple Photos / Google Photos style)
-        let current: { item: GridItem; ar: number }[] = [];
-        let arSum = 0;
-        const targetH = gridSize;
-
-        const flushRow = (isLast: boolean, rowIdx: number) => {
-          if (current.length === 0) return;
-          const totalGap = GAP * (current.length - 1);
-          const rawH = (availW - totalGap) / arSum;
-          const h = isLast ? Math.min(targetH, Math.round(rawH)) : Math.max(110, Math.min(targetH * 1.45, Math.round(rawH)));
-          out.push({
-            kind: "photos",
-            key: `jrow:${g.key}:${rowIdx}`,
-            height: h + GAP,
-            cells: current.map(({ item, ar }) => ({
-              item,
-              width: Math.max(64, Math.round(h * ar)),
-              height: h,
-            })),
-          });
-          current = [];
-          arSum = 0;
-        };
-
-        let rowIdx = 0;
-        for (const item of g.items) {
-          const ar =
-            item.width > 0 && item.height > 0
-              ? Math.max(0.55, Math.min(2.4, item.width / item.height))
-              : 1.33;
-          current.push({ item, ar });
-          arSum += ar;
-          if (arSum * targetH + GAP * (current.length - 1) >= availW) {
-            flushRow(false, rowIdx++);
-          }
-        }
-        flushRow(true, rowIdx);
-      }
+      appendItemRows(g.key, g.items);
     }
     return { rows: out, monthAnchors: anchors };
-  }, [items, memories, lang, containerWidth, gridMode, gridSize]);
+  }, [items, memories, lang, containerWidth, gridMode, gridAspect, gridSize, isFlat]);
 
   const virtualizer = useVirtualizer({
     count: rows.length,
@@ -220,7 +314,9 @@ export function TimelineView({
     estimateSize: (i) => {
       const r = rows[i];
       if (r?.kind === "memories") return MEMORIES_HEIGHT;
-      return r?.kind === "header" ? 42 : (r?.height ?? gridSize + GAP);
+      if (r?.kind === "header") return 42;
+      if (r?.kind === "masonry") return r.layout.height;
+      return r?.height ?? gridSize + GAP;
     },
     overscan: 6,
   });
@@ -246,9 +342,24 @@ export function TimelineView({
       } else if (e.altKey) {
         return;
       } else if (key === " " || key === "enter") {
-        const id = hovered ?? ui.selectedIds[0];
-        if (!id || (e.target as HTMLElement).closest("button, [role=slider]")) return;
-        if (key === " ") setInfoOpen(true);
+        const target = e.target as HTMLElement | null;
+        // Mouse-clicking a filter/nav/person button leaves :focus on that button; only yield to
+        // keyboard-tabbed controls (:focus-visible) or range sliders when no photo is hovered.
+        const keyboardControl = Boolean(
+          target?.matches("button:focus-visible, a:focus-visible, [role=slider], input[type=range]"),
+        );
+        if (keyboardControl && !hovered) return;
+        const lastValid =
+          lastClickedRef.current && ui.selectedIds.includes(lastClickedRef.current)
+            ? lastClickedRef.current
+            : undefined;
+        const id =
+          hovered ??
+          lastValid ??
+          ui.selectedIds[ui.selectedIds.length - 1] ??
+          (key === " " ? items[0]?.id : undefined);
+        if (!id) return;
+        (document.activeElement as HTMLElement | null)?.blur();
         openLightbox(id);
       } else if (/^[0-5]$/.test(key)) {
         if (ids.length === 0) return;
@@ -283,7 +394,7 @@ export function TimelineView({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [items, openLightbox, setInfoOpen, setSelectedIds, clearSelection]);
+  }, [items, openLightbox, setSelectedIds, clearSelection]);
 
   // Row heights depend on container width and grid size; drop cached sizes when the layout changes.
   useEffect(() => {
@@ -291,6 +402,10 @@ export function TimelineView({
   }, [rows, virtualizer]);
 
   const handleTileClick = (e: React.MouseEvent, item: GridItem) => {
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      return;
+    }
     if (e.shiftKey && lastClickedRef.current) {
       const i1 = items.findIndex((x) => x.id === lastClickedRef.current);
       const i2 = items.findIndex((x) => x.id === item.id);
@@ -301,7 +416,7 @@ export function TimelineView({
         return;
       }
     }
-    if (e.ctrlKey || e.metaKey || selectedIds.length > 0) {
+    if (e.ctrlKey || e.metaKey || quickSelect || selectedIds.length > 0) {
       lastClickedRef.current = item.id;
       toggleSelect(item.id);
       setInspectorOpen(useUi.getState().inspectorOpen, item.id);
@@ -354,6 +469,31 @@ export function TimelineView({
       <ContextItem onSelect={() => onBatchAction("album", targetIds)}>
         <FolderHeart size={14} /> {t("batch.addToAlbum")}
       </ContextItem>
+      {canEditManualAlbum && onSetAlbumCover && (
+        <ContextItem onSelect={() => onSetAlbumCover(menuItem.id)}>
+          <ImageIcon size={14} /> {t("albums.setCover")}
+        </ContextItem>
+      )}
+      {canEditManualAlbum && onRemoveFromAlbum && (
+        <ContextItem onSelect={() => onRemoveFromAlbum(targetIds)}>
+          <FolderMinus size={14} /> {t("albums.removeMedia")}
+        </ContextItem>
+      )}
+      {activePerson && onReassignPersonMedia && (
+        <ContextItem onSelect={() => onReassignPersonMedia(targetIds)}>
+          <UserRoundPen size={14} /> {t("people.reassignPhotos")}
+        </ContextItem>
+      )}
+      {activePerson && onUnassignPersonMedia && (
+        <ContextItem onSelect={() => onUnassignPersonMedia(targetIds)}>
+          <UserMinus size={14} /> {t("people.notThisPerson")}
+        </ContextItem>
+      )}
+      {onFindSimilar && (
+        <ContextItem onSelect={() => onFindSimilar(menuItem.id)}>
+          <Sparkles size={14} /> {t("semantic.findSimilar")}
+        </ContextItem>
+      )}
       <ContextItem onSelect={() => onBatchAction("tags", targetIds)}>
         <Tag size={14} /> {t("tags.edit")}
       </ContextItem>
@@ -428,20 +568,79 @@ export function TimelineView({
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {filtered && (
-        <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 px-6 pb-2 text-[12.5px]">
+        <div className="flex shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 px-6 pb-2 text-[12.5px]">
           <span className="font-medium text-fg">
             {filterNames.join(" · ")}
           </span>
           <span className="tabular text-fg-3">
             {t("category.summary", { n: items.length, size: formatSize(totalBytes) })}
           </span>
-          <span className="min-w-0 flex-1 basis-60 text-[12px] text-fg-3">{categoryFilter !== "all" && t("category.hint")}</span>
+          <span className="min-w-0 flex-1 basis-48 text-[12px] text-fg-3">
+            {quickSelect ? t("timeline.quickSelectHint") : categoryFilter !== "all" ? t("category.hint") : ""}
+          </span>
           {more.tag && <TagManager tag={more.tag} />}
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => setGroupOverride(isFlat ? "day" : "flat")}
+            title={t(isFlat ? "timeline.groupByDate" : "timeline.flatView")}
+          >
+            {isFlat ? <CalendarDays size={13} /> : <LayoutGrid size={13} />}
+            {t(isFlat ? "timeline.groupByDate" : "timeline.flatView")}
+          </Button>
+          <Button
+            size="sm"
+            variant={quickSelect ? "primary" : "secondary"}
+            onClick={() => setQuickSelect(!quickSelect)}
+          >
+            <CheckSquare size={13} />
+            {t(quickSelect ? "timeline.exitQuickSelect" : "timeline.quickSelect")}
+          </Button>
           <Button size="sm" onClick={() => setSelectedIds(items.map((m) => m.id))}>
             {t("topbar.selectAll")}
           </Button>
+          {selectedIds.length > 0 && selectedIds.length < items.length && (
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => setSelectedIds(items.filter((m) => !selectedSet.has(m.id)).map((m) => m.id))}
+            >
+              {t("timeline.invertSelect")}
+            </Button>
+          )}
           <Button size="sm" variant="ghost" onClick={clearFilters}>
             <X size={13} /> {t("empty.clearFilters")}
+          </Button>
+        </div>
+      )}
+      {!filtered && quickSelect && (
+        <div className="flex shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 px-6 pb-2 text-[12.5px]">
+          <span className="font-medium text-fg">{t("timeline.quickSelect")}</span>
+          <span className="min-w-0 flex-1 basis-48 text-[12px] text-fg-3">
+            {t("timeline.quickSelectHint")}
+          </span>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => setGroupOverride(isFlat ? "day" : "flat")}
+          >
+            {isFlat ? <CalendarDays size={13} /> : <LayoutGrid size={13} />}
+            {t(isFlat ? "timeline.groupByDate" : "timeline.flatView")}
+          </Button>
+          <Button size="sm" onClick={() => setSelectedIds(items.map((m) => m.id))}>
+            {t("topbar.selectAll")}
+          </Button>
+          {selectedIds.length > 0 && selectedIds.length < items.length && (
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => setSelectedIds(items.filter((m) => !selectedSet.has(m.id)).map((m) => m.id))}
+            >
+              {t("timeline.invertSelect")}
+            </Button>
+          )}
+          <Button size="sm" variant="primary" onClick={() => setQuickSelect(false)}>
+            <CheckSquare size={13} /> {t("timeline.exitQuickSelect")}
           </Button>
         </div>
       )}
@@ -450,7 +649,72 @@ export function TimelineView({
       <ContextMenu items={contextMenu}>
       <div
         ref={scrollRef}
-        className="min-h-0 flex-1 overflow-y-auto px-6 pb-24"
+        className={cx("relative min-h-0 flex-1 overflow-y-auto px-6 pb-24", quickSelect && "select-none")}
+        onPointerDown={(e) => {
+          if (e.button !== 0) return;
+          if ((e.target as HTMLElement).closest("button")) return;
+          // Drag-box marquee selection works anywhere when Quick Select is on, or on empty space otherwise.
+          const onTile = Boolean((e.target as HTMLElement).closest("[data-media-id]"));
+          if (!quickSelect && onTile) return;
+          const el = scrollRef.current;
+          if (!el) return;
+          const rect = el.getBoundingClientRect();
+          const startX = e.clientX - rect.left + el.scrollLeft;
+          const startY = e.clientY - rect.top + el.scrollTop;
+          const keepBase = e.shiftKey || e.ctrlKey || e.metaKey;
+          marqueeRef.current = {
+            startX,
+            startY,
+            active: false,
+            baseSelected: keepBase ? new Set(useUi.getState().selectedIds) : new Set(),
+          };
+          el.setPointerCapture(e.pointerId);
+        }}
+        onPointerMove={(e) => {
+          const m = marqueeRef.current;
+          const el = scrollRef.current;
+          if (!m || !el) return;
+          const rect = el.getBoundingClientRect();
+          const curX = e.clientX - rect.left + el.scrollLeft;
+          const curY = e.clientY - rect.top + el.scrollTop;
+          if (!m.active && Math.hypot(curX - m.startX, curY - m.startY) < 6) return;
+          m.active = true;
+          const box = {
+            left: Math.min(m.startX, curX),
+            top: Math.min(m.startY, curY),
+            width: Math.abs(curX - m.startX),
+            height: Math.abs(curY - m.startY),
+          };
+          setMarquee(box);
+
+          // Select every visible tile overlapping the marquee rectangle in viewport coordinates.
+          const vLeft = Math.min(m.startX, curX) - el.scrollLeft + rect.left;
+          const vRight = Math.max(m.startX, curX) - el.scrollLeft + rect.left;
+          const vTop = Math.min(m.startY, curY) - el.scrollTop + rect.top;
+          const vBottom = Math.max(m.startY, curY) - el.scrollTop + rect.top;
+          const next = new Set(m.baseSelected);
+          el.querySelectorAll<HTMLElement>("[data-media-id]").forEach((node) => {
+            const r = node.getBoundingClientRect();
+            const hits = r.right >= vLeft && r.left <= vRight && r.bottom >= vTop && r.top <= vBottom;
+            if (hits && node.dataset.mediaId) next.add(node.dataset.mediaId);
+          });
+          setSelectedIds([...next]);
+        }}
+        onPointerUp={() => {
+          const m = marqueeRef.current;
+          marqueeRef.current = null;
+          setMarquee(null);
+          if (m?.active) {
+            suppressClickRef.current = true;
+            setTimeout(() => {
+              suppressClickRef.current = false;
+            }, 0);
+          }
+        }}
+        onPointerCancel={() => {
+          marqueeRef.current = null;
+          setMarquee(null);
+        }}
         onContextMenu={(e) => {
           // One menu for the whole grid; a menu per photo makes scrolling through thousands heavy.
           const id = (e.target as HTMLElement).closest<HTMLElement>("[data-media-id]")?.dataset.mediaId;
@@ -459,6 +723,10 @@ export function TimelineView({
           else e.preventDefault();
         }}
         onDragStart={(e) => {
+          if (quickSelect) {
+            e.preventDefault();
+            return;
+          }
           // The browser would drag the thumbnail; the system gets the original files instead.
           e.preventDefault();
           const id = (e.target as HTMLElement).closest<HTMLElement>("[data-media-id]")?.dataset.mediaId;
@@ -527,6 +795,42 @@ export function TimelineView({
               );
             }
 
+            if (row.kind === "masonry") {
+              const viewTop = masonryScrollTop - vRow.start - MASONRY_OVERSCAN;
+              const viewBottom = masonryScrollTop + viewportHeight - vRow.start + MASONRY_OVERSCAN;
+              const visible = visibleMasonryCards(row.layout, viewTop, viewBottom);
+              return (
+                <div
+                  key={row.key}
+                  style={{
+                    position: "absolute",
+                    top: 0,
+                    left: 0,
+                    width: "100%",
+                    height: vRow.size,
+                    transform: `translateY(${vRow.start}px)`,
+                  }}
+                >
+                  {visible.map((c) => (
+                    <Tile
+                      key={c.item.id}
+                      item={c.item}
+                      width={c.width}
+                      height={c.height}
+                      x={c.x}
+                      y={c.y}
+                      selected={selectedSet.has(c.item.id)}
+                      showCheckbox={inQuickSelect}
+                      canDragOut={!quickSelect}
+                      sharp={gridSize > 250 && !virtualizer.isScrolling}
+                      fit={gridFit}
+                      actions={tileActions}
+                    />
+                  ))}
+                </div>
+              );
+            }
+
             return (
               <div
                 key={row.key}
@@ -548,7 +852,10 @@ export function TimelineView({
                     width={width}
                     height={height}
                     selected={selectedSet.has(item.id)}
+                    showCheckbox={inQuickSelect}
+                    canDragOut={!quickSelect}
                     sharp={gridSize > 250 && !virtualizer.isScrolling}
+                    fit={gridFit}
                     actions={tileActions}
                   />
                 ))}
@@ -556,6 +863,17 @@ export function TimelineView({
             );
           })}
         </div>
+        {marquee && (
+          <div
+            className="pointer-events-none absolute z-30 rounded border border-accent bg-accent/15"
+            style={{
+              left: marquee.left,
+              top: marquee.top,
+              width: marquee.width,
+              height: marquee.height,
+            }}
+          />
+        )}
       </div>
       </ContextMenu>
 
@@ -606,6 +924,26 @@ export function TimelineView({
           <IconButton label={t("batch.addToAlbum")} onClick={() => onBatchAction("album", selectedIds)}>
             <FolderHeart size={15} />
           </IconButton>
+          {canEditManualAlbum && selectedIds.length === 1 && onSetAlbumCover && (
+            <IconButton label={t("albums.setCover")} onClick={() => onSetAlbumCover(selectedIds[0]!)}>
+              <ImageIcon size={15} />
+            </IconButton>
+          )}
+          {canEditManualAlbum && onRemoveFromAlbum && (
+            <IconButton label={t("albums.removeMedia")} onClick={() => onRemoveFromAlbum(selectedIds)}>
+              <FolderMinus size={15} />
+            </IconButton>
+          )}
+          {activePerson && onReassignPersonMedia && (
+            <IconButton label={t("people.reassignPhotos")} onClick={() => onReassignPersonMedia(selectedIds)}>
+              <UserRoundPen size={15} />
+            </IconButton>
+          )}
+          {activePerson && onUnassignPersonMedia && (
+            <IconButton label={t("people.notThisPerson")} onClick={() => onUnassignPersonMedia(selectedIds)}>
+              <UserMinus size={15} />
+            </IconButton>
+          )}
           <IconButton label={t("tags.edit")} shortcut="T" onClick={() => onBatchAction("tags", selectedIds)}>
             <Tag size={15} />
           </IconButton>
@@ -662,30 +1000,42 @@ const Tile = memo(function Tile({
   item,
   width,
   height,
+  x,
+  y,
   selected,
+  showCheckbox,
+  canDragOut,
   sharp,
+  fit,
   actions,
 }: {
   item: GridItem;
   width: number;
   height: number;
+  x?: number;
+  y?: number;
   selected: boolean;
+  showCheckbox: boolean;
+  canDragOut: boolean;
   sharp: boolean;
+  fit: GridFit;
   actions: TileActions;
 }) {
   return (
     <div
       data-media-id={item.id}
-      draggable
-      style={{ width, height }}
+      draggable={canDragOut}
+      style={x !== undefined && y !== undefined ? { width, height, left: x, top: y } : { width, height }}
       onClick={(e) => actions.click(e, item)}
       onDoubleClick={() => actions.open(item.id)}
       className={cx(
-        "photo-tile group relative shrink-0 overflow-hidden rounded-[6px] bg-surface",
+        "photo-tile group shrink-0 overflow-hidden rounded-[6px]",
+        x !== undefined ? "absolute" : "relative",
+        fit === "contain" ? "bg-hover/75" : "bg-surface",
         selected && "ring-2 ring-accent",
       )}
     >
-      <Thumb item={item} sharp={sharp} />
+      <Thumb item={item} sharp={sharp} fit={fit} />
 
       {/* Subtle hover scrim */}
       <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/30 via-transparent to-black/20 opacity-0 transition-opacity group-hover:opacity-100" />
@@ -701,7 +1051,9 @@ const Tile = memo(function Tile({
           "absolute left-2 top-2 flex size-5 items-center justify-center rounded-full border transition-all",
           selected
             ? "border-accent bg-accent text-white opacity-100 shadow"
-            : "border-white/75 bg-black/35 text-transparent opacity-0 hover:bg-black/60 group-hover:opacity-100",
+            : showCheckbox
+              ? "border-white/85 bg-black/45 text-transparent opacity-100 hover:bg-black/65"
+              : "border-white/75 bg-black/35 text-transparent opacity-0 hover:bg-black/60 group-hover:opacity-100",
         )}
       >
         <Check size={12} strokeWidth={3} />
@@ -807,14 +1159,27 @@ function Memories({ memories }: { memories: Memory[] }) {
 }
 
 /** Small thumbnail at once; for large tiles the sharper one on top, kept once it is there. */
-function Thumb({ item, sharp }: { item: GridItem; sharp: boolean }) {
+function Thumb({ item, sharp, fit }: { item: GridItem; sharp: boolean; fit: GridFit }) {
   const [wantSharp, setWantSharp] = useState(sharp);
+  const [sharpLoaded, setSharpLoaded] = useState(false);
   if (sharp && !wantSharp) setWantSharp(true);
+  const fitClass = fit === "contain" ? "object-contain" : "object-cover";
   return (
     <>
-      <img src={thumbUrl(item.id)} alt={item.file_name} decoding="async" className="size-full object-cover" />
+      <img
+        src={thumbUrl(item.id)}
+        alt={item.file_name}
+        decoding="async"
+        className={cx("size-full", fitClass, sharpLoaded && "opacity-0")}
+      />
       {wantSharp && (
-        <img src={thumbUrl(item.id, "md")} alt="" decoding="async" className="absolute inset-0 size-full object-cover" />
+        <img
+          src={thumbUrl(item.id, "md")}
+          alt=""
+          decoding="async"
+          onLoad={() => setSharpLoaded(true)}
+          className={cx("absolute inset-0 size-full", fitClass)}
+        />
       )}
     </>
   );

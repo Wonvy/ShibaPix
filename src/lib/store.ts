@@ -20,11 +20,14 @@ export type ActiveView =
   | "vlog"
   | "storage";
 
-export type GridMode = "justified" | "square";
+export type GridMode = "justified" | "masonry" | "square";
+export type GridFit = "cover" | "contain";
+export type GridAspect = "1:1" | "4:3" | "3:2" | "3:4" | "16:9";
+export type GroupOverride = "auto" | "flat" | "day";
 export type MediaSort = "taken_desc" | "taken_asc" | "size_desc" | "name_asc";
 /** Where a picture came from, as guessed by the indexer. */
 export type CategoryFilter = "all" | "screenshot" | "chat_screenshot" | "chat_media";
-export type SettingsTab = "appearance" | "language" | "media" | "faces" | "ai" | "backup" | "cache" | "about";
+export type SettingsTab = "appearance" | "language" | "media" | "faces" | "ai" | "backup" | "cache" | "logs" | "about";
 
 interface UiState {
   theme: ThemePref;
@@ -33,7 +36,12 @@ interface UiState {
   lang: LangPref;
   sidebarCollapsed: boolean;
   gridMode: GridMode;
+  gridFit: GridFit;
+  gridAspect: GridAspect;
   gridSize: number; // 130..320 px target row/cell size
+  groupOverride: GroupOverride;
+  quickSelect: boolean;
+  semanticSearchMode: boolean;
   activeView: ActiveView;
   activeStorageId: string | null;
   activeAlbumId: string | null;
@@ -83,7 +91,12 @@ interface UiState {
   setLang: (lang: LangPref) => void;
   toggleSidebar: () => void;
   setGridMode: (mode: GridMode) => void;
+  setGridFit: (fit: GridFit) => void;
+  setGridAspect: (aspect: GridAspect) => void;
   setGridSize: (size: number) => void;
+  setGroupOverride: (mode: GroupOverride) => void;
+  setQuickSelect: (on: boolean) => void;
+  setSemanticSearchMode: (on: boolean) => void;
   navigate: (view: ActiveView, opts?: { storageId?: string | null; albumId?: string | null; personId?: string | null; petId?: string | null; species?: Species | null }) => void;
   openVlog: (id: string | null) => void;
   setMediaTypeFilter: (f: "all" | "image" | "video") => void;
@@ -131,7 +144,12 @@ export const useUi = create<UiState>()(
       lang: "system",
       sidebarCollapsed: false,
       gridMode: "justified",
+      gridFit: "cover",
+      gridAspect: "1:1",
       gridSize: 210,
+      groupOverride: "auto",
+      quickSelect: false,
+      semanticSearchMode: false,
       activeView: "timeline",
       activeStorageId: null,
       activeAlbumId: null,
@@ -174,7 +192,12 @@ export const useUi = create<UiState>()(
       setLang: (lang) => set({ lang }),
       toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
       setGridMode: (gridMode) => set({ gridMode }),
+      setGridFit: (gridFit) => set({ gridFit }),
+      setGridAspect: (gridAspect) => set({ gridAspect }),
       setGridSize: (gridSize) => set({ gridSize: Math.max(120, Math.min(340, gridSize)) }),
+      setGroupOverride: (groupOverride) => set({ groupOverride }),
+      setQuickSelect: (quickSelect) => set({ quickSelect }),
+      setSemanticSearchMode: (semanticSearchMode) => set({ semanticSearchMode }),
       navigate: (activeView, opts) =>
         set({
           activeView,
@@ -185,6 +208,7 @@ export const useUi = create<UiState>()(
           activeSpecies: opts?.species ?? null,
           activeVlogId: null,
           selectedIds: [],
+          quickSelect: false,
         }),
       openVlog: (activeVlogId) =>
         set({
@@ -281,6 +305,8 @@ export const useUi = create<UiState>()(
         lang: s.lang,
         sidebarCollapsed: s.sidebarCollapsed,
         gridMode: s.gridMode,
+        gridFit: s.gridFit,
+        gridAspect: s.gridAspect,
         gridSize: s.gridSize,
         sort: s.sort,
         infoOpen: s.infoOpen,

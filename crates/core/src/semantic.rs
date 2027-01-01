@@ -1,0 +1,289 @@
+//! Offline semantic image search & visual similarity powered by Chinese-CLIP ONNX embeddings
+//! cached in SQLite (`media_embeddings`).
+
+use std::path::Path;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use shibapix_faces::cosine_similarity;
+use shibapix_faces::semantic::{
+    self, SEMANTIC_MODEL_ID, SemanticModelStatus, SemanticTextSession, SemanticVisionSession,
+};
+use shibapix_media::thumbs::{ThumbSize, decode_image_for, thumb_path};
+use shibapix_media::video;
+use shibapix_store::{PetWork, StorageKind};
+
+use crate::indexer::is_online;
+use crate::{Core, CoreError, Event, Result};
+
+const BATCH: i64 = 32;
+const WORK_DIM: u32 = 640;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SemanticStatus {
+    pub models: SemanticModelStatus,
+    pub scanning: bool,
+    pub indexed: i64,
+    pub waiting: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SemanticHit {
+    pub id: String,
+    pub score: f32,
+}
+
+pub fn rank_embeddings(
+    query: &[f32],
+    rows: &[(String, Vec<f32>)],
+    limit: usize,
+    min_score: f32,
+    exclude_id: Option<&str>,
+) -> Vec<SemanticHit> {
+    if query.is_empty() || limit == 0 {
+        return Vec::new();
+    }
+    let mut hits: Vec<SemanticHit> = rows
+        .iter()
+        .filter(|(id, emb)| {
+            exclude_id.is_none_or(|ex| ex != id) && emb.len() == query.len()
+        })
+        .filter_map(|(id, emb)| {
+            let score = cosine_similarity(query, emb);
+            if score.is_finite() && score >= min_score {
+                Some(SemanticHit { id: id.clone(), score })
+            } else {
+                None
+            }
+        })
+        .collect();
+    hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+    hits.truncate(limit);
+    hits
+}
+
+impl Core {
+    pub fn semantic_status(&self) -> Result<SemanticStatus> {
+        let store = self.reader.lock().unwrap();
+        Ok(SemanticStatus {
+            models: semantic::model_status(&self.data_dir),
+            scanning: self.semantic_scanning.load(Ordering::SeqCst),
+            indexed: store.count_semantic_indexed()?,
+            waiting: store.count_semantic_work()?,
+        })
+    }
+
+    fn semantic_vision_session(&self) -> Result<Arc<SemanticVisionSession>> {
+        let mut guard = self.semantic_vision.lock().unwrap();
+        if let Some(s) = guard.as_ref() {
+            return Ok(Arc::clone(s));
+        }
+        let s = SemanticVisionSession::open(&self.data_dir)
+            .map_err(|e| CoreError::BadRequest(e.to_string()))?;
+        Ok(Arc::clone(guard.insert(Arc::new(s))))
+    }
+
+    fn semantic_text_session(&self) -> Result<Arc<SemanticTextSession>> {
+        let mut guard = self.semantic_text.lock().unwrap();
+        if let Some(s) = guard.as_ref() {
+            return Ok(Arc::clone(s));
+        }
+        let s = SemanticTextSession::open(&self.data_dir)
+            .map_err(|e| CoreError::BadRequest(e.to_string()))?;
+        Ok(Arc::clone(guard.insert(Arc::new(s))))
+    }
+
+    pub fn start_semantic_scan(self: &Arc<Self>, rescan_all: bool) -> Result<()> {
+        if !semantic::model_status(&self.data_dir).visual_ready {
+            return Err(CoreError::BadRequest(
+                shibapix_faces::FaceError::ModelsMissing.to_string(),
+            ));
+        }
+        if rescan_all {
+            self.store.lock().unwrap().reset_semantic_scanned()?;
+        }
+        self.semantic_scan_stop.store(false, Ordering::SeqCst);
+        let core = Arc::clone(self);
+        tokio::task::spawn_blocking(move || core.run_semantic_scan());
+        Ok(())
+    }
+
+    pub fn stop_semantic_scan(&self) {
+        self.semantic_scan_stop.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn run_semantic_scan(&self) {
+        if self.semantic_scanning.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.scan_semantic_inner()));
+        self.semantic_scanning.store(false, Ordering::SeqCst);
+        // Drop vision weights once indexing finishes so idle RAM stays low.
+        *self.semantic_vision.lock().unwrap() = None;
+        let error = match res {
+            Ok(Ok(())) => None,
+            Ok(Err(e)) => Some(e.to_string()),
+            Err(_) => Some("Semantic indexing stopped unexpectedly".to_string()),
+        };
+        self.emit(Event::SemanticScanProgress {
+            processed: 0,
+            total: 0,
+            done: true,
+            error,
+        });
+        self.emit(Event::LibraryChanged);
+    }
+
+    fn scan_semantic_inner(&self) -> Result<()> {
+        let session = self.semantic_vision_session()?;
+        let (storages, total, ffmpeg) = {
+            let store = self.reader.lock().unwrap();
+            (
+                store.list_storages()?,
+                store.count_semantic_work()? as usize,
+                self.custom_ffmpeg_locked(&store),
+            )
+        };
+        if total == 0 {
+            return Ok(());
+        }
+        let mut processed = 0usize;
+        let mut last_emit = Instant::now();
+        self.emit(Event::SemanticScanProgress { processed: 0, total, done: false, error: None });
+
+        for storage in storages.iter().filter(|s| s.enabled && s.kind != StorageKind::R2) {
+            let root = Path::new(&storage.root_path);
+            let mut last = (i64::MAX, i64::MAX);
+            while !self.semantic_scan_stop.load(Ordering::SeqCst) && is_online(root) {
+                let work = self.reader.lock().unwrap().list_semantic_work(&storage.id, last, BATCH)?;
+                let Some((taken_at, item)) = work.last() else { break };
+                last = (*taken_at, item.rowid);
+
+                for (_, item) in &work {
+                    if self.semantic_scan_stop.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    self.thumb_cache.yield_to_viewer();
+                    let emb = self.embed_work_item(&session, item, ffmpeg.as_deref());
+                    if emb.is_none() && !is_online(root) {
+                        break;
+                    }
+                    self.store.lock().unwrap().save_media_embedding(
+                        &item.media_id,
+                        SEMANTIC_MODEL_ID,
+                        emb.as_deref(),
+                    )?;
+                    processed += 1;
+                    if last_emit.elapsed() >= Duration::from_millis(350) || processed == total {
+                        last_emit = Instant::now();
+                        self.emit(Event::SemanticScanProgress {
+                            processed: processed.min(total),
+                            total,
+                            done: false,
+                            error: None,
+                        });
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn embed_work_item(
+        &self,
+        session: &SemanticVisionSession,
+        item: &PetWork,
+        ffmpeg: Option<&str>,
+    ) -> Option<Vec<f32>> {
+        let cache = self.cache_dir();
+        // Fast path: reuse existing cached SSD thumbnail (already >= 320px, plenty for 224x224 CLIP).
+        for size in [ThumbSize::Md, ThumbSize::Sm, ThumbSize::Lg] {
+            let p = thumb_path(&cache, &item.media_id, size);
+            if p.is_file() {
+                if let Ok(img) = image::open(&p) {
+                    return session.encode_image(&img).ok();
+                }
+            }
+        }
+        let path = Path::new(&item.abs_path);
+        let img = if item.is_video {
+            let frames = video::sample_frames(path, ffmpeg, WORK_DIM).ok()?;
+            let mid = frames.len() / 2;
+            frames.into_iter().nth(mid).map(|(_, img)| img)?
+        } else {
+            decode_image_for(path, &item.format, &cache, ffmpeg, WORK_DIM).ok()?
+        };
+        session.encode_image(&img).ok()
+    }
+
+    pub fn semantic_search(&self, query: &str, limit: usize, min_score: f32) -> Result<Vec<SemanticHit>> {
+        let q = query.trim();
+        if q.is_empty() {
+            return Ok(Vec::new());
+        }
+        let session = self.semantic_text_session()?;
+        let q_vec = session
+            .encode_text(q)
+            .map_err(|e| CoreError::Internal(e.to_string()))?;
+        let rows = self.reader.lock().unwrap().list_media_embeddings()?;
+        Ok(rank_embeddings(&q_vec, &rows, limit, min_score, None))
+    }
+
+    pub fn semantic_similar(
+        &self,
+        media_id: &str,
+        limit: usize,
+        min_score: f32,
+    ) -> Result<Vec<SemanticHit>> {
+        let existing = self.reader.lock().unwrap().get_media_embedding(media_id)?;
+        let q_vec = match existing {
+            Some(v) => v,
+            None => {
+                // On-demand single-image embedding if visual model is ready.
+                let item = self.reader.lock().unwrap().get_media(media_id)?;
+                let ffmpeg = self.custom_ffmpeg_locked(&self.reader.lock().unwrap());
+                let session = self.semantic_vision_session()?;
+                let work = PetWork {
+                    rowid: 0,
+                    media_id: item.id.clone(),
+                    abs_path: item.abs_path.clone(),
+                    format: item.format.clone(),
+                    is_video: item.media_type == "video",
+                };
+                let emb = self
+                    .embed_work_item(&session, &work, ffmpeg.as_deref())
+                    .ok_or_else(|| CoreError::BadRequest("Could not extract visual embedding for this item".into()))?;
+                self.store.lock().unwrap().save_media_embedding(
+                    media_id,
+                    SEMANTIC_MODEL_ID,
+                    Some(&emb),
+                )?;
+                emb
+            }
+        };
+        let rows = self.reader.lock().unwrap().list_media_embeddings()?;
+        Ok(rank_embeddings(&q_vec, &rows, limit, min_score, Some(media_id)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranks_embeddings_by_cosine_similarity() {
+        let q = vec![1.0, 0.0, 0.0];
+        let rows = vec![
+            ("a".into(), vec![0.2, 0.98, 0.0]),
+            ("b".into(), vec![0.95, 0.31, 0.0]),
+            ("self".into(), vec![1.0, 0.0, 0.0]),
+            ("c".into(), vec![0.6, 0.8, 0.0]),
+        ];
+        let hits = rank_embeddings(&q, &rows, 10, 0.3, Some("self"));
+        let ids: Vec<&str> = hits.iter().map(|h| h.id.as_str()).collect();
+        assert_eq!(ids, vec!["b", "c"]);
+        assert!(hits[0].score > hits[1].score);
+    }
+}
