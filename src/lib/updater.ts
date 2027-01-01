@@ -5,6 +5,7 @@ import { isTauri, setQuitting } from "./platform";
 const FIRST_CHECK_DELAY = 5_000;
 const CHECK_INTERVAL = 6 * 60 * 60 * 1000;
 const SEEN_KEY = "shibapix.updateSeen";
+const SKIPPED_KEY = "shibapix.updateSkipped";
 
 export const RELEASES_URL = "https://github.com/Wonvy/ShibaPix/releases";
 
@@ -17,27 +18,40 @@ export type UpdatePhase =
   | "installing"
   | "error";
 
+export type UpdateCheckResult = "available" | "latest" | "error" | "busy";
+
 interface UpdaterState {
   supported: boolean;
   needsPassword: boolean;
   phase: UpdatePhase;
   version: string | null;
   notes: string | null;
+  publishedAt: string | null;
   downloaded: number;
   total: number | null;
   error: string | null;
   dialogOpen: boolean;
   seen: string | null;
+  skippedVersion: string | null;
   setDialogOpen: (open: boolean) => void;
   markSeen: () => void;
+  skipVersion: () => void;
+  clearSkippedVersion: () => void;
 }
 
-function readSeen(): string | null {
+function readStorage(key: string): string | null {
   try {
-    return localStorage.getItem(SEEN_KEY);
+    return localStorage.getItem(key);
   } catch {
     return null;
   }
+}
+
+function writeStorage(key: string, value: string | null): void {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch {}
 }
 
 export const useUpdater = create<UpdaterState>()((set) => ({
@@ -46,11 +60,13 @@ export const useUpdater = create<UpdaterState>()((set) => ({
   phase: "idle",
   version: null,
   notes: null,
+  publishedAt: null,
   downloaded: 0,
   total: null,
   error: null,
   dialogOpen: false,
-  seen: readSeen(),
+  seen: readStorage(SEEN_KEY),
+  skippedVersion: readStorage(SKIPPED_KEY),
   setDialogOpen: (dialogOpen) => {
     set({ dialogOpen });
     if (dialogOpen) useUpdater.getState().markSeen();
@@ -58,10 +74,19 @@ export const useUpdater = create<UpdaterState>()((set) => ({
   markSeen: () => {
     const { version } = useUpdater.getState();
     if (!version) return;
-    try {
-      localStorage.setItem(SEEN_KEY, version);
-    } catch {}
+    writeStorage(SEEN_KEY, version);
     set({ seen: version });
+  },
+  skipVersion: () => {
+    const { version } = useUpdater.getState();
+    if (!version) return;
+    writeStorage(SKIPPED_KEY, version);
+    writeStorage(SEEN_KEY, version);
+    set({ skippedVersion: version, seen: version, dialogOpen: false });
+  },
+  clearSkippedVersion: () => {
+    writeStorage(SKIPPED_KEY, null);
+    set({ skippedVersion: null });
   },
 }));
 
@@ -84,33 +109,42 @@ export async function initUpdater(): Promise<void> {
   setInterval(() => void checkForUpdate(false), CHECK_INTERVAL);
 }
 
-export async function checkForUpdate(manual = false): Promise<void> {
+export async function checkForUpdate(manual = false): Promise<UpdateCheckResult> {
   if (!isTauri) {
-    if (manual) useUpdater.setState({ phase: "latest" });
-    return;
+    if (manual) useUpdater.setState({ phase: "latest", error: null });
+    return "latest";
   }
   const { phase } = useUpdater.getState();
-  if (phase === "checking" || phase === "downloading" || phase === "installing") return;
+  if (phase === "checking" || phase === "downloading" || phase === "installing") return "busy";
   useUpdater.setState({ phase: "checking", error: null });
   try {
     const { check } = await import("@tauri-apps/plugin-updater");
     const update = await check({ timeout: 25_000 });
     if (update) {
       pending = update;
+      if (manual) {
+        writeStorage(SEEN_KEY, update.version);
+      }
       useUpdater.setState({
         phase: "available",
         version: update.version,
         notes: update.body?.trim() || null,
-        ...(manual ? { dialogOpen: true } : {}),
+        publishedAt: update.date ?? null,
+        error: null,
+        ...(manual ? { dialogOpen: true, seen: update.version } : {}),
       });
+      return "available";
     } else {
-      useUpdater.setState({ phase: "latest" });
+      pending = null;
+      useUpdater.setState({ phase: "latest", error: null });
+      return "latest";
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     useUpdater.setState(
       manual ? { phase: "error", error: msg } : { phase: pending ? "available" : "idle" },
     );
+    return "error";
   }
 }
 

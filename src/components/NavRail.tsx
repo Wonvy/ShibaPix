@@ -7,10 +7,11 @@ import { type ActiveView, useActivityStore, useUi } from "../lib/store";
 import { QrCode } from "./PhoneDialog";
 import { RelocateStorageModal, RemoveStorageModal, RenameStorageModal } from "./StorageDialogs";
 import { toast } from "./Toast";
-import { UpdateButton } from "./UpdateDialog";
+import { VersionUpdatePill } from "./UpdateDialog";
 import { Button, ContextItem, ContextMenu, ContextSeparator, cx, ICON, IconButton, Spinner, Tip } from "./ui";
 
 interface NavRailProps {
+  appVersion: string;
   storages: StorageLocation[];
   stats: SpaceStats | null;
   geoCount: number;
@@ -20,6 +21,7 @@ interface NavRailProps {
 }
 
 export const NavRail = memo(function NavRail({
+  appVersion,
   storages,
   stats,
   geoCount,
@@ -96,7 +98,6 @@ export const NavRail = memo(function NavRail({
           </div>
         )}
         <div className="flex items-center gap-0.5">
-          {!collapsed && <UpdateButton />}
           <IconButton
             label={collapsed ? t("nav.expand") : t("nav.collapse")}
             onClick={toggleSidebar}
@@ -340,6 +341,9 @@ export const NavRail = memo(function NavRail({
           <Settings size={15} className="shrink-0" />
           {!collapsed && <span className="min-w-0 flex-1 truncate text-left">{t("nav.settings")}</span>}
         </button>
+        <div className="mt-1 border-t border-line pt-1.5">
+          <VersionUpdatePill currentVersion={appVersion} collapsed={collapsed} />
+        </div>
       </div>
 
       <RelocateStorageModal storage={relocating} onClose={() => setRelocating(null)} onDone={onRefresh} />

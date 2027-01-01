@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  ArrowUpCircle,
   Bot,
   Check,
   Copy,
@@ -22,8 +23,9 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
-import { type ChangeEvent, useEffect, useRef, useState } from "react";
+import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
 import CHANGELOG from "../../CHANGELOG.md?raw";
+import pkg from "../../package.json";
 import { ACCENT_PRESETS, accentKind, parseHex } from "../lib/accent";
 import {
   api,
@@ -36,15 +38,17 @@ import {
   type SemanticStatus,
   type TargetPreview,
 } from "../lib/api";
-import { builtinMessages, type MessageKey, useT } from "../lib/i18n";
+import { builtinMessages, type MessageKey, useLang, useT } from "../lib/i18n";
 import { exportFile, importFile, LangFileError, type LangPack, packCodeOf, packPref } from "../lib/langPack";
 import { useLangPacks } from "../lib/langPacks";
 import { formatSize, isTauri, pickDirectory, pickFile, revealInDir, saveTextFile, setQuitting } from "../lib/platform";
+import { extractLocalizedChangelog } from "../lib/releaseNotes";
 import { type CloseBehavior, type LangPref, type SettingsTab, type ThemePref, useActivityStore, useUi } from "../lib/store";
 import { checkForUpdate, useUpdater } from "../lib/updater";
 import { AiSettings } from "./AiSettings";
 import { BackupSettings } from "./BackupSettings";
 import { toast } from "./Toast";
+import { ReleaseNotesView } from "./UpdateDialog";
 import {
   Badge,
   Button,
@@ -70,6 +74,9 @@ interface SettingsDialogProps {
 
 export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps) {
   const t = useT();
+  const baseLang = useLang();
+  const appVersion = status?.version ?? pkg.version;
+  const localizedChangelog = useMemo(() => extractLocalizedChangelog(CHANGELOG, baseLang), [baseLang]);
   const modelDownload = useActivityStore((s) => s.modelDownload);
   const open = useUi((s) => s.settingsOpen);
   const tab = useUi((s) => s.settingsTab);
@@ -980,24 +987,41 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
 
           {tab === "about" && (
             <div className="space-y-4">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <div className="text-[15px] font-semibold text-fg">
                     {t("app.name")}{" "}
-                    <span className="tabular text-[12px] font-normal text-fg-3">
-                      v{status?.version ?? "0.1.0"}
+                    <span className="tabular font-mono text-[12px] font-normal text-fg-3">
+                      v{appVersion}
                     </span>
                   </div>
                   <div className="mt-0.5 text-[12.5px] text-fg-3">{t("app.slogan")}</div>
                 </div>
-                <Button
-                  variant="primary"
-                  busy={updater.phase === "checking"}
-                  onClick={() => void checkForUpdate(true)}
-                >
-                  <RefreshCw size={14} /> {t("update.check")}
-                </Button>
+                <div className="flex items-center gap-2">
+                  {updater.phase === "available" && updater.version && (
+                    <Button variant="primary" onClick={() => updater.setDialogOpen(true)}>
+                      <ArrowUpCircle size={14} /> {t("update.view")} (v{updater.version})
+                    </Button>
+                  )}
+                  <Button
+                    variant={updater.phase === "available" && updater.version ? "secondary" : "primary"}
+                    busy={updater.phase === "checking"}
+                    onClick={() => void checkForUpdate(true)}
+                  >
+                    <RefreshCw size={14} /> {t("update.check")}
+                  </Button>
+                </div>
               </div>
+              {updater.skippedVersion && (
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-line bg-hover/60 px-3.5 py-2 text-[12px]">
+                  <span className="text-fg-2">
+                    {t("update.skippedBanner", { ver: updater.skippedVersion })}
+                  </span>
+                  <Button size="sm" variant="ghost" onClick={updater.clearSkippedVersion}>
+                    {t("update.clearSkipped")}
+                  </Button>
+                </div>
+              )}
               {updater.phase === "latest" && (
                 <p className="text-[12px] text-success">{t("update.latest")}</p>
               )}
@@ -1006,8 +1030,8 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
                   {t("update.error", { error: updater.error })}
                 </p>
               )}
-              <div className="max-h-[240px] overflow-y-auto whitespace-pre-wrap rounded-xl bg-hover p-4 text-[12px] leading-relaxed text-fg-2">
-                {CHANGELOG}
+              <div className="max-h-[250px] overflow-y-auto rounded-xl border border-line bg-hover/70 p-4">
+                <ReleaseNotesView text={localizedChangelog} />
               </div>
             </div>
           )}

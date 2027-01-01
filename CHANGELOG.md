@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.6 - 2027-01-02
+
+### English
+- **Clickable main-UI version badge & instant update check**: added a persistent version pill (`VersionUpdatePill`) to the bottom of the left navigation rail (in both expanded and collapsed modes) showing the current app version on first paint; click it anytime to check for updates, view live download/install progress, or open the update dialog directly when highlighted (`vCurrent → vLatest` + `NEW`).
+- **Localized release notes in Update Dialog & About**: added a bilingual changelog parser (`extractLocalizedReleaseNotes` / `extractLocalizedChangelog`) and Markdown renderer (`ReleaseNotesView`) so Chinese UI displays only the Chinese (`### 中文`) release notes and English UI displays only English (`### English`), automatically aggregating multi-version upgrade notes cleanly.
+- **Skip This Version & smoother update controls**: added persisted **Skip This Version** (`shibapix.updateSkipped`) in both `UpdateDialog` and `UpdateNotice` alongside **Later**, preventing auto-popups for skipped releases while letting you clear the skipped version anytime in **Settings → Updates & About**.
+- **Configurable 16:9 ad/promo banner slot in Update Dialog**: added `src/lib/updateAd.ts` and a 16:9 banner inside `UpdateDialog` supporting custom promo images + click-through links, or a clean dashed "Ad Space For Rent" placeholder with one-click contact email copy when unconfigured.
+
+### 中文
+- **主界面常驻版本号与一键检查更新**：在左侧导航栏底部新增版本号胶囊按钮（展开与收起态均可见，首帧即展示当前版本），点击即可检查更新；已是最新时轻提示反馈，发现新版本时自动高亮为 `v当前 → v最新` 与 `NEW` 徽标，下载/安装中显示实时进度，点击直接打开更新弹窗。
+- **更新弹窗与「关于」页按语言精准展示中文更新说明**：新增双语更新日志解析器与 Markdown 渲染视图，中文界面下自动仅提取并排版展示 `### 中文` 更新说明，英文界面展示 `### English` 说明，跨多个版本升级时自动汇总区间变更。
+- **支持跳过此版本与更灵活的更新控制**：更新弹窗与右下角提醒气泡新增持久化「跳过此版本」与「暂不更新」操作，已跳过版本不再重复弹窗打扰，并可在「设置 → 更新与关于」中随时查看或一键「取消跳过」。
+- **更新弹窗新增 16:9 广告位**：参考 ShibaFont 接入可配置的 16:9 推广横幅位（`src/lib/updateAd.ts`），配置图片/链接后可展示带角标的可点击横幅，未配置时展示简洁「广告位招租」占位与点击一键复制联系邮箱。
+
 ## 0.6.5 - 2027-01-02
 
 ### English

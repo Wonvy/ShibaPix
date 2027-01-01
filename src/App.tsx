@@ -1,5 +1,6 @@
 import * as Tooltip from "@radix-ui/react-tooltip";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import pkg from "../package.json";
 import { AddStorageDialog } from "./components/AddStorageDialog";
 import { AlbumsView } from "./components/AlbumsView";
 import { BatchDialogs, type BatchModalState } from "./components/BatchDialogs";
@@ -757,6 +758,8 @@ export function App() {
     />
   );
 
+  const appVersion = status?.version ?? pkg.version;
+
   return (
     <Tooltip.Provider delayDuration={320}>
       <div className="flex h-full w-full overflow-hidden bg-bg text-fg">
@@ -764,6 +767,7 @@ export function App() {
 
         {/* Left Slim Navigation Rail */}
         <NavRail
+          appVersion={appVersion}
           storages={storages}
           stats={stats}
           geoCount={geoPoints.length}
@@ -958,8 +962,8 @@ export function App() {
             refreshStatus();
           }}
         />
-        <UpdateNotice currentVersion={status?.version} />
-        <UpdateDialog currentVersion={status?.version} />
+        <UpdateNotice currentVersion={appVersion} />
+        <UpdateDialog currentVersion={appVersion} />
         <CloseConfirmDialog />
         <ToastHost />
       </div>
