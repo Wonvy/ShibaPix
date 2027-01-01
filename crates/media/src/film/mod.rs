@@ -29,6 +29,26 @@ pub enum Source {
     Clip { path: PathBuf, from_ms: i64 },
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Transition {
+    #[default]
+    Fade,
+    Cut,
+    FadeBlack,
+    SlideLeft,
+    SlideRight,
+    SlideUp,
+    WipeLeft,
+    Zoom,
+}
+
+impl Transition {
+    /// Whether two adjacent scenes overlap in time during this transition.
+    pub fn overlaps(self) -> bool {
+        !matches!(self, Self::Cut)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Scene {
     pub source: Source,
@@ -36,6 +56,8 @@ pub struct Scene {
     pub caption: String,
     /// Whether the sound of a clip is heard.
     pub sound: bool,
+    /// Transition entering this scene from the previous one (ignored for the first scene).
+    pub transition: Transition,
 }
 
 #[derive(Debug, Clone)]
@@ -48,7 +70,11 @@ pub struct Film {
     pub music: Option<PathBuf>,
     /// Small, at the top of the last seconds. Line breaks count.
     pub credit: String,
-    pub fade: bool,
+}
+
+/// Decodes any supported audio file into a standard 48kHz stereo WAV for browser preview fallback.
+pub fn decode_audio_to_wav(src: &Path, dst: &Path, tools: &Tools) -> Result<()> {
+    sound::decode_to_wav(src, dst, tools)
 }
 
 /// What decoding may need.
@@ -72,29 +98,47 @@ struct Place {
     length: u32,
     fade_in: u32,
     fade_out: u32,
+    transition_in: Transition,
 }
 
-fn places(lengths_ms: &[i64], fade: bool) -> Vec<Place> {
-    let frames: Vec<u32> =
-        lengths_ms.iter().map(|ms| ((ms * i64::from(FPS) + 500) / 1000).clamp(i64::from(MIN_FRAMES), 1 << 20) as u32).collect();
-    let overlap = |i: usize| match (frames.get(i), frames.get(i + 1)) {
-        (Some(a), Some(b)) if fade => FADE.min(a / 3).min(b / 3),
+fn places_for(scenes: &[(i64, Transition)]) -> Vec<Place> {
+    let frames: Vec<u32> = scenes
+        .iter()
+        .map(|(ms, _)| ((ms * i64::from(FPS) + 500) / 1000).clamp(i64::from(MIN_FRAMES), 1 << 20) as u32)
+        .collect();
+    let overlap = |i: usize| match (frames.get(i), frames.get(i + 1), scenes.get(i + 1)) {
+        (Some(a), Some(b), Some((_, tr))) if tr.overlaps() => FADE.min(a / 3).min(b / 3),
         _ => 0,
     };
     let (mut start, mut fade_in) = (0, 0);
     let mut out = Vec::with_capacity(frames.len());
     for (i, length) in frames.iter().copied().enumerate() {
         let fade_out = overlap(i);
-        out.push(Place { start, length, fade_in, fade_out });
+        let transition_in = if i == 0 || fade_in == 0 { Transition::Cut } else { scenes[i].1 };
+        out.push(Place { start, length, fade_in, fade_out, transition_in });
         start += length - fade_out;
         fade_in = fade_out;
     }
     out
 }
 
+#[cfg(test)]
+fn places(lengths_ms: &[i64], fade: bool) -> Vec<Place> {
+    let tr = if fade { Transition::Fade } else { Transition::Cut };
+    let spec: Vec<_> = lengths_ms.iter().map(|&ms| (ms, tr)).collect();
+    places_for(&spec)
+}
+
+/// How long a film of these scenes (with per-scene incoming transitions) is.
+pub fn duration_ms_for(scenes: &[(i64, Transition)]) -> i64 {
+    places_for(scenes).last().map_or(0, |p| i64::from(p.start + p.length) * 1000 / i64::from(FPS))
+}
+
 /// How long a film of these scenes is.
 pub fn duration_ms(lengths_ms: &[i64], fade: bool) -> i64 {
-    places(lengths_ms, fade).last().map_or(0, |p| i64::from(p.start + p.length) * 1000 / i64::from(FPS))
+    let tr = if fade { Transition::Fade } else { Transition::Cut };
+    let spec: Vec<_> = lengths_ms.iter().map(|&ms| (ms, tr)).collect();
+    duration_ms_for(&spec)
 }
 
 fn name(path: &Path) -> String {
@@ -190,7 +234,8 @@ struct Reel<'a> {
 
 impl<'a> Reel<'a> {
     fn new(film: &'a Film, tools: &'a Tools) -> Self {
-        let places = places(&film.scenes.iter().map(|s| s.length_ms).collect::<Vec<_>>(), film.fade);
+        let spec: Vec<(i64, Transition)> = film.scenes.iter().map(|s| (s.length_ms, s.transition)).collect();
+        let places = places_for(&spec);
         let mut problems = Vec::new();
         let titles = text::title(&film.title, &film.subtitle, (film.width, film.height));
         if titles.is_none() && !film.title.trim().is_empty() {
@@ -235,7 +280,12 @@ impl<'a> Reel<'a> {
                 caption.draw(layer, envelope(at, place.length, FPS / 3));
             }
             if nth > 0 {
-                paint::blend(&mut self.under, &self.over, (at + 1) as f32 / (place.fade_in + 1) as f32);
+                paint::transition(
+                    &mut self.under,
+                    &self.over,
+                    place.transition_in,
+                    (at + 1) as f32 / (place.fade_in + 1) as f32,
+                );
             }
         }
         if let Some(titles) = &self.titles {

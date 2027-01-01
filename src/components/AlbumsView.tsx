@@ -26,6 +26,7 @@ export function AlbumsView({
   const [deleting, setDeleting] = useState<Album | null>(null);
   const [name, setName] = useState("");
   const [desc, setDesc] = useState("");
+  const [brokenCovers, setBrokenCovers] = useState<Record<string, true>>({});
 
   const activeAlbum = albums.find((a) => a.id === activeAlbumId);
 
@@ -118,10 +119,14 @@ export function AlbumsView({
               className="group cursor-pointer"
             >
               <div className="relative aspect-[4/3] overflow-hidden rounded-xl bg-hover">
-                {album.cover_media_id ? (
+                {album.cover_media_id && !brokenCovers[album.cover_media_id] ? (
                   <img
                     src={thumbUrl(album.cover_media_id, "md")}
                     alt={album.name}
+                    onError={() =>
+                      album.cover_media_id &&
+                      setBrokenCovers((prev) => ({ ...prev, [album.cover_media_id!]: true }))
+                    }
                     className="size-full object-cover transition-opacity group-hover:opacity-90"
                   />
                 ) : (

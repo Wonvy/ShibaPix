@@ -64,7 +64,7 @@ export function ImportDialog({ albums, storages }: { albums: Album[]; storages: 
   const plain = albums.filter((a) => !a.rules);
   const folders = storages.filter((s) => s.enabled && s.kind !== "r2").map((s) => s.root_path);
   if (dir && !folders.includes(dir)) folders.unshift(dir);
-  const count = look ? look.photos + look.videos : 0;
+  const count = look ? look.photos + look.videos + look.audios : 0;
 
   return (
     <>
@@ -98,7 +98,14 @@ export function ImportDialog({ albums, storages }: { albums: Album[]; storages: 
               ? t("import.looking")
               : count === 0
                 ? t("import.none")
-                : t("import.found", { photos: look.photos, videos: look.videos, size: formatSize(look.bytes) })}
+                : look.audios > 0
+                  ? t("import.foundWithAudio", {
+                      photos: look.photos,
+                      videos: look.videos,
+                      audios: look.audios,
+                      size: formatSize(look.bytes),
+                    })
+                  : t("import.found", { photos: look.photos, videos: look.videos, size: formatSize(look.bytes) })}
             {look && look.in_library > 0 && (
               <div className="mt-1 text-[12px] text-fg-3">{t("import.known", { n: look.in_library })}</div>
             )}

@@ -14,7 +14,7 @@ use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninit
 use windows::core::{GUID, PCWSTR, Result};
 
 use crate::thumbs::fast_resize_fit;
-use crate::video::{Frame, VideoFacts};
+use crate::video::{AudioFacts, Frame, VideoFacts};
 
 const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 /// Windows counts in steps of 100 ns.
@@ -63,6 +63,24 @@ pub fn facts(path: &Path) -> Result<VideoFacts> {
             (w, h) = (h, w);
         }
         Ok(VideoFacts { width: w as i32, height: h as i32, duration_ms: length(&reader) / PER_MS })
+    }
+}
+
+pub fn audio_facts(path: &Path) -> Result<AudioFacts> {
+    const AUDIO: u32 = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
+    let _com = start()?;
+    let wide = wide(path);
+    // SAFETY: plain calls into Media Foundation; the path outlives them.
+    unsafe {
+        let reader = MFCreateSourceReaderFromURL(PCWSTR(wide.as_ptr()), None)?;
+        let duration_ms = length(&reader) / PER_MS;
+        let bitrate = reader
+            .GetNativeMediaType(AUDIO, 0)
+            .ok()
+            .and_then(|t| t.GetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND).ok())
+            .filter(|bps| *bps > 0)
+            .map(|bps| i64::from(bps) * 8);
+        Ok(AudioFacts { duration_ms, bitrate })
     }
 }
 

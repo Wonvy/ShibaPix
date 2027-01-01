@@ -76,7 +76,7 @@ fn schema(properties: Value, required: &[&str]) -> Value {
 pub fn tools() -> Vec<Tool> {
     let from = json!({ "type": "string", "description": "First day: 2026-10-03, or a whole month 2026-10, or a whole year 2026. Local time." });
     let to = json!({ "type": "string", "description": "Last day, included, in the same forms. Defaults to the end of `from`, so from=2026-10 alone is all of October." });
-    let kind = json!({ "type": "string", "enum": ["photo", "video"] });
+    let kind = json!({ "type": "string", "enum": ["photo", "video", "audio"] });
     let ids = |max: usize| json!({ "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": max });
     vec![
         Tool {
@@ -239,7 +239,7 @@ pub fn tools() -> Vec<Tool> {
                     "subtitle": { "type": "string", "maxLength": 100, "description": "Smaller, below the title, for example the date" },
                     "aspect": { "type": "string", "enum": ["16:9", "9:16", "1:1"], "description": "Default 16:9. 9:16 for phones" },
                     "quality": { "type": "string", "enum": ["1080p", "720p"], "description": "Default 1080p" },
-                    "transition": { "type": "string", "enum": ["fade", "cut"], "description": "Default fade, half a second" },
+                    "transition": { "type": "string", "enum": ["fade", "cut", "fade_black", "slide_left", "slide_right", "slide_up", "wipe_left", "zoom"], "description": "Default transition between shots (half a second, except cut)" },
                     "music": { "type": "string", "description": "Full path of a music file the user has named; an empty text for none" },
                     "music_id": { "type": "string", "description": "Instead of music: an id from find_music. The piece is downloaded and its author is named at the end of the video" },
                     "shots": {
@@ -255,6 +255,7 @@ pub fn tools() -> Vec<Tool> {
                                 "start_s": { "type": "number", "minimum": 0, "description": "Videos only: where the part begins" },
                                 "caption": { "type": "string", "maxLength": 200 },
                                 "sound": { "type": "boolean", "description": "Videos only: whether it is heard. Default true" },
+                                "transition": { "type": "string", "enum": ["fade", "cut", "fade_black", "slide_left", "slide_right", "slide_up", "wipe_left", "zoom"], "description": "Optional transition entering this shot from the previous one" },
                             },
                             "required": ["id"],
                             "additionalProperties": false,
@@ -407,6 +408,7 @@ struct ShotArgs {
     #[serde(default)]
     caption: String,
     sound: Option<bool>,
+    transition: Option<Transition>,
 }
 
 #[derive(Deserialize)]
@@ -469,6 +471,7 @@ struct Search {
 enum Kind {
     Photo,
     Video,
+    Audio,
 }
 
 impl Kind {
@@ -476,6 +479,7 @@ impl Kind {
         match self {
             Kind::Photo => "image".into(),
             Kind::Video => "video".into(),
+            Kind::Audio => "audio".into(),
         }
     }
 }
@@ -612,9 +616,14 @@ fn known_size(n: i32) -> Option<i32> {
 }
 
 fn summary(item: &MediaItem, live: bool) -> Value {
+    let kind = match item.media_type.as_str() {
+        "video" => "video",
+        "audio" => "audio",
+        _ => "photo",
+    };
     json!({
         "id": item.id,
-        "type": if item.media_type == "video" { "video" } else { "photo" },
+        "type": kind,
         "taken_at": local_time(item.taken_at),
         "file_name": item.file_name,
         "width": known_size(item.width),
@@ -640,6 +649,7 @@ fn vlog_summary(vlog: &Vlog) -> Value {
                 "length_s": s.length_ms as f64 / 1000.0,
                 "caption": (!s.caption.is_empty()).then_some(&s.caption),
                 "sound": (!s.sound).then_some(false),
+                "transition": s.transition,
             }))
         })
         .collect();
@@ -952,6 +962,7 @@ impl Core {
                     media_id: s.id,
                     caption: s.caption,
                     sound: s.sound.unwrap_or(true),
+                    transition: s.transition,
                 })
                 .collect();
         }
@@ -1083,6 +1094,7 @@ impl Core {
             "now": Local::now().format("%Y-%m-%dT%H:%M:%S%:z").to_string(),
             "photos": count("image")?,
             "videos": count("video")?,
+            "audios": count("audio")?,
             "oldest": span.map(|s| local_time(s.0)),
             "newest": span.map(|s| local_time(s.1)),
             "scanning": scanning,
@@ -1239,16 +1251,22 @@ impl Core {
         Ok((items, missing))
     }
 
-    /// Without FFmpeg, length and size of older videos are not known yet.
+    /// Without FFmpeg, length and size of older videos or audio files are not known yet.
     pub(crate) fn complete_video(&self, item: &mut MediaItem) {
-        if item.media_type != "video" || item.duration_ms.is_some_and(|ms| ms > 0) || is_remote(item) {
+        if item.duration_ms.is_some_and(|ms| ms > 0) || is_remote(item) {
             return;
         }
-        let Some(facts) = video::system_facts(Path::new(&item.abs_path)) else { return };
-        let _ = self.store.lock().unwrap().set_video_facts(&item.id, facts.width, facts.height, facts.duration_ms);
-        item.duration_ms = Some(facts.duration_ms);
-        if item.width <= 0 || item.height <= 0 {
-            (item.width, item.height) = (facts.width, facts.height);
+        if item.media_type == "video" {
+            let Some(facts) = video::system_facts(Path::new(&item.abs_path)) else { return };
+            let _ = self.store.lock().unwrap().set_video_facts(&item.id, facts.width, facts.height, facts.duration_ms);
+            item.duration_ms = Some(facts.duration_ms);
+            if item.width <= 0 || item.height <= 0 {
+                (item.width, item.height) = (facts.width, facts.height);
+            }
+        } else if item.media_type == "audio" {
+            let Some(facts) = video::system_audio_facts(Path::new(&item.abs_path)) else { return };
+            let _ = self.store.lock().unwrap().set_video_facts(&item.id, 0, 0, facts.duration_ms);
+            item.duration_ms = Some(facts.duration_ms);
         }
     }
 
@@ -1278,6 +1296,8 @@ impl Core {
                 "shutter_speed": item.shutter_speed,
                 "focal_length": item.focal_length,
                 "video_codec": item.video_codec,
+                "audio_codec": item.audio_codec,
+                "bitrate": item.bitrate,
                 "albums": albums,
                 "tags": tags,
                 "pets": store.pets_on(&item.id)?,
@@ -1303,6 +1323,9 @@ impl Core {
         let (mut items, missing) = self.known_items(&args.ids)?;
         if let [item] = &mut items[..] {
             let failed = || bad(format!("{} cannot be shown", item.file_name));
+            if item.media_type == "audio" {
+                return Err(bad(format!("{} is an audio file and has no visual preview", item.file_name)));
+            }
             if item.media_type != "video" {
                 let bytes = self.resolve_thumbnail_bytes(&item.id, "lg").map_err(|_| failed())?;
                 let img = image::load_from_memory(&bytes).map_err(|_| failed())?;

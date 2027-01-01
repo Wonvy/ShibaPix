@@ -746,7 +746,7 @@ impl Store {
 
     pub fn count_face_work(&self, storage_id: &str) -> Result<i64> {
         Ok(self.conn.query_row(
-            "SELECT COUNT(*) FROM media_items WHERE deleted = 0 AND live_of IS NULL AND faces_scanned = 0 AND storage_id = ?1",
+            "SELECT COUNT(*) FROM media_items WHERE deleted = 0 AND live_of IS NULL AND media_type <> 'audio' AND faces_scanned = 0 AND storage_id = ?1",
             params![storage_id],
             |r| r.get(0),
         )?)
@@ -844,7 +844,7 @@ impl Store {
                        COALESCE(a.cover_media_id, (
                            SELECT am2.media_id FROM album_media am2
                            JOIN media_items m2 ON m2.id = am2.media_id AND m2.deleted = 0
-                           WHERE am2.album_id = a.id ORDER BY am2.added_at DESC LIMIT 1
+                           WHERE am2.album_id = a.id ORDER BY (m2.media_type = 'audio') ASC, am2.added_at DESC LIMIT 1
                        )) AS cover_id,
                        COUNT(m.id) - COUNT(m.live_of) AS item_count,
                        a.created_at, a.updated_at, a.rules
@@ -870,7 +870,7 @@ impl Store {
                    COALESCE(a.cover_media_id, (
                        SELECT am2.media_id FROM album_media am2
                        JOIN media_items m2 ON m2.id = am2.media_id AND m2.deleted = 0
-                       WHERE am2.album_id = a.id ORDER BY am2.added_at DESC LIMIT 1
+                       WHERE am2.album_id = a.id ORDER BY (m2.media_type = 'audio') ASC, am2.added_at DESC LIMIT 1
                    )) AS cover_id,
                    COUNT(m.id) - COUNT(m.live_of) AS item_count,
                    a.created_at, a.updated_at, a.rules
@@ -1805,19 +1805,20 @@ impl Store {
     }
 
     pub fn space_stats(&self, cache_bytes: i64) -> Result<SpaceStats> {
-        let (total_items, image_count, video_count, favorite_count, total_bytes): (i64, i64, i64, i64, i64) =
+        let (total_items, image_count, video_count, audio_count, favorite_count, total_bytes): (i64, i64, i64, i64, i64, i64) =
             self.conn.query_row(
                 r#"
                 SELECT
                     COUNT(*) - COUNT(live_of),
                     COALESCE(SUM(CASE WHEN media_type = 'image' THEN 1 ELSE 0 END), 0),
                     COALESCE(SUM(CASE WHEN media_type = 'video' AND live_of IS NULL THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN media_type = 'audio' THEN 1 ELSE 0 END), 0),
                     COALESCE(SUM(CASE WHEN is_favorite = 1 THEN 1 ELSE 0 END), 0),
                     COALESCE(SUM(size_bytes), 0)
                 FROM media_items WHERE deleted = 0
                 "#,
                 [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
             )?;
 
         let album_count: i64 = self.conn.query_row("SELECT COUNT(*) FROM albums", [], |r| r.get(0))?;
@@ -1870,6 +1871,7 @@ impl Store {
             total_items,
             image_count,
             video_count,
+            audio_count,
             favorite_count,
             album_count,
             person_count,

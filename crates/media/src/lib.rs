@@ -1,3 +1,4 @@
+pub mod chat;
 pub mod compress;
 pub mod dedup;
 pub mod edit;

@@ -22,7 +22,7 @@ impl Store {
         Ok(self.conn.query_row(
             "SELECT COUNT(*) FROM media_items m
              JOIN storages s ON s.id = m.storage_id
-             WHERE m.deleted = 0 AND m.live_of IS NULL AND m.semantic_scanned = 0
+             WHERE m.deleted = 0 AND m.live_of IS NULL AND m.media_type <> 'audio' AND m.semantic_scanned = 0
                AND s.enabled = 1 AND s.kind <> 'r2'",
             [],
             |r| r.get(0),

@@ -502,13 +502,19 @@ export function App() {
   ) => {
     if (ids.length === 0) return;
     if (action === "compress") {
+      const compressible = new Set(items.filter((m) => m.media_type !== "audio").map((m) => m.id));
+      const targets = ids.filter((id) => compressible.has(id));
+      if (targets.length === 0) {
+        toast(t("empty.noMatches"));
+        return;
+      }
       try {
         await api.enqueueCompress(
-          ids,
+          targets,
           { jpeg_quality: 92, convert_heic_to_jpeg: true, png_lossless: true, max_dimension: 0 },
           { codec: "h265", max_height: 1080, crf: 21, audio_bitrate_kbps: 192 },
         );
-        toast(`${ids.length} items queued for compression`);
+        toast(`${targets.length} items queued for compression`);
         clearSelection();
         void api.listJobs(200).then(setJobs);
       } catch (err) {
@@ -617,6 +623,7 @@ export function App() {
     activeView === "timeline" ||
     activeView === "favorites" ||
     activeView === "videos" ||
+    activeView === "audio" ||
     (activeView === "albums" && Boolean(activeAlbumId)) ||
     (activeView === "people" && Boolean(activePersonId)) ||
     (activeView === "pets" && Boolean(activePetId || activeSpecies));
@@ -640,6 +647,8 @@ export function App() {
         return t("nav.favorites");
       case "videos":
         return t("nav.videos");
+      case "audio":
+        return t("nav.audio");
       case "vlog":
         return t("vlog.nav");
       case "compress":

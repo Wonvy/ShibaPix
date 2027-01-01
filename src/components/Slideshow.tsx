@@ -5,6 +5,7 @@ import { formatDateTime } from "../lib/format";
 import { useLang, useT } from "../lib/i18n";
 import { setFullscreen } from "../lib/platform";
 import { useUi } from "../lib/store";
+import { AudioPlayer } from "./AudioCard";
 import { cx, IconButton } from "./ui";
 
 const SPEEDS = [2, 3, 5, 8, 15];
@@ -46,6 +47,7 @@ export function Slideshow({ items }: { items: GridItem[] }) {
   const [previous, setPrevious] = useState<GridItem | null>(null);
   const [playing, setPlaying] = useState(true);
   const [hud, setHud] = useState(true);
+  const audioRef = useRef<HTMLAudioElement>(null);
   const item = order[pos % Math.max(1, order.length)];
 
   const go = useCallback(
@@ -70,12 +72,12 @@ export function Slideshow({ items }: { items: GridItem[] }) {
     return () => void setFullscreen(false);
   }, []);
 
-  // Move on when the time is up *and* the next picture has arrived from the NAS. Videos play to the end.
+  // Move on when the time is up *and* the next picture has arrived from the NAS. Videos and audio play to the end.
   useEffect(() => {
-    if (!playing || !item || order.length < 2 || item.media_type === "video") return;
+    if (!playing || !item || order.length < 2 || item.media_type !== "image") return;
     const next = order[(pos + 1) % order.length]!;
     let timeUp = false;
-    let ready = next.media_type === "video";
+    let ready = next.media_type !== "image";
     const advance = () => timeUp && ready && go(1);
     const timer = setTimeout(() => {
       timeUp = true;
@@ -98,6 +100,13 @@ export function Slideshow({ items }: { items: GridItem[] }) {
       img.onerror = null;
     };
   }, [playing, item, order, pos, seconds, go]);
+
+  useEffect(() => {
+    const el = audioRef.current;
+    if (!el || item?.media_type !== "audio") return;
+    if (playing) void el.play().catch(() => {});
+    else el.pause();
+  }, [playing, item?.id, item?.media_type]);
 
   // Controls fade out when the mouse rests.
   const hideTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -151,6 +160,15 @@ export function Slideshow({ items }: { items: GridItem[] }) {
             onError={() => playing && order.length > 1 && setTimeout(() => go(1), 1500)}
             className="size-full object-contain"
           />
+        ) : item.media_type === "audio" ? (
+          <div className="flex size-full items-center justify-center p-6">
+            <AudioPlayer
+              item={item}
+              audioRef={audioRef}
+              autoPlay={playing}
+              onEnded={() => playing && (order.length > 1 ? go(1) : setPlaying(false))}
+            />
+          </div>
         ) : (
           <>
             <img src={thumbUrl(item.id)} alt="" className="absolute inset-0 size-full object-contain" />

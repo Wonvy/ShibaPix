@@ -287,6 +287,9 @@ pub fn ensure_thumbnail(
         std::fs::create_dir_all(parent)?;
     }
 
+    if media_type == "audio" {
+        return Err(MediaError::Unsupported("audio files do not have image thumbnails".into()));
+    }
     if media_type == "video" {
         let img = crate::video::frame_at(src_path, custom_ffmpeg, size.max_dim(), 500)?;
         return save_thumbnail_from_image(cache_dir, media_id, &img, size);
@@ -300,30 +303,53 @@ pub fn ensure_thumbnail(
 #[derive(Debug, Clone, Default)]
 pub struct ThumbFacts {
     pub dhash: Option<String>,
-    pub looks_like_chat: bool,
+    pub chat_confidence: crate::chat::ChatConfidence,
 }
 
 pub fn read_thumb_facts(thumb: &Path) -> ThumbFacts {
     let Ok(img) = image::open(thumb) else { return ThumbFacts::default() };
     ThumbFacts {
         dhash: Some(crate::scanner::compute_dhash_from_image(&img)),
-        looks_like_chat: looks_like_wechat(&img.to_rgb8()),
+        chat_confidence: crate::chat::detect_chat_screenshot(&img.to_rgb8()),
     }
 }
 
-/// WeChat's conversation screen: its grey (or near-black) backdrop plus green message bubbles.
-/// Only meaningful for pictures already known to be screenshots.
-fn looks_like_wechat(img: &image::RgbImage) -> bool {
-    let near = |p: &image::Rgb<u8>, c: [i32; 3], tol: i32| (0..3).all(|i| (i32::from(p[i]) - c[i]).abs() <= tol);
-    let (mut light, mut dark, mut bubble, mut bubble_dark) = (0u32, 0u32, 0u32, 0u32);
-    for p in img.pixels() {
-        light += u32::from(near(p, [0xED, 0xED, 0xED], 5));
-        dark += u32::from(near(p, [0x11, 0x11, 0x11], 5));
-        bubble += u32::from(near(p, [0x95, 0xEC, 0x69], 22));
-        bubble_dark += u32::from(near(p, [0x3E, 0xB5, 0x75], 22));
+/// Inspect a cached thumbnail, falling back to `Md`/`Lg` or a scaled decode when an ultra-tall
+/// scrolling screenshot (`height / width > 2.6`) was shrunk too narrow in `Sm` (`width < 100`).
+pub fn read_thumb_facts_with_tall_fallback(
+    cache_dir: &Path,
+    media_id: &str,
+    sm_thumb: &Path,
+    src_path: Option<&Path>,
+    format: &str,
+    custom_ffmpeg: Option<&str>,
+) -> ThumbFacts {
+    let Ok(img) = image::open(sm_thumb) else { return ThumbFacts::default() };
+    let dhash = Some(crate::scanner::compute_dhash_from_image(&img));
+    let rgb = img.to_rgb8();
+    let mut conf = crate::chat::detect_chat_screenshot(&rgb);
+    if conf < crate::chat::ChatConfidence::Strong && rgb.width() < 100 && rgb.height() >= 250 {
+        for size in [ThumbSize::Md, ThumbSize::Lg] {
+            let p = thumb_path(cache_dir, media_id, size);
+            if p.is_file() {
+                if let Ok(hi) = image::open(&p) {
+                    let hi_rgb = hi.to_rgb8();
+                    if hi_rgb.width() >= 100 {
+                        conf = conf.max(crate::chat::detect_chat_screenshot(&hi_rgb));
+                        break;
+                    }
+                }
+            }
+        }
+        if conf < crate::chat::ChatConfidence::Strong {
+            if let Some(src) = src_path.filter(|p| p.is_file()) {
+                if let Ok(hi) = decode_image_for(src, format, cache_dir, custom_ffmpeg, 1400) {
+                    conf = conf.max(crate::chat::detect_chat_screenshot_dyn(&hi));
+                }
+            }
+        }
     }
-    let share = |n: u32| f64::from(n) / f64::from(img.width() * img.height()).max(1.0);
-    (share(light) > 0.2 && share(bubble) > 0.008) || (share(dark) > 0.2 && share(bubble_dark) > 0.008)
+    ThumbFacts { dhash, chat_confidence: conf }
 }
 
 /// Remove cached thumbnails of a file whose content changed.
@@ -440,13 +466,8 @@ mod tests {
     }
 
     #[test]
-    fn recognises_wechat_colours() {
-        let page = |bg: [u8; 3], bubble: [u8; 3]| {
-            image::RgbImage::from_fn(100, 200, |x, y| image::Rgb(if x > 60 && y % 40 < 10 { bubble } else { bg }))
-        };
-        assert!(looks_like_wechat(&page([237, 237, 237], [149, 236, 105])));
-        assert!(looks_like_wechat(&page([17, 17, 17], [62, 181, 117])));
-        assert!(!looks_like_wechat(&page([255, 255, 255], [0, 122, 255])));
-        assert!(!looks_like_wechat(&page([237, 237, 237], [237, 237, 237])));
+    fn thumb_facts_uses_layout_chat_detector() {
+        let blank = image::RgbImage::from_pixel(166, 360, image::Rgb([237, 237, 237]));
+        assert_eq!(crate::chat::detect_chat_screenshot(&blank), crate::chat::ChatConfidence::None);
     }
 }

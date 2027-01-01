@@ -6,7 +6,10 @@ use std::collections::{HashMap, HashSet};
 
 use rusqlite::params;
 
-use crate::{CATEGORY_CHAT_SCREENSHOT, CATEGORY_SCREENSHOT, MediaFilter, Result, Store, classify_source};
+use crate::{
+    CATEGORY_CHAT_MEDIA, CATEGORY_CHAT_SCREENSHOT, CATEGORY_SCREENSHOT, CLASSIFIER_VERSION, MediaFilter, Result,
+    Store, classify_source,
+};
 
 /// A file found on disk, before anything has been read from it.
 #[derive(Debug, Clone)]
@@ -64,7 +67,18 @@ pub struct ThumbUpdate {
     pub id: String,
     pub ok: bool,
     pub dhash: Option<String>,
-    pub looks_like_chat: bool,
+    /// 0 = none, 1 = likely chat screenshot (applies to known screenshots),
+    /// 2 = strong conversation layout (also applies to vertical non-camera images & chat_media).
+    pub chat_confidence: u8,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChatCandidate {
+    pub id: String,
+    pub abs_path: String,
+    pub format: String,
+    pub width: i32,
+    pub height: i32,
 }
 
 /// Thumbnails that failed this often (corrupt file, missing decoder) are left alone.
@@ -145,7 +159,11 @@ impl Store {
                     modified_at = excluded.modified_at"
             ))?;
             for f in files {
-                let category = classify_source(&f.rel_path, f.format, 0, 0, false);
+                let category = if f.media_type == "audio" {
+                    ""
+                } else {
+                    classify_source(&f.rel_path, f.format, 0, 0, false)
+                };
                 stmt.execute(params![
                     f.id, storage_id, f.rel_path, f.abs_path, f.file_name, f.media_type, f.format,
                     f.mime_type, f.size_bytes, f.modified_at, now, category
@@ -175,7 +193,7 @@ impl Store {
     /// Newest items that still need a thumbnail, for one storage.
     pub fn list_thumb_work(&self, storage_id: &str, limit: i64) -> Result<Vec<PendingFile>> {
         self.pending_query(
-            "m.thumb_ready = 0 AND m.storage_id = ?1 AND m.thumb_attempts < ?2 ORDER BY m.taken_at DESC LIMIT ?3",
+            "m.thumb_ready = 0 AND m.media_type <> 'audio' AND m.storage_id = ?1 AND m.thumb_attempts < ?2 ORDER BY m.taken_at DESC LIMIT ?3",
             params![storage_id, MAX_THUMB_ATTEMPTS, limit],
         )
     }
@@ -183,7 +201,7 @@ impl Store {
     pub fn count_unthumbed(&self) -> Result<i64> {
         Ok(self.conn.query_row(
             "SELECT COUNT(*) FROM media_items m JOIN storages s ON s.id = m.storage_id
-             WHERE m.thumb_ready = 0 AND m.deleted = 0 AND m.thumb_attempts < ?1 AND s.kind <> 'r2'",
+             WHERE m.thumb_ready = 0 AND m.media_type <> 'audio' AND m.deleted = 0 AND m.thumb_attempts < ?1 AND s.kind <> 'r2'",
             params![MAX_THUMB_ATTEMPTS],
             |r| r.get(0),
         )?)
@@ -253,9 +271,26 @@ impl Store {
                 tx.prepare_cached("UPDATE media_items SET thumb_attempts = thumb_attempts + 1 WHERE id = ?1")?
                     .execute(params![u.id])?;
             }
-            if u.looks_like_chat {
+            if u.chat_confidence >= 2 {
                 chats += tx
-                    .prepare_cached("UPDATE media_items SET category = ?2 WHERE id = ?1 AND category = ?3")?
+                    .prepare_cached(
+                        "UPDATE media_items SET category = ?2
+                         WHERE id = ?1
+                           AND media_type = 'image'
+                           AND camera_make IS NULL
+                           AND camera_model IS NULL
+                           AND (
+                               category = ?3
+                               OR (COALESCE(category, '') IN ('', ?4) AND width > 0 AND height * 100 >= width * 125)
+                           )",
+                    )?
+                    .execute(params![u.id, CATEGORY_CHAT_SCREENSHOT, CATEGORY_SCREENSHOT, CATEGORY_CHAT_MEDIA])?;
+            } else if u.chat_confidence == 1 {
+                chats += tx
+                    .prepare_cached(
+                        "UPDATE media_items SET category = ?2
+                         WHERE id = ?1 AND category = ?3 AND camera_make IS NULL AND camera_model IS NULL",
+                    )?
                     .execute(params![u.id, CATEGORY_CHAT_SCREENSHOT, CATEGORY_SCREENSHOT])?;
             }
         }
@@ -298,6 +333,67 @@ impl Store {
         Ok(rows.len())
     }
 
+    /// Re-run path/format/dimension classification for all non-deleted items (e.g. after upgrading
+    /// screenshot rules). Clears stale visual-only labels so the visual pass starts clean.
+    pub fn reclassify_sources(&self) -> Result<usize> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, rel_path, format, width, height, camera_make IS NOT NULL OR camera_model IS NOT NULL
+             FROM media_items WHERE deleted = 0",
+        )?;
+        let rows: Vec<(String, &'static str)> = stmt
+            .query_map([], |r| {
+                let (rel, format): (String, String) = (r.get(1)?, r.get(2)?);
+                Ok((r.get(0)?, classify_source(&rel, &format, r.get(3)?, r.get(4)?, r.get(5)?)))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let tx = self.conn.unchecked_transaction()?;
+        for (id, category) in &rows {
+            tx.prepare_cached("UPDATE media_items SET category = ?2 WHERE id = ?1")?.execute(params![id, category])?;
+        }
+        tx.commit()?;
+        Ok(rows.len())
+    }
+
+    /// Candidate non-camera images whose cached thumbnail can be checked for chat-log layout.
+    pub fn list_chat_candidates(&self) -> Result<Vec<ChatCandidate>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, abs_path, format, width, height
+             FROM media_items
+             WHERE deleted = 0
+               AND media_type = 'image'
+               AND thumb_ready = 1
+               AND camera_make IS NULL
+               AND camera_model IS NULL
+               AND (
+                   category = ?1
+                   OR (COALESCE(category, '') IN ('', ?2) AND width > 0 AND height * 100 >= width * 125)
+               )",
+        )?;
+        let rows = stmt.query_map(params![CATEGORY_SCREENSHOT, CATEGORY_CHAT_MEDIA], |r| {
+            Ok(ChatCandidate {
+                id: r.get(0)?,
+                abs_path: r.get(1)?,
+                format: r.get(2)?,
+                width: r.get(3)?,
+                height: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn needs_category_upgrade(&self) -> bool {
+        let current = self
+            .get_settings()
+            .ok()
+            .and_then(|s| s.get("category_version").and_then(|v| v.as_u64()))
+            .unwrap_or(0);
+        current < u64::from(CLASSIFIER_VERSION)
+    }
+
+    pub fn mark_category_version(&self) -> Result<()> {
+        self.set_setting("category_version", &serde_json::json!(CLASSIFIER_VERSION))
+    }
+
     /// Number of items per source category, for the filter menu.
     pub fn category_counts(&self, storage_id: Option<&str>) -> Result<HashMap<String, i64>> {
         let mut stmt = self.conn.prepare_cached(
@@ -311,7 +407,7 @@ impl Store {
     /// The whole (filtered) library as a JSON array of compact rows: only what the grid needs, so
     /// 100k+ items stay cheap to query, send and parse. Column order is mirrored in `src/lib/api.ts`.
     pub fn list_media_compact(&self, filter: &MediaFilter) -> Result<String> {
-        const COLS: &str = "m.id, m.file_name, m.media_type = 'video', m.format, m.width, m.height, m.duration_ms,
+        const COLS: &str = "m.id, m.file_name, CASE m.media_type WHEN 'video' THEN 1 WHEN 'audio' THEN 2 ELSE 0 END, m.format, m.width, m.height, m.duration_ms,
             m.taken_at, m.size_bytes, m.is_favorite, m.compressed_path IS NOT NULL, m.compressed_size,
             m.original_cleaned, COALESCE(m.category, ''), m.rating, m.live";
         let (filter, rules) = self.resolve_album(filter)?;
@@ -386,7 +482,7 @@ mod tests {
             .unwrap();
         assert_eq!(s.list_pending_files(&sid, 0, 10).unwrap().len(), 1, "a restart only sees what is left");
 
-        let thumb = |ok| ThumbUpdate { id: "id1-10".into(), ok, dhash: Some("ff".into()), looks_like_chat: false };
+        let thumb = |ok| ThumbUpdate { id: "id1-10".into(), ok, dhash: Some("ff".into()), chat_confidence: 0 };
         s.apply_thumbs(&[thumb(true)]).unwrap();
         s.set_favorite(&["id1-10".into()], true).unwrap();
         s.set_rating(&["id1-10".into()], 4).unwrap();
@@ -407,7 +503,7 @@ mod tests {
         let raw = FoundFile { format: "raw", ..found(2, 10) };
         s.index_files(&sid, &[found(1, 10), raw], 1).unwrap();
         let read = |id: &str| MetaUpdate { id: id.into(), taken_at: 5, ..Default::default() };
-        let failed = ThumbUpdate { id: "id2-10".into(), ok: false, dhash: None, looks_like_chat: false };
+        let failed = ThumbUpdate { id: "id2-10".into(), ok: false, dhash: None, chat_confidence: 0 };
         s.apply_metadata(&[read("id1-10"), read("id2-10")]).unwrap();
         (0..MAX_THUMB_ATTEMPTS).for_each(|_| drop(s.apply_thumbs(std::slice::from_ref(&failed)).unwrap()));
         s.migrate_index_columns().unwrap();
@@ -426,7 +522,7 @@ mod tests {
         s.index_files(&sid, &[found(1, 10)], 1).unwrap();
         for _ in 0..MAX_THUMB_ATTEMPTS {
             assert_eq!(s.list_thumb_work(&sid, 10).unwrap().len(), 1);
-            s.apply_thumbs(&[ThumbUpdate { id: "id1-10".into(), ok: false, dhash: None, looks_like_chat: false }])
+            s.apply_thumbs(&[ThumbUpdate { id: "id1-10".into(), ok: false, dhash: None, chat_confidence: 0 }])
                 .unwrap();
         }
         assert!(s.list_thumb_work(&sid, 10).unwrap().is_empty());
@@ -469,6 +565,54 @@ mod tests {
         assert_eq!(count("screenshot", None), 2, "all screenshots include chat screenshots");
         assert_eq!(count("screenshot", Some(1_000_000)), 1);
         assert_eq!(count("all", None), 3);
+    }
+
+    #[test]
+    fn chat_confidence_promotes_safely_without_touching_camera_photos() {
+        let (s, sid) = store();
+        let mut shot = found(1, 10);
+        shot.rel_path = "Screenshots/Screenshot_1.png".into();
+        let mut saved = found(2, 10);
+        saved.rel_path = "WeiXin/mmexport123.jpg".into();
+        let mut renamed = found(3, 10);
+        renamed.rel_path = "Archive/003.jpg".into();
+        let mut camera = found(4, 10);
+        camera.rel_path = "DCIM/IMG_004.jpg".into();
+        let mut landscape = found(5, 10);
+        landscape.rel_path = "Archive/005.jpg".into();
+        s.index_files(&sid, &[shot, saved, renamed, camera, landscape], 1).unwrap();
+        s.apply_metadata(&[
+            MetaUpdate { id: "id1-10".into(), width: 1170, height: 2532, taken_at: 1, category: CATEGORY_SCREENSHOT.into(), ..Default::default() },
+            MetaUpdate { id: "id2-10".into(), width: 1080, height: 2340, taken_at: 2, category: CATEGORY_CHAT_MEDIA.into(), ..Default::default() },
+            MetaUpdate { id: "id3-10".into(), width: 1080, height: 2340, taken_at: 3, category: "".into(), ..Default::default() },
+            MetaUpdate { id: "id4-10".into(), width: 1080, height: 2340, taken_at: 4, camera_make: Some("Apple".into()), category: "".into(), ..Default::default() },
+            MetaUpdate { id: "id5-10".into(), width: 1920, height: 1080, taken_at: 5, category: "".into(), ..Default::default() },
+        ]).unwrap();
+
+        // Confidence 1 promotes only known screenshots, not chat_media or uncategorized.
+        s.apply_thumbs(&[
+            ThumbUpdate { id: "id1-10".into(), ok: true, dhash: None, chat_confidence: 1 },
+            ThumbUpdate { id: "id2-10".into(), ok: true, dhash: None, chat_confidence: 1 },
+            ThumbUpdate { id: "id3-10".into(), ok: true, dhash: None, chat_confidence: 1 },
+        ]).unwrap();
+        let count_chat = || {
+            let f = MediaFilter { category: Some(CATEGORY_CHAT_SCREENSHOT.into()), ..Default::default() };
+            s.list_media(&f).unwrap().len()
+        };
+        assert_eq!(count_chat(), 1);
+
+        // Confidence 2 promotes chat_media + vertical non-camera images, never camera or landscape.
+        s.apply_thumbs(&[
+            ThumbUpdate { id: "id2-10".into(), ok: true, dhash: None, chat_confidence: 2 },
+            ThumbUpdate { id: "id3-10".into(), ok: true, dhash: None, chat_confidence: 2 },
+            ThumbUpdate { id: "id4-10".into(), ok: true, dhash: None, chat_confidence: 2 },
+            ThumbUpdate { id: "id5-10".into(), ok: true, dhash: None, chat_confidence: 2 },
+        ]).unwrap();
+        assert_eq!(count_chat(), 3);
+        assert_eq!(s.list_chat_candidates().unwrap().len(), 0);
+        assert!(s.needs_category_upgrade());
+        s.mark_category_version().unwrap();
+        assert!(!s.needs_category_upgrade());
     }
 
     /// Not a benchmark, but guards against the grid query becoming quadratic or hugely wide.

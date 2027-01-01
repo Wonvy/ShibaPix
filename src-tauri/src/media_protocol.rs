@@ -61,14 +61,20 @@ pub fn handle_media_request(core: &Arc<Core>, request: Request<Vec<u8>>) -> Resp
     }
 
     let resolved: Result<(std::path::PathBuf, String), String> = match kind {
-        "media" => core.resolve_media_file(id).map_err(|e| e.to_string()),
+        "media" => {
+            let converted = query.split('&').any(|kv| kv == "converted");
+            core.resolve_media_file_with(id, converted).map_err(|e| e.to_string())
+        }
         "live" => core
             .resolve_live_clip(id, query == "converted")
             .map(|p| (p, "video/mp4".to_string()))
             .map_err(|e| e.to_string()),
         "compressed" => core.resolve_compressed_file(id).map_err(|e| e.to_string()),
         "vlog" => core.vlog_file(id).map(|p| (p, "video/mp4".to_string())).map_err(|e| e.to_string()),
-        "vlog-music" => core.vlog_music_file(id).map_err(|e| e.to_string()),
+        "vlog-music" => {
+            let force_wav = query.split('&').any(|kv| kv == "wav=1");
+            core.vlog_music_file(id, force_wav).map_err(|e| e.to_string())
+        }
         "face" => core
             .resolve_face_crop(id)
             .map(|p| (p, "image/jpeg".to_string()))
@@ -80,8 +86,9 @@ pub fn handle_media_request(core: &Arc<Core>, request: Request<Vec<u8>>) -> Resp
         _ => Err("Unknown media route".into()),
     };
 
+    let no_cache = matches!(kind, "vlog" | "vlog-music");
     match resolved {
-        Ok((file_path, mime)) => serve_file_with_range(&file_path, &mime, &request),
+        Ok((file_path, mime)) => serve_file_with_range(&file_path, &mime, &request, no_cache),
         Err(msg) => text_response(StatusCode::NOT_FOUND, &msg),
     }
 }
@@ -90,6 +97,7 @@ fn serve_file_with_range(
     path: &Path,
     mime: &str,
     request: &Request<Vec<u8>>,
+    no_cache: bool,
 ) -> Response<Vec<u8>> {
     let Ok(mut file) = File::open(path) else {
         return text_response(StatusCode::NOT_FOUND, "File not accessible");
@@ -98,6 +106,19 @@ fn serve_file_with_range(
         return text_response(StatusCode::INTERNAL_SERVER_ERROR, "Cannot read metadata");
     };
     let total_len = meta.len();
+    let cache_ctrl = if no_cache { "no-store" } else { "private, max-age=3600" };
+
+    if request.method() == tauri::http::Method::HEAD {
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, mime)
+            .header(header::ACCEPT_RANGES, "bytes")
+            .header(header::CONTENT_LENGTH, total_len.to_string())
+            .header(header::CACHE_CONTROL, cache_ctrl)
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .body(Vec::new())
+            .unwrap();
+    }
 
     if let Some(range_val) = request.headers().get(header::RANGE).and_then(|v| v.to_str().ok()) {
         if let Some((start, end)) = parse_range(range_val, total_len) {
@@ -119,7 +140,7 @@ fn serve_file_with_range(
                     .unwrap();
                 resp.headers_mut().insert(
                     header::CACHE_CONTROL,
-                    HeaderValue::from_static("private, max-age=3600"),
+                    HeaderValue::from_static(cache_ctrl),
                 );
                 return resp;
             }
@@ -137,7 +158,7 @@ fn serve_file_with_range(
         .header(header::CONTENT_TYPE, mime)
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CONTENT_LENGTH, data.len().to_string())
-        .header(header::CACHE_CONTROL, "private, max-age=3600")
+        .header(header::CACHE_CONTROL, cache_ctrl)
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .body(data)
         .unwrap()

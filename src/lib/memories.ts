@@ -14,8 +14,8 @@ export function onThisDay(items: GridItem[], now: Date): Memory[] {
   const years = new Map<number, GridItem[]>();
   const [month, day, year] = [now.getMonth(), now.getDate(), now.getFullYear()];
   for (const item of items) {
-    // Screenshots and saved pictures are not memories.
-    if (item.category === "screenshot" || item.category === "chat_screenshot") continue;
+    // Screenshots and audio files are not visual memories.
+    if (item.media_type === "audio" || item.category === "screenshot" || item.category === "chat_screenshot") continue;
     const at = new Date(item.taken_at * 1000);
     if (at.getDate() !== day || at.getMonth() !== month || at.getFullYear() >= year) continue;
     const list = years.get(at.getFullYear());

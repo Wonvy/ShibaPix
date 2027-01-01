@@ -42,7 +42,7 @@ export async function pickFile(filters?: { name: string; extensions: string[] }[
 }
 
 const MEDIA_EXTENSIONS =
-  "jpg jpeg png heic heif webp gif bmp tif tiff avif dng cr2 cr3 nef nrw arw sr2 srf raf orf rw2 rwl pef srw x3f 3fr iiq erf gpr mp4 m4v mov mkv webm avi 3gp mts m2ts".split(
+  "jpg jpeg png heic heif webp gif bmp tif tiff avif dng cr2 cr3 nef nrw arw sr2 srf raf orf rw2 rwl pef srw x3f 3fr iiq erf gpr mp4 m4v mov mkv webm avi 3gp mts m2ts mp3 m4a m4b aac wav flac ogg oga opus amr wma aif aiff caf mka 3ga".split(
     " ",
   );
 

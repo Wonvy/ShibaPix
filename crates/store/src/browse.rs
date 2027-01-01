@@ -5,12 +5,18 @@ use serde::Serialize;
 
 use crate::{MediaFilter, Result, Store};
 
+fn is_zero(v: &i64) -> bool {
+    *v == 0
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PeriodCount {
     /// `2026-10-03`, or `2026-10` when counted by month.
     pub date: String,
     pub photos: i64,
     pub videos: i64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub audios: i64,
     pub favorites: i64,
 }
 
@@ -28,14 +34,14 @@ impl Store {
         let filter = MediaFilter { limit: None, offset: None, ..filter };
         let (sql, values) = crate::media_query("m.taken_at, m.media_type, m.is_favorite", &filter, rules.as_ref());
         let sql = format!(
-            "SELECT strftime('{}', taken_at, 'unixepoch', 'localtime') AS period, SUM(media_type <> 'video'),
-                    SUM(media_type = 'video'), SUM(is_favorite <> 0)
+            "SELECT strftime('{}', taken_at, 'unixepoch', 'localtime') AS period, SUM(media_type = 'image'),
+                    SUM(media_type = 'video'), SUM(media_type = 'audio'), SUM(is_favorite <> 0)
              FROM ({sql}) GROUP BY period ORDER BY period",
             if by_month { "%Y-%m" } else { "%Y-%m-%d" }
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(values), |r| {
-            Ok(PeriodCount { date: r.get(0)?, photos: r.get(1)?, videos: r.get(2)?, favorites: r.get(3)? })
+            Ok(PeriodCount { date: r.get(0)?, photos: r.get(1)?, videos: r.get(2)?, audios: r.get(3)?, favorites: r.get(4)? })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }

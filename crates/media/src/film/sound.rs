@@ -9,6 +9,54 @@ const MUSIC: f32 = 0.75;
 const MUSIC_BEHIND: f32 = 0.2;
 /// Quieter than this is silence.
 const HEARD: f32 = 0.004;
+/// Maximum duration decoded for an audio preview track (15 minutes).
+const MAX_PREVIEW_MS: i64 = 15 * 60 * 1000;
+
+/// Decodes any audio file readable by Windows Media Foundation or FFmpeg into a 16-bit 48kHz stereo WAV file.
+pub fn decode_to_wav(src: &Path, dst: &Path, tools: &Tools) -> Result<()> {
+    let samples = read(src, 0, MAX_PREVIEW_MS, tools)?;
+    if samples.is_empty() {
+        return Err(MediaError::Unsupported("there is no sound in it".into()));
+    }
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let pcm: Vec<i16> = samples.iter().flatten().map(|v| (limit(*v) * 32_767.0) as i16).collect();
+    let wav = encode_wav_pcm16(&pcm, RATE, 2);
+    let part = dst.with_extension(format!("{}.part", uuid::Uuid::new_v4().simple()));
+    std::fs::write(&part, wav)?;
+    if let Err(e) = std::fs::rename(&part, dst) {
+        let _ = std::fs::remove_file(&part);
+        if !dst.is_file() {
+            return Err(e.into());
+        }
+    }
+    Ok(())
+}
+
+fn encode_wav_pcm16(pcm: &[i16], rate: u32, channels: u16) -> Vec<u8> {
+    let data_bytes = (pcm.len() * 2) as u32;
+    let byte_rate = rate * u32::from(channels) * 2;
+    let block_align = channels * 2;
+    let mut out = Vec::with_capacity(44 + data_bytes as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&channels.to_le_bytes());
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&byte_rate.to_le_bytes());
+    out.extend_from_slice(&block_align.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_bytes.to_le_bytes());
+    for s in pcm {
+        out.extend_from_slice(&s.to_le_bytes());
+    }
+    out
+}
 
 /// Left and right at `RATE`.
 fn read(path: &Path, from_ms: i64, length_ms: i64, tools: &Tools) -> Result<Vec<[f32; 2]>> {
@@ -130,5 +178,15 @@ mod tests {
         assert!((at(2.0) - MUSIC).abs() < 0.01 && (at(5.0) - MUSIC_BEHIND).abs() < 0.01, "{} {}", at(2.0), at(5.0));
         assert!(at(0.01) < 0.05 && at(9.99) < 0.05 && (at(7.5) - MUSIC).abs() < 0.01);
         assert!(limit(5.0) <= 1.0 && limit(-5.0) >= -1.0 && limit(0.5) == 0.5);
+    }
+
+    #[test]
+    fn wav_header_matches_pcm_payload() {
+        let pcm = [0i16, 1000, -1000, 32767];
+        let wav = encode_wav_pcm16(&pcm, 48_000, 2);
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[8..12], b"WAVE");
+        assert_eq!(&wav[36..40], b"data");
+        assert_eq!(wav.len(), 44 + pcm.len() * 2);
     }
 }

@@ -205,6 +205,12 @@ impl Core {
                     .await?;
                 Ok(serde_json::to_value(counts)?)
             }
+            "media.reclassify_screenshots" => {
+                let promoted = self
+                    .in_background(move |core| core.reclassify_screenshots())
+                    .await?;
+                Ok(json!({ "promoted": promoted }))
+            }
             "media.exif" => {
                 let id = req_str(&params, "id")?;
                 let item = self.reader.lock().unwrap().get_media(&id)?;
@@ -957,6 +963,9 @@ impl Core {
                     let store = self.store.lock().unwrap();
                     for mid in media_ids {
                         if let Ok(item) = store.get_media(&mid) {
+                            if item.media_type == "audio" {
+                                continue;
+                            }
                             let (kind, job_params) = if item.media_type == "video" {
                                 ("transcode_video", serde_json::to_value(&vid_opts)?)
                             } else {

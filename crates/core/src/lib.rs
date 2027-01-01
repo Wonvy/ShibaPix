@@ -430,7 +430,15 @@ impl Core {
         .map_err(|e| CoreError::Internal(e.to_string()))?;
 
         if !item.thumb_ready && matches!(size, ThumbSize::Sm) {
-            let update = indexer::thumb_update(&item.id, &item.media_type, Some(&out_path));
+            let update = indexer::thumb_update_with_fallback(
+                &cache_dir,
+                &item.id,
+                &item.media_type,
+                Some(&out_path),
+                Some(Path::new(&item.abs_path)),
+                &item.format,
+                custom_ffmpeg.as_deref(),
+            );
             let _ = self.store.lock().unwrap().apply_thumbs(&[update]);
         }
 
@@ -442,7 +450,12 @@ impl Core {
 
     /// Resolve the file to serve for `shibapix://localhost/media/{id}`.
     /// For HEIC/RAW images, returns a high-res cached JPEG preview for cross-platform WebView rendering.
+    /// For non-web-native audio formats (or when `converted` is requested), transcodes to cached AAC `.m4a`.
     pub fn resolve_media_file(&self, media_id: &str) -> Result<(PathBuf, String)> {
+        self.resolve_media_file_with(media_id, false)
+    }
+
+    pub fn resolve_media_file_with(&self, media_id: &str, converted: bool) -> Result<(PathBuf, String)> {
         self.thumb_cache.note_ui_activity(240);
         let (item, custom_ffmpeg) = {
             let store = self.reader.lock().unwrap();
@@ -460,6 +473,27 @@ impl Core {
             )
             .map_err(|e| CoreError::Internal(e.to_string()))?;
             return Ok((preview, "image/jpeg".into()));
+        }
+        if item.media_type == "audio" {
+            let auto_convert = matches!(item.format.as_str(), "amr" | "wma" | "mka" | "3ga");
+            if converted || auto_convert {
+                let out = self
+                    .cache_dir()
+                    .join("audio")
+                    .join(format!("{}-{}.m4a", item.id, item.modified_at));
+                if out.is_file() {
+                    return Ok((out, "audio/mp4".into()));
+                }
+                let _slot = self.thumb_cache.acquire_decode_slot();
+                if out.is_file() {
+                    return Ok((out, "audio/mp4".into()));
+                }
+                match video::make_playable_audio(Path::new(&item.abs_path), &out, custom_ffmpeg.as_deref()) {
+                    Ok(()) => return Ok((out, "audio/mp4".into())),
+                    Err(e) if converted => return Err(CoreError::Internal(e.to_string())),
+                    Err(_) => {}
+                }
+            }
         }
         Ok((PathBuf::from(item.abs_path), item.mime_type))
     }

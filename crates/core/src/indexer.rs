@@ -15,10 +15,12 @@ use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
 use shibapix_media::scanner::{classify_extension, discover_files, read_metadata};
-use shibapix_media::thumbs::{ThumbSize, ensure_thumbnail, forget_thumbs, read_thumb_facts, thumb_path};
+use shibapix_media::thumbs::{
+    ThumbSize, ensure_thumbnail, forget_thumbs, read_thumb_facts_with_tall_fallback, thumb_path,
+};
 use shibapix_storage::R2Client;
 use shibapix_store::{
-    CATEGORY_SCREENSHOT, FoundFile, MediaFilter, MediaItem, MetaUpdate, StorageKind, StorageLocation, ThumbUpdate,
+    FoundFile, MediaItem, MetaUpdate, StorageKind, StorageLocation, ThumbUpdate,
 };
 use uuid::Uuid;
 
@@ -345,7 +347,15 @@ impl Core {
                                 ThumbSize::Sm,
                                 ffmpeg.as_deref(),
                             );
-                            thumb_update(&f.id, &f.media_type, made.ok().as_deref())
+                            thumb_update_with_fallback(
+                                &cache_dir,
+                                &f.id,
+                                &f.media_type,
+                                made.ok().as_deref(),
+                                Some(Path::new(&f.abs_path)),
+                                &f.format,
+                                ffmpeg.as_deref(),
+                            )
                         })
                         .collect()
                 });
@@ -375,7 +385,10 @@ impl Core {
     }
 
     fn resume_indexing_blocking(&self) -> Result<()> {
-        if self.store.lock().unwrap().backfill_categories()? > 0 {
+        let needs_upgrade = self.store.lock().unwrap().needs_category_upgrade();
+        if needs_upgrade {
+            self.reclassify_screenshots()?;
+        } else if self.store.lock().unwrap().backfill_categories()? > 0 {
             self.recognise_chat_screenshots()?;
             self.emit(Event::LibraryChanged);
         }
@@ -405,21 +418,59 @@ impl Core {
         Ok(())
     }
 
-    /// Look at cached thumbnails of known screenshots only; never reads the originals.
-    fn recognise_chat_screenshots(&self) -> Result<()> {
-        let filter = MediaFilter { category: Some(CATEGORY_SCREENSHOT.into()), ..Default::default() };
-        let shots = self.reader.lock().unwrap().list_media(&filter)?;
-        let cache_dir = self.cache_dir();
-        for chunk in shots.chunks(200) {
-            let updates: Vec<ThumbUpdate> = chunk
-                .iter()
-                .map(|m| (m, thumb_path(&cache_dir, &m.id, ThumbSize::Sm)))
-                .filter(|(_, thumb)| thumb.is_file())
-                .map(|(m, thumb)| thumb_update(&m.id, &m.media_type, Some(&thumb)))
-                .collect();
-            self.store.lock().unwrap().apply_thumbs(&updates)?;
+    /// Re-run source classification and visual chat-screenshot detection across the library.
+    /// Returns how many items were visually promoted to `chat_screenshot`.
+    pub fn reclassify_screenshots(&self) -> Result<usize> {
+        self.store.lock().unwrap().reclassify_sources()?;
+        let promoted = self.recognise_chat_screenshots()?;
+        self.store.lock().unwrap().mark_category_version()?;
+        self.emit(Event::LibraryChanged);
+        Ok(promoted)
+    }
+
+    /// Look at cached thumbnails of candidate non-camera screenshots/vertical images; only reads
+    /// originals for ultra-tall scrolling screenshots whose small thumbnail became too narrow.
+    fn recognise_chat_screenshots(&self) -> Result<usize> {
+        let (candidates, ffmpeg) = {
+            let store = self.reader.lock().unwrap();
+            (store.list_chat_candidates()?, self.custom_ffmpeg_locked(&store))
+        };
+        if candidates.is_empty() {
+            return Ok(0);
         }
-        Ok(())
+        let cache_dir = self.cache_dir();
+        let worker_pool = pool(THUMB_THREADS)?;
+        let mut promoted = 0usize;
+        for chunk in candidates.chunks(200) {
+            let updates: Vec<ThumbUpdate> = worker_pool.install(|| {
+                chunk
+                    .par_iter()
+                    .filter_map(|m| {
+                        let thumb = thumb_path(&cache_dir, &m.id, ThumbSize::Sm);
+                        if !thumb.is_file() {
+                            return None;
+                        }
+                        let src = Path::new(&m.abs_path);
+                        let src_opt = if m.width > 0 && i64::from(m.height) * 100 >= i64::from(m.width) * 260 {
+                            Some(src)
+                        } else {
+                            None
+                        };
+                        Some(thumb_update_with_fallback(
+                            &cache_dir,
+                            &m.id,
+                            "image",
+                            Some(&thumb),
+                            src_opt,
+                            &m.format,
+                            ffmpeg.as_deref(),
+                        ))
+                    })
+                    .collect()
+            });
+            promoted += self.store.lock().unwrap().apply_thumbs(&updates)?;
+        }
+        Ok(promoted)
     }
 
     pub(crate) async fn scan_r2_storage(
@@ -514,13 +565,24 @@ impl Core {
     }
 }
 
-pub(crate) fn thumb_update(id: &str, media_type: &str, thumb: Option<&Path>) -> ThumbUpdate {
-    let facts = thumb.filter(|_| media_type == "image").map(read_thumb_facts).unwrap_or_default();
+pub(crate) fn thumb_update_with_fallback(
+    cache_dir: &Path,
+    id: &str,
+    media_type: &str,
+    thumb: Option<&Path>,
+    src_path: Option<&Path>,
+    format: &str,
+    custom_ffmpeg: Option<&str>,
+) -> ThumbUpdate {
+    let facts = thumb
+        .filter(|_| media_type == "image")
+        .map(|p| read_thumb_facts_with_tall_fallback(cache_dir, id, p, src_path, format, custom_ffmpeg))
+        .unwrap_or_default();
     ThumbUpdate {
         id: id.to_string(),
         ok: thumb.is_some(),
         dhash: facts.dhash,
-        looks_like_chat: facts.looks_like_chat,
+        chat_confidence: facts.chat_confidence.as_u8(),
     }
 }
 

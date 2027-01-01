@@ -85,7 +85,11 @@ export function StorageView({ stats, onAddStorage, onRefresh }: StorageViewProps
         <Stat
           label={t("storage.totalFiles")}
           value={String(stats?.total_items ?? 0)}
-          sub={`${stats?.image_count ?? 0} photos · ${stats?.video_count ?? 0} videos`}
+          sub={
+            (stats?.audio_count ?? 0) > 0
+              ? `${stats?.image_count ?? 0} photos · ${stats?.video_count ?? 0} videos · ${stats?.audio_count ?? 0} audio`
+              : `${stats?.image_count ?? 0} photos · ${stats?.video_count ?? 0} videos`
+          }
         />
         <Stat
           label={t("storage.savedSpace")}

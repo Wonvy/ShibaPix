@@ -4,12 +4,14 @@ import type { Job, VlogPlan, VlogShot } from "./api.ts";
 import {
   activeShotsAt,
   duplicateShot,
+  effectiveTransition,
   eventDays,
   longest,
   moveShot,
   planDuration,
   shotSegments,
   splitShotAt,
+  transitionLayerStyle,
   trimShotStart,
   vlogJob,
 } from "./vlog.ts";
@@ -38,6 +40,46 @@ test("vlog segments and live playback overlap smoothly", () => {
   assert.equal(mid[0]?.index, 0);
   assert.equal(mid[1]?.index, 1);
   assert.equal(mid[1]?.opacity, 0.5);
+});
+
+test("vlog per-shot transition overrides compute overlaps and layer styles", () => {
+  const p: VlogPlan = {
+    title: "",
+    subtitle: "",
+    aspect: "16:9",
+    quality: "1080p",
+    music: null,
+    music_credit: "",
+    transition: "fade",
+    shots: [
+      shot("a", 3000),
+      { ...shot("b", 3000), transition: "cut" },
+      { ...shot("c", 3000), transition: "slide_left" },
+      { ...shot("d", 3000), transition: "fade_black" },
+    ],
+  };
+
+  assert.equal(effectiveTransition(p, 0), "cut");
+  assert.equal(effectiveTransition(p, 1), "cut");
+  assert.equal(effectiveTransition(p, 2), "slide_left");
+  assert.equal(effectiveTransition(p, 3), "fade_black");
+
+  // 3000 + 3000 (cut -> no overlap) + 2500 (slide_left -> 500ms overlap) + 2500 (fade_black -> 500ms overlap) = 11000
+  assert.equal(planDuration(p), 11000);
+
+  // Midpoint of slide_left between shot 1 and shot 2 is at 5750ms
+  const slideMid = activeShotsAt(p, 5750);
+  assert.equal(slideMid.length, 2);
+  assert.equal(slideMid[0]?.exitTransition?.type, "slide_left");
+  assert.equal(slideMid[1]?.enterTransition?.type, "slide_left");
+  assert.equal(transitionLayerStyle(slideMid[0]!).transform, "translate3d(-50.000%, 0, 0)");
+  assert.equal(transitionLayerStyle(slideMid[1]!).transform, "translate3d(50.000%, 0, 0)");
+
+  // Midpoint of fade_black between shot 2 and shot 3 is at 8250ms (both layers fade to black = 0)
+  const blackMid = activeShotsAt(p, 8250);
+  assert.equal(blackMid.length, 2);
+  assert.equal(blackMid[0]?.opacity, 0);
+  assert.equal(blackMid[1]?.opacity, 0);
 });
 
 test("vlog splits, duplicates, and trims video start", () => {

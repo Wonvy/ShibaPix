@@ -212,7 +212,7 @@ async fn drafts_survive_a_restart_and_missing_photos() {
     let (data, photos) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let id = {
         let core = library(data.path(), photos.path()).await;
-        let shot = Shot { media_id: "deleted".into(), start_ms: 0, length_ms: 3_000, caption: String::new(), sound: true };
+        let shot = Shot { media_id: "deleted".into(), start_ms: 0, length_ms: 3_000, caption: String::new(), sound: true, transition: None };
         core.save_vlog(None, Plan { title: "kept".into(), shots: vec![shot], ..Default::default() }).unwrap().id
     };
     let core = Core::open(data.path().into()).unwrap();

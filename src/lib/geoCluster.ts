@@ -146,7 +146,7 @@ export function clusterGeoPoints(
   for (let i = 0; i < internal.length; i++) {
     const c = internal[i]!;
     const n = c.items.length;
-    const cover = c.items[0]!;
+    const cover = c.items.find((x) => x.media_type !== "audio") ?? c.items[0]!;
     const lat = n === 1 ? c.minLat : c.sumLat / n;
     const lon = n === 1 ? c.minLon : c.sumLon / n;
     const rawLat = n === 1 ? cover.gps_lat : c.sumRawLat / n;

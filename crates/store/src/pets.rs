@@ -69,7 +69,7 @@ pub struct SpeciesCount {
 /// Wrong finds stay as rows without a species, so that they are not found again.
 const NOT_A_PET: &str = "";
 /// Screenshots are full of animals nobody owns.
-const WORTH_LOOKING: &str = "m.deleted = 0 AND m.live_of IS NULL AND m.pets_scanned = 0
+const WORTH_LOOKING: &str = "m.deleted = 0 AND m.live_of IS NULL AND m.media_type <> 'audio' AND m.pets_scanned = 0
     AND COALESCE(m.category, '') NOT IN ('screenshot', 'chat_screenshot')
     AND m.storage_id IN (SELECT id FROM storages WHERE enabled = 1 AND kind <> 'r2')";
 
@@ -131,7 +131,7 @@ impl Store {
     ) -> Result<Vec<(i64, PetWork)>> {
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT m.taken_at, m.rowid, m.id, m.abs_path, m.format, m.media_type = 'video' FROM media_items m
-             WHERE m.deleted = 0 AND m.live_of IS NULL AND {which} AND m.storage_id = ?1 AND (m.taken_at, m.rowid) < (?2, ?3)
+             WHERE m.deleted = 0 AND m.live_of IS NULL AND m.media_type <> 'audio' AND {which} AND m.storage_id = ?1 AND (m.taken_at, m.rowid) < (?2, ?3)
              ORDER BY m.taken_at DESC, m.rowid DESC LIMIT ?4"
         ))?;
         let rows = stmt.query_map(params![storage_id, before.0, before.1, limit], |r| {

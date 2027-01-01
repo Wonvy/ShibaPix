@@ -17,6 +17,7 @@ import { isInGcj02Region, projectDisplayCoord } from "../lib/geoCoord";
 import { useLang, useT } from "../lib/i18n";
 import { isTauri, openExternal } from "../lib/platform";
 import { useUi } from "../lib/store";
+import { AudioTile } from "./AudioCard";
 import { Badge, Button, cx, IconButton, isPageShortcut, Menu, MenuItem, MenuSeparator } from "./ui";
 
 type TileStyle = "auto" | "light" | "dark" | "voyager" | "satellite";
@@ -386,12 +387,15 @@ export function MapView({
       }
 
       const count = cluster.items.length;
-      const src = thumbUrl(cluster.cover.id, "sm");
       const isActive = activeId === cluster.id;
+      const inner =
+        cluster.cover.media_type === "audio"
+          ? `<div style="display:flex;align-items:center;justify-content:center;width:100%;height:100%;background:var(--accent-soft);color:var(--accent)"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 10v3"/><path d="M6 6v11"/><path d="M10 3v18"/><path d="M14 8v7"/><path d="M18 5v13"/><path d="M22 10v3"/></svg></div>`
+          : `<img src="${thumbUrl(cluster.cover.id, "sm")}" alt="" loading="lazy" decoding="async" />`;
       const html = `
         <div class="shiba-map-pin ${isActive ? "is-active" : ""}" data-map-media-id="${cluster.cover.id}">
           <div class="shiba-map-pin-frame">
-            <img src="${src}" alt="" loading="lazy" decoding="async" />
+            ${inner}
           </div>
           ${count > 1 ? `<span class="shiba-map-pin-badge">${count > 999 ? "999+" : count}</span>` : ""}
           <span class="shiba-map-pin-tip"></span>
@@ -706,13 +710,17 @@ export function MapView({
                 }}
                 className="group relative h-[74px] w-[96px] shrink-0 overflow-hidden rounded-lg bg-surface"
               >
-                <img
-                  src={thumbUrl(pt.id, "sm")}
-                  alt={pt.file_name}
-                  loading="lazy"
-                  decoding="async"
-                  className="size-full object-cover transition-opacity group-hover:opacity-90"
-                />
+                {pt.media_type === "audio" ? (
+                  <AudioTile id={pt.id} fileName={pt.file_name} compact />
+                ) : (
+                  <img
+                    src={thumbUrl(pt.id, "sm")}
+                    alt={pt.file_name}
+                    loading="lazy"
+                    decoding="async"
+                    className="size-full object-cover transition-opacity group-hover:opacity-90"
+                  />
+                )}
                 {pt.media_type === "video" && (
                   <span className="absolute right-1 top-1 flex size-4 items-center justify-center rounded-full bg-black/65 text-white">
                     <Play size={8} fill="currentColor" />

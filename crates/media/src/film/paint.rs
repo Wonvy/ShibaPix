@@ -5,6 +5,8 @@ use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer
 use image::RgbImage;
 use rayon::prelude::*;
 
+use super::Transition;
+
 /// Photos are this much larger than the film, so that there is something to zoom into.
 const ZOOM: f64 = 1.08;
 /// Cutting off more than this part of a picture is worse than a blurred rim.
@@ -112,6 +114,158 @@ pub fn blend(under: &mut RgbImage, over: &RgbImage, part: f32) {
             *a = (from + (((to - from) * part) >> 8)) as u8;
         }
     });
+}
+
+fn smoothstep(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn center_zoom_steps(scale: f64, count: usize, dim: u32) -> Vec<(usize, usize, u32)> {
+    let dim_f = f64::from(dim);
+    let len = dim_f / scale.max(1.0);
+    let from = (dim_f - len) * 0.5;
+    let last = dim.saturating_sub(1) as usize;
+    (0..count)
+        .map(|i| {
+            let at = (from + (i as f64 + 0.5) * len / count.max(1) as f64 - 0.5).clamp(0.0, last as f64);
+            (at as usize, (at as usize + 1).min(last), (at.fract() * 128.0) as u32)
+        })
+        .collect()
+}
+
+/// Composites `over` onto `under` using `kind` at progress `part` in `[0, 1]`.
+pub fn transition(under: &mut RgbImage, over: &RgbImage, kind: Transition, part: f32) {
+    let t = part.clamp(0.0, 1.0);
+    let (w, h) = (under.width() as usize, under.height() as usize);
+    let row_bytes = w * 3;
+    if w == 0 || h == 0 || under.dimensions() != over.dimensions() {
+        return;
+    }
+
+    match kind {
+        Transition::Cut => {
+            under.copy_from_slice(over);
+        }
+        Transition::Fade => {
+            blend(under, over, t);
+        }
+        Transition::FadeBlack => {
+            if t < 0.5 {
+                let scale = ((1.0 - 2.0 * t) * 256.0).round() as i32;
+                under.par_chunks_mut(4096).for_each(|chunk| {
+                    for v in chunk {
+                        *v = ((i32::from(*v) * scale) >> 8) as u8;
+                    }
+                });
+            } else {
+                let scale = ((2.0 * t - 1.0) * 256.0).round() as i32;
+                under.par_chunks_mut(4096).zip(over.par_chunks(4096)).for_each(|(a, b)| {
+                    for (a, b) in a.iter_mut().zip(b) {
+                        *a = ((i32::from(*b) * scale) >> 8) as u8;
+                    }
+                });
+            }
+        }
+        Transition::SlideLeft => {
+            let e = smoothstep(t);
+            let shift = ((e * w as f32).round() as usize).min(w);
+            let keep = w - shift;
+            under.par_chunks_mut(row_bytes).zip(over.par_chunks(row_bytes)).for_each(|(u_row, o_row)| {
+                if keep > 0 && shift > 0 {
+                    u_row.copy_within(shift * 3..row_bytes, 0);
+                }
+                if shift > 0 {
+                    u_row[keep * 3..row_bytes].copy_from_slice(&o_row[0..shift * 3]);
+                }
+            });
+        }
+        Transition::SlideRight => {
+            let e = smoothstep(t);
+            let shift = ((e * w as f32).round() as usize).min(w);
+            let keep = w - shift;
+            under.par_chunks_mut(row_bytes).zip(over.par_chunks(row_bytes)).for_each(|(u_row, o_row)| {
+                if keep > 0 && shift > 0 {
+                    u_row.copy_within(0..keep * 3, shift * 3);
+                }
+                if shift > 0 {
+                    u_row[0..shift * 3].copy_from_slice(&o_row[keep * 3..row_bytes]);
+                }
+            });
+        }
+        Transition::SlideUp => {
+            let e = smoothstep(t);
+            let shift = ((e * h as f32).round() as usize).min(h);
+            let keep = h - shift;
+            if keep > 0 && shift > 0 {
+                under.as_mut().copy_within(shift * row_bytes..h * row_bytes, 0);
+            }
+            if shift > 0 {
+                under.as_mut()[keep * row_bytes..h * row_bytes]
+                    .copy_from_slice(&over.as_raw()[0..shift * row_bytes]);
+            }
+        }
+        Transition::WipeLeft => {
+            let e = smoothstep(t);
+            let fw = (w as f32 * 0.06).max(4.0);
+            let edge = (1.0 - e) * (w as f32 + fw) - fw;
+            let alphas: Vec<i32> = (0..w)
+                .map(|x| (((x as f32 - edge) / fw).clamp(0.0, 1.0) * 256.0).round() as i32)
+                .collect();
+            under.par_chunks_mut(row_bytes).zip(over.par_chunks(row_bytes)).for_each(|(u_row, o_row)| {
+                for ((up, op), &a) in u_row.chunks_exact_mut(3).zip(o_row.chunks_exact(3)).zip(&alphas) {
+                    if a == 0 {
+                        continue;
+                    }
+                    if a >= 256 {
+                        up.copy_from_slice(op);
+                    } else {
+                        for i in 0..3 {
+                            let (from, to) = (i32::from(up[i]), i32::from(op[i]));
+                            up[i] = (from + (((to - from) * a) >> 8)) as u8;
+                        }
+                    }
+                }
+            });
+        }
+        Transition::Zoom => {
+            let e = smoothstep(t);
+            let alpha = (e * 256.0).round() as i32;
+            let src_under = under.clone();
+            let scale_out = 1.0 + 0.16 * f64::from(e);
+            let scale_in = 1.16 - 0.16 * f64::from(e);
+            let cols_u = center_zoom_steps(scale_out, w, under.width());
+            let rows_u = center_zoom_steps(scale_out, h, under.height());
+            let cols_o = center_zoom_steps(scale_in, w, over.width());
+            let rows_o = center_zoom_steps(scale_in, h, over.height());
+            let u_pix: &[u8] = &src_under;
+            let o_pix: &[u8] = over;
+            under
+                .par_chunks_mut(row_bytes)
+                .zip(rows_u.par_iter().zip(rows_o.par_iter()))
+                .for_each(|(out_row, (&(uu, ul, ud), &(ou, ol, od)))| {
+                    let (ua, ub) = (&u_pix[uu * row_bytes..][..row_bytes], &u_pix[ul * row_bytes..][..row_bytes]);
+                    let (oa, ob) = (&o_pix[ou * row_bytes..][..row_bytes], &o_pix[ol * row_bytes..][..row_bytes]);
+                    for (rgb, (&(ulx, urx, ur), &(olx, orx, or_))) in
+                        out_row.chunks_exact_mut(3).zip(cols_u.iter().zip(cols_o.iter()))
+                    {
+                        for (i, v) in rgb.iter_mut().enumerate() {
+                            let sample_u = {
+                                let top = u32::from(ua[ulx * 3 + i]) * (128 - ur) + u32::from(ua[urx * 3 + i]) * ur;
+                                let bot = u32::from(ub[ulx * 3 + i]) * (128 - ur) + u32::from(ub[urx * 3 + i]) * ur;
+                                ((top * (128 - ud) + bot * ud + (1 << 13)) >> 14) as i32
+                            };
+                            let sample_o = {
+                                let top = u32::from(oa[olx * 3 + i]) * (128 - or_) + u32::from(oa[orx * 3 + i]) * or_;
+                                let bot = u32::from(ob[olx * 3 + i]) * (128 - or_) + u32::from(ob[orx * 3 + i]) * or_;
+                                ((top * (128 - od) + bot * od + (1 << 13)) >> 14) as i32
+                            };
+                            *v = (sample_u + (((sample_o - sample_u) * alpha) >> 8)).clamp(0, 255) as u8;
+                        }
+                    }
+                });
+        }
+    }
 }
 
 /// Brightness of every pixel, then colour of every four (16 to 235: BT.709 for HD, BT.601 for SD).

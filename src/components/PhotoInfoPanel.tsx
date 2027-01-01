@@ -4,7 +4,7 @@ import { loadPicture } from "../lib/compose";
 import { formatDateTime } from "../lib/format";
 import { computeHistogram, type Histogram, histogramHeights } from "../lib/histogram";
 import { type MessageKey, useLang, useT } from "../lib/i18n";
-import { formatSize } from "../lib/platform";
+import { formatDuration, formatSize } from "../lib/platform";
 import { useUi } from "../lib/store";
 import { cx } from "./ui";
 
@@ -253,6 +253,18 @@ export function PhotoInfoPanel({ item }: { item: GridItem }) {
               value={`${item.width} × ${item.height}${isImage ? ` · ${megapixels.toFixed(1)} MP` : ""}`}
             />
           )}
+          {!isImage && item.duration_ms ? (
+            <Row label={t("inspector.duration")} value={formatDuration(item.duration_ms)} />
+          ) : null}
+          {!isImage && detail?.video_codec && (
+            <Row label={t("inspector.videoCodec")} value={detail.video_codec} />
+          )}
+          {!isImage && detail?.audio_codec && (
+            <Row label={t("inspector.audioCodec")} value={detail.audio_codec} />
+          )}
+          {!isImage && detail?.bitrate ? (
+            <Row label={t("inspector.bitrate")} value={`${Math.round(detail.bitrate / 1000)} kbps`} />
+          ) : null}
           <Row label={t("info.file")} value={`${item.format.toUpperCase()} · ${formatSize(item.size_bytes)}`} />
           {advanced && (
             <>

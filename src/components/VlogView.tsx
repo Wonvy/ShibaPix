@@ -1,9 +1,14 @@
+import * as Popover from "@radix-ui/react-popover";
 import {
   ArrowLeft,
   ArrowRight,
+  ArrowUp,
+  Blend,
   Check,
   ChevronLeft,
   Clapperboard,
+  Columns2,
+  Contrast,
   Copy,
   CopyPlus,
   Film,
@@ -20,12 +25,14 @@ import {
   Search,
   SkipBack,
   SkipForward,
+  Slash,
   Trash2,
   Undo2,
   Video,
   Volume2,
   VolumeX,
   X,
+  ZoomIn,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -39,6 +46,7 @@ import {
   type VlogEvent,
   type VlogPlan,
   type VlogShot,
+  type VlogTransition,
   vlogMusicUrl,
   vlogUrl,
 } from "../lib/api";
@@ -49,6 +57,7 @@ import {
   type ActiveShotFrame,
   activeShotsAt,
   duplicateShot,
+  effectiveTransition,
   eventDays,
   longest,
   MAX_SHOT_MS,
@@ -58,7 +67,9 @@ import {
   type ShotSegment,
   shotSegments,
   splitShotAt,
+  transitionLayerStyle,
   trimShotStart,
+  VLOG_TRANSITIONS,
   vlogJob,
 } from "../lib/vlog";
 import { MusicDialog } from "./MusicDialog";
@@ -86,8 +97,163 @@ const SPEEDS = [0.5, 1, 1.5, 2] as const;
 const MAX_HISTORY = 30;
 const PX_PER_SEC = 40;
 const MIN_CLIP_PX = 84;
+const CLIP_GAP = 14;
 const TITLE_MS = 3500;
 const CREDIT_MS = 4000;
+
+function TransitionIcon({ type, size = 12 }: { type: VlogTransition; size?: number }) {
+  switch (type) {
+    case "fade":
+      return <Blend size={size} />;
+    case "cut":
+      return <Slash size={size} />;
+    case "fade_black":
+      return <Contrast size={size} />;
+    case "slide_left":
+      return <ArrowLeft size={size} />;
+    case "slide_right":
+      return <ArrowRight size={size} />;
+    case "slide_up":
+      return <ArrowUp size={size} />;
+    case "wipe_left":
+      return <Columns2 size={size} />;
+    case "zoom":
+      return <ZoomIn size={size} />;
+  }
+}
+
+function TransitionJunction({
+  index,
+  leftPx,
+  planDefault,
+  override,
+  onSelect,
+  onApplyAll,
+  onPreview,
+}: {
+  index: number;
+  leftPx: number;
+  planDefault: VlogTransition;
+  override: VlogTransition | null | undefined;
+  onSelect: (next: VlogTransition | undefined) => void;
+  onApplyAll: (tr: VlogTransition) => void;
+  onPreview: () => void;
+}) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const effective = override ?? planDefault;
+  const isCustom = override != null;
+
+  return (
+    <Popover.Root open={open} onOpenChange={setOpen}>
+      <Popover.Trigger asChild>
+        <button
+          type="button"
+          data-transition-junction={index}
+          title={`${t("vlog.transitionBetween", { a: index, b: index + 1 })} · ${t(`vlog.transition.${effective}`)}`}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+          style={{ left: leftPx }}
+          className={cx(
+            "absolute top-1/2 z-20 flex size-[22px] -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-md border shadow-sm transition",
+            isCustom
+              ? "border-accent bg-accent text-white hover:opacity-90"
+              : effective === "cut"
+                ? "border-line-strong bg-panel/95 text-fg-3 hover:border-accent hover:text-accent"
+                : "border-line-strong bg-surface/95 text-fg-2 hover:border-accent hover:text-accent",
+          )}
+        >
+          <TransitionIcon type={effective} size={11} />
+        </button>
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content
+          side="top"
+          sideOffset={8}
+          collisionPadding={12}
+          onPointerDown={(e) => e.stopPropagation()}
+          className="anim-pop z-[65] w-[264px] rounded-xl border border-line bg-surface p-2.5 text-[12px] text-fg shadow-pop outline-none"
+        >
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <span className="font-semibold text-fg">
+              {t("vlog.transitionBetween", { a: index, b: index + 1 })}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                onPreview();
+              }}
+              className="inline-flex items-center gap-1 rounded-md bg-hover px-2 py-0.5 text-[11px] font-medium text-fg-2 transition hover:bg-active hover:text-fg"
+            >
+              <Play size={10} /> {t("vlog.transitionPreview")}
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              onSelect(undefined);
+              setOpen(false);
+            }}
+            className={cx(
+              "mb-2 flex w-full items-center justify-between rounded-lg border px-2.5 py-1.5 text-left transition",
+              !isCustom
+                ? "border-accent bg-accent-soft text-accent"
+                : "border-line bg-bg/60 text-fg-2 hover:border-line-strong hover:text-fg",
+            )}
+          >
+            <span className="flex items-center gap-1.5 truncate">
+              <TransitionIcon type={planDefault} size={12} />
+              <span className="truncate">
+                {t("vlog.transitionFollow", { name: t(`vlog.transition.${planDefault}`) })}
+              </span>
+            </span>
+            {!isCustom && <Check size={12} className="shrink-0" />}
+          </button>
+
+          <div className="grid grid-cols-2 gap-1.5">
+            {VLOG_TRANSITIONS.map((tr) => {
+              const selected = isCustom && override === tr;
+              return (
+                <button
+                  key={tr}
+                  type="button"
+                  onClick={() => {
+                    onSelect(tr);
+                    setOpen(false);
+                  }}
+                  className={cx(
+                    "flex items-center gap-1.5 rounded-lg border px-2 py-1.5 text-left transition",
+                    selected
+                      ? "border-accent bg-accent-soft font-medium text-accent"
+                      : "border-line bg-bg/50 text-fg-2 hover:border-line-strong hover:bg-hover hover:text-fg",
+                  )}
+                >
+                  <TransitionIcon type={tr} size={12} />
+                  <span className="truncate">{t(`vlog.transition.${tr}`)}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="mt-2 border-t border-line pt-2">
+            <button
+              type="button"
+              onClick={() => {
+                onApplyAll(effective);
+                setOpen(false);
+              }}
+              className="flex w-full items-center justify-center rounded-lg bg-hover px-2 py-1 text-[11.5px] font-medium text-fg-2 transition hover:bg-active hover:text-fg"
+            >
+              {t("vlog.transitionApplyAll")}
+            </button>
+          </div>
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
 
 function formatTimecode(ms: number): string {
   const clamped = Math.max(0, ms);
@@ -304,6 +470,7 @@ function LiveShotLayer({
   })();
 
   const targetSec = (layer.shot.start_ms + layer.local_ms) / 1000;
+  const layerStyle = transitionLayerStyle(layer);
 
   useEffect(() => {
     const el = videoRef.current;
@@ -336,7 +503,7 @@ function LiveShotLayer({
 
   if (media?.video) {
     return (
-      <div className="absolute inset-0 overflow-hidden bg-black" style={{ opacity: layer.opacity }}>
+      <div className="absolute inset-0 overflow-hidden bg-black will-change-transform" style={layerStyle}>
         {needsBackdrop && (
           <img
             src={thumbUrl(layer.shot.media_id, "md")}
@@ -369,7 +536,7 @@ function LiveShotLayer({
   }
 
   return (
-    <div className="absolute inset-0 overflow-hidden bg-black" style={{ opacity: layer.opacity }}>
+    <div className="absolute inset-0 overflow-hidden bg-black will-change-transform" style={layerStyle}>
       {needsBackdrop && (
         <img
           src={thumbUrl(layer.shot.media_id, "md")}
@@ -426,7 +593,7 @@ function AddMediaModal({
           limit: 160,
         })
         .then((res) => {
-          if (alive && res) setItems(res.items);
+          if (alive && res) setItems(res.items.filter((m) => m.media_type !== "audio"));
         })
         .finally(() => {
           if (alive) setLoading(false);
@@ -557,6 +724,7 @@ function VlogEditor({ id, jobs }: { id: string; jobs: Job[] }) {
   const [findingMusic, setFindingMusic] = useState(false);
   const [addingMedia, setAddingMedia] = useState(false);
   const [editedSinceExport, setEditedSinceExport] = useState(false);
+  const [musicUseWav, setMusicUseWav] = useState(false);
 
   // Local undo / redo history stacks
   const [past, setPast] = useState<VlogPlan[]>([]);
@@ -567,6 +735,7 @@ function VlogEditor({ id, jobs }: { id: string; jobs: Job[] }) {
   const unsaved = useRef<VlogPlan | null>(null);
   const saving = useRef<Promise<void>>(Promise.resolve());
   const musicRef = useRef<HTMLAudioElement | null>(null);
+  const musicPlayPendingRef = useRef(false);
   const lastOutputRef = useRef<string | null>(null);
 
   const take = useCallback((next: Vlog) => {
@@ -717,43 +886,81 @@ function VlogEditor({ id, jobs }: { id: string; jobs: Job[] }) {
     return () => cancelAnimationFrame(frameId);
   }, [isPlaying, stageMode, totalDurationMs, speed]);
 
-  // Sync background music audio element with live preview playhead, auto-ducking & end fade-out
+  // Sync background music audio element with live preview playhead, auto-ducking & end fade-out.
+  // Only bind `<audio>` to `savedMusic` (after SQLite persistence completes) so `/vlog-music/{id}`
+  // never races ahead of `saveVlog` and fails with a permanent 404.
+  const savedMusic = vlog?.plan.music ?? null;
+  const previewMusic = savedMusic && plan?.music && savedMusic === plan.music ? savedMusic : null;
+
+  useEffect(() => {
+    setMusicUseWav(false);
+    musicPlayPendingRef.current = false;
+  }, [previewMusic]);
+
   const activeClipHasSound = activeLayers.some((l) => {
     const m = vlog?.media[l.shot.media_id];
     return Boolean(m?.video && l.shot.sound);
   });
 
-  useEffect(() => {
+  const musicSyncStateRef = useRef({
+    previewMusic,
+    stageMode,
+    isPlaying,
+    playheadMs,
+    totalDurationMs,
+    speed,
+    previewMuted,
+    activeClipHasSound,
+  });
+  musicSyncStateRef.current = {
+    previewMusic,
+    stageMode,
+    isPlaying,
+    playheadMs,
+    totalDurationMs,
+    speed,
+    previewMuted,
+    activeClipHasSound,
+  };
+
+  const syncMusicAudio = useCallback(() => {
     const audio = musicRef.current;
-    if (!audio || !plan?.music) return;
-    if (stageMode !== "live") {
+    const st = musicSyncStateRef.current;
+    if (!audio || !st.previewMusic) return;
+    if (st.stageMode !== "live") {
       if (!audio.paused) audio.pause();
       return;
     }
-    audio.playbackRate = speed;
-    const baseVol = previewMuted ? 0 : activeClipHasSound ? 0.22 : 0.82;
-    const remaining = totalDurationMs - playheadMs;
+    audio.playbackRate = st.speed;
+    const baseVol = st.previewMuted ? 0 : st.activeClipHasSound ? 0.22 : 0.82;
+    const remaining = st.totalDurationMs - st.playheadMs;
     const endFade = remaining < 1500 ? Math.max(0, remaining / 1500) : 1;
     audio.volume = Math.max(0, Math.min(1, baseVol * endFade));
 
     const durationSec = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
-    const targetSec = durationSec > 0 ? (playheadMs / 1000) % durationSec : playheadMs / 1000;
+    const targetSec = durationSec > 0 ? (st.playheadMs / 1000) % durationSec : st.playheadMs / 1000;
     const drift = Math.abs((audio.currentTime || 0) - targetSec);
 
-    if (isPlaying) {
-      if (drift > 0.35 && durationSec > 0) {
+    if (st.isPlaying) {
+      if (audio.readyState >= 1 && !audio.seeking && drift > 0.35 && durationSec > 0) {
         try {
           audio.currentTime = targetSec;
         } catch {
-          // ignore
+          // Wait for metadata
         }
       }
-      if (audio.paused) {
-        void audio.play().catch(() => {});
+      if (audio.paused && !musicPlayPendingRef.current) {
+        musicPlayPendingRef.current = true;
+        void audio
+          .play()
+          .catch(() => {})
+          .finally(() => {
+            musicPlayPendingRef.current = false;
+          });
       }
     } else {
       if (!audio.paused) audio.pause();
-      if (drift > 0.12 && durationSec > 0) {
+      if (audio.readyState >= 1 && !audio.seeking && drift > 0.12 && durationSec > 0) {
         try {
           audio.currentTime = targetSec;
         } catch {
@@ -761,7 +968,11 @@ function VlogEditor({ id, jobs }: { id: string; jobs: Job[] }) {
         }
       }
     }
-  }, [plan?.music, stageMode, isPlaying, playheadMs, totalDurationMs, speed, previewMuted, activeClipHasSound]);
+  }, []);
+
+  useEffect(() => {
+    syncMusicAudio();
+  }, [syncMusicAudio, previewMusic, stageMode, isPlaying, playheadMs, totalDurationMs, speed, previewMuted, activeClipHasSound]);
 
   // Switch cleanly when job completes a brand-new render
   const job = vlogJob(jobs, id);
@@ -791,19 +1002,105 @@ function VlogEditor({ id, jobs }: { id: string; jobs: Job[] }) {
     [segments],
   );
 
+  const startLivePlaybackAt = useCallback(
+    (startMs?: number) => {
+      if (totalDurationMs <= 0) return;
+      const targetMs = startMs !== undefined ? Math.max(0, Math.min(totalDurationMs, startMs)) : playheadMs;
+      setStageMode("live");
+      if (startMs !== undefined) setPlayheadMs(targetMs);
+      setIsPlaying(true);
+
+      // Prime audio inside the direct click gesture to satisfy WebView autoplay rules reliably.
+      const audio = musicRef.current;
+      if (audio && previewMusic && audio.paused && !musicPlayPendingRef.current) {
+        const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
+        if (dur > 0 && audio.readyState >= 1) {
+          try {
+            audio.currentTime = (targetMs / 1000) % dur;
+          } catch {
+            // ignore
+          }
+        }
+        musicPlayPendingRef.current = true;
+        void audio
+          .play()
+          .catch(() => {})
+          .finally(() => {
+            musicPlayPendingRef.current = false;
+          });
+      }
+    },
+    [totalDurationMs, playheadMs, previewMusic],
+  );
+
   const togglePlay = useCallback(() => {
     if (totalDurationMs <= 0) return;
-    setStageMode("live");
-    setIsPlaying((prev) => {
-      if (!prev && playheadMs >= totalDurationMs - 50) {
-        setPlayheadMs(0);
-      }
-      return !prev;
-    });
-  }, [totalDurationMs, playheadMs]);
+    if (isPlaying) {
+      setIsPlaying(false);
+      const audio = musicRef.current;
+      if (audio && !audio.paused) audio.pause();
+    } else {
+      const startMs = playheadMs >= totalDurationMs - 50 ? 0 : playheadMs;
+      startLivePlaybackAt(startMs);
+    }
+  }, [totalDurationMs, isPlaying, playheadMs, startLivePlaybackAt]);
+
+  const changeShotAt = useCallback(
+    (shotIdx: number, patch: Partial<VlogShot>, opts?: { recordHistory?: boolean; immediate?: boolean }) => {
+      if (!plan) return;
+      const nextShots = plan.shots.map((s, i) => {
+        if (i !== shotIdx) return s;
+        const merged: VlogShot = { ...s, ...patch };
+        if (merged.transition === undefined || merged.transition === null) {
+          delete merged.transition;
+        }
+        return merged;
+      });
+      const nextPlan: VlogPlan = { ...plan, shots: nextShots };
+      commitPlan(nextPlan, opts);
+      return nextPlan;
+    },
+    [plan, commitPlan],
+  );
 
   const changeShot = (patch: Partial<VlogShot>, opts?: { recordHistory?: boolean }) =>
-    change({ shots: shots.map((s, i) => (i === index ? { ...s, ...patch } : s)) }, opts);
+    changeShotAt(index, patch, opts);
+
+  const setShotTransition = useCallback(
+    (shotIdx: number, nextTr: VlogTransition | undefined) => {
+      const nextPlan = changeShotAt(shotIdx, { transition: nextTr });
+      if (!nextPlan) return;
+      setStageMode("live");
+      // When paused, position playhead at the transition midpoint so the user sees the effect immediately.
+      if (!isPlaying) {
+        const seg = shotSegments(nextPlan)[shotIdx];
+        if (seg) {
+          setCurrent(shotIdx);
+          setPlayheadMs(seg.fade_in_ms > 0 ? seg.start_ms + seg.fade_in_ms / 2 : seg.start_ms);
+        }
+      }
+    },
+    [changeShotAt, isPlaying],
+  );
+
+  const applyTransitionToAll = useCallback(
+    (tr: VlogTransition) => {
+      if (!plan) return;
+      const nextShots = plan.shots.map(({ transition: _removed, ...rest }) => rest);
+      commitPlan({ ...plan, transition: tr, shots: nextShots });
+    },
+    [plan, commitPlan],
+  );
+
+  const previewTransitionAt = useCallback(
+    (shotIdx: number) => {
+      const seg = segments[shotIdx];
+      if (!seg) return;
+      setCurrent(shotIdx);
+      startLivePlaybackAt(Math.max(0, seg.start_ms - 450));
+    },
+    [segments, startLivePlaybackAt],
+  );
 
   const move = (from: number, to: number) => {
     change({ shots: moveShot(shots, from, to) });
@@ -890,9 +1187,9 @@ function VlogEditor({ id, jobs }: { id: string; jobs: Job[] }) {
       const w = Math.max(MIN_CLIP_PX, Math.round((s.length_ms / 1000) * PX_PER_SEC));
       offsets.push(x);
       widths.push(w);
-      x += w + 6; // 6px gap between blocks
+      x += w + CLIP_GAP;
     }
-    return { widths, offsets, totalPx: Math.max(0, x - 6) };
+    return { widths, offsets, totalPx: Math.max(0, x - CLIP_GAP) };
   }, [shots]);
 
   // Map playheadMs -> pixel X along the proportional timeline track
@@ -918,7 +1215,7 @@ function VlogEditor({ id, jobs }: { id: string; jobs: Job[] }) {
       for (let i = 0; i < segments.length; i++) {
         const left = trackLayout.offsets[i] ?? 0;
         const w = trackLayout.widths[i] ?? 1;
-        if (clampedX <= left + w + 3 || i === segments.length - 1) {
+        if (clampedX <= left + w + CLIP_GAP / 2 || i === segments.length - 1) {
           const frac = Math.max(0, Math.min(1, (clampedX - left) / w));
           const seg = segments[i]!;
           const nextSeg = segments[i + 1];
@@ -1032,9 +1329,25 @@ function VlogEditor({ id, jobs }: { id: string; jobs: Job[] }) {
         )}
       </div>
 
-      {/* Hidden synced music player for live draft preview */}
-      {plan.music && (
-        <audio ref={musicRef} src={vlogMusicUrl(id, plan.music)} loop preload="auto" className="hidden" />
+      {/* Hidden synced music player for live draft preview (bound only after DB save completes) */}
+      {previewMusic && (
+        <audio
+          key={`${previewMusic}:${musicUseWav ? "wav" : "raw"}`}
+          ref={musicRef}
+          src={vlogMusicUrl(id, previewMusic, { wav: musicUseWav })}
+          loop
+          preload="auto"
+          className="hidden"
+          onLoadedMetadata={syncMusicAudio}
+          onCanPlay={syncMusicAudio}
+          onError={() => {
+            if (!musicUseWav) {
+              setMusicUseWav(true);
+            } else {
+              toast(t("vlog.musicPreviewError"), "error");
+            }
+          }}
+        />
       )}
 
       {/* Main Preview Stage + Settings Sidebar */}
@@ -1261,9 +1574,12 @@ function VlogEditor({ id, jobs }: { id: string; jobs: Job[] }) {
               </Select>
             </Field>
             <Field label={t("vlog.transition")}>
-              <Select value={plan.transition} onChange={(e) => change({ transition: e.target.value as VlogPlan["transition"] })}>
-                <option value="fade">{t("vlog.fade")}</option>
-                <option value="cut">{t("vlog.cut")}</option>
+              <Select value={plan.transition} onChange={(e) => change({ transition: e.target.value as VlogTransition })}>
+                {VLOG_TRANSITIONS.map((tr) => (
+                  <option key={tr} value={tr}>
+                    {t(`vlog.transition.${tr}`)}
+                  </option>
+                ))}
               </Select>
             </Field>
           </div>
@@ -1273,9 +1589,11 @@ function VlogEditor({ id, jobs }: { id: string; jobs: Job[] }) {
               <Button
                 className="min-w-0 flex-1 !shrink"
                 onClick={() =>
-                  void pickFile([{ name: t("vlog.music"), extensions: MUSIC }]).then(
-                    (music) => music && change({ music, music_credit: "" }, { immediate: true }),
-                  )
+                  void pickFile([{ name: t("vlog.music"), extensions: MUSIC }]).then((music) => {
+                    if (!music) return;
+                    setStageMode("live");
+                    change({ music, music_credit: "" }, { immediate: true });
+                  })
                 }
               >
                 <Music size={14} className="shrink-0" />
@@ -1362,6 +1680,34 @@ function VlogEditor({ id, jobs }: { id: string; jobs: Job[] }) {
               </span>
             </>
           )}
+          {shots.length > 1 && (() => {
+            const trIdx = index > 0 ? index : 1;
+            const trShot = shots[trIdx];
+            if (!trShot) return null;
+            return (
+              <label className="flex items-center gap-2 whitespace-nowrap text-[12px] text-fg-2">
+                <TransitionIcon type={effectiveTransition(plan, trIdx)} size={13} />
+                {t(index > 0 ? "vlog.transitionIn" : "vlog.transitionNext")}
+                <Select
+                  className="h-7 w-36 text-[12px]"
+                  value={trShot.transition ?? ""}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setShotTransition(trIdx, v ? (v as VlogTransition) : undefined);
+                  }}
+                >
+                  <option value="">
+                    {t("vlog.transitionFollow", { name: t(`vlog.transition.${plan.transition}`) })}
+                  </option>
+                  {VLOG_TRANSITIONS.map((tr) => (
+                    <option key={tr} value={tr}>
+                      {t(`vlog.transition.${tr}`)}
+                    </option>
+                  ))}
+                </Select>
+              </label>
+            );
+          })()}
           <div className="flex items-center gap-0.5">
             <IconButton label={t("vlog.earlier")} disabled={index === 0} onClick={() => move(index, index - 1)}>
               <ArrowLeft size={15} />
@@ -1435,7 +1781,7 @@ function VlogEditor({ id, jobs }: { id: string; jobs: Job[] }) {
             </div>
 
             {/* Proportional Clips Row */}
-            <div ref={strip} className="relative flex items-stretch gap-1.5">
+            <div ref={strip} className="relative flex items-stretch" style={{ gap: CLIP_GAP }}>
               {shots.map((s, i) => {
                 const m = vlog.media[s.media_id];
                 const clipWidth = trackLayout.widths[i] ?? MIN_CLIP_PX;
@@ -1578,6 +1924,24 @@ function VlogEditor({ id, jobs }: { id: string; jobs: Job[] }) {
                 );
               })}
 
+              {/* Per-seam transition selector pills between adjacent clips */}
+              {shots.slice(1).map((s, idx) => {
+                const shotIdx = idx + 1;
+                const junctionLeft = (trackLayout.offsets[shotIdx] ?? 0) - CLIP_GAP / 2;
+                return (
+                  <TransitionJunction
+                    key={`tr-${shotIdx}`}
+                    index={shotIdx}
+                    leftPx={junctionLeft}
+                    planDefault={plan.transition}
+                    override={s.transition}
+                    onSelect={(nextTr) => setShotTransition(shotIdx, nextTr)}
+                    onApplyAll={applyTransitionToAll}
+                    onPreview={() => previewTransitionAt(shotIdx)}
+                  />
+                );
+              })}
+
               {/* Add clip tile at end of track */}
               <button
                 type="button"
@@ -1591,7 +1955,7 @@ function VlogEditor({ id, jobs }: { id: string; jobs: Job[] }) {
             {/* Vertical Playhead Needle spanning ruler + clips */}
             {shots.length > 0 && (
               <div
-                className="pointer-events-none absolute bottom-0 top-0 z-20 w-0.5 bg-accent"
+                className="pointer-events-none absolute bottom-0 top-0 z-30 w-0.5 bg-accent"
                 style={{ left: playheadPx }}
               >
                 <span className="absolute -left-[5px] top-0 size-2.5 rounded-full bg-accent shadow" />
@@ -1604,7 +1968,10 @@ function VlogEditor({ id, jobs }: { id: string; jobs: Job[] }) {
       {findingMusic && (
         <MusicDialog
           onClose={() => setFindingMusic(false)}
-          onChoose={(music, music_credit) => change({ music, music_credit }, { immediate: true })}
+          onChoose={(music, music_credit) => {
+            setStageMode("live");
+            change({ music, music_credit }, { immediate: true });
+          }}
         />
       )}
       {addingMedia && (

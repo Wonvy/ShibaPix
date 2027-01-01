@@ -52,6 +52,27 @@ pub enum Transition {
     #[default]
     Fade,
     Cut,
+    FadeBlack,
+    SlideLeft,
+    SlideRight,
+    SlideUp,
+    WipeLeft,
+    Zoom,
+}
+
+impl From<Transition> for film::Transition {
+    fn from(value: Transition) -> Self {
+        match value {
+            Transition::Fade => Self::Fade,
+            Transition::Cut => Self::Cut,
+            Transition::FadeBlack => Self::FadeBlack,
+            Transition::SlideLeft => Self::SlideLeft,
+            Transition::SlideRight => Self::SlideRight,
+            Transition::SlideUp => Self::SlideUp,
+            Transition::WipeLeft => Self::WipeLeft,
+            Transition::Zoom => Self::Zoom,
+        }
+    }
 }
 
 fn yes() -> bool {
@@ -71,6 +92,9 @@ pub struct Shot {
     /// Whether a clip is heard.
     #[serde(default = "yes")]
     pub sound: bool,
+    /// Transition entering this shot from the previous one; `None` follows `Plan.transition`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<Transition>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,8 +168,12 @@ fn failed(e: impl std::fmt::Display) -> CoreError {
 
 impl Plan {
     pub fn duration_ms(&self) -> i64 {
-        let lengths: Vec<i64> = self.shots.iter().map(|s| s.length_ms).collect();
-        film::duration_ms(&lengths, self.transition == Transition::Fade)
+        let scenes: Vec<(i64, film::Transition)> = self
+            .shots
+            .iter()
+            .map(|s| (s.length_ms, s.transition.unwrap_or(self.transition).into()))
+            .collect();
+        film::duration_ms_for(&scenes)
     }
 
     fn check(&self) -> Result<()> {
@@ -307,7 +335,9 @@ impl Core {
     }
 
     /// The background music file chosen for a draft, plus its audio MIME type.
-    pub fn vlog_music_file(&self, id: &str) -> Result<(PathBuf, String)> {
+    /// When `force_wav` is true (or for formats webviews cannot decode natively like WMA),
+    /// decodes via Windows Media Foundation / FFmpeg into a cached WAV preview file.
+    pub fn vlog_music_file(&self, id: &str, force_wav: bool) -> Result<(PathBuf, String)> {
         let row = self.reader.lock().unwrap().get_vlog(id)?;
         let Some(row) = row else {
             return Err(bad("there is no such vlog"));
@@ -316,18 +346,36 @@ impl Core {
         let Some(music) = plan.music else {
             return Err(bad("this vlog has no music"));
         };
-        let path = PathBuf::from(music);
+        let path = PathBuf::from(&music);
         if !path.is_file() {
             return Err(bad("music file not found"));
         }
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        if force_wav || ext == "wma" {
+            let meta = std::fs::metadata(&path)?;
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs());
+            let mut hash: u64 = 0xcbf29ce484222325;
+            for byte in format!("{}|{}|{}", music, meta.len(), mtime).bytes() {
+                hash ^= u64::from(byte);
+                hash = hash.wrapping_mul(0x100000001b3);
+            }
+            let cached = self.cache_dir().join("vlog_music").join(format!("{hash:016x}.wav"));
+            if !cached.is_file() {
+                film::decode_audio_to_wav(&path, &cached, &self.film_tools()).map_err(failed)?;
+            }
+            return Ok((cached, "audio/wav".to_string()));
+        }
         let mime = match ext.as_str() {
             "mp3" => "audio/mpeg",
-            "m4a" | "aac" => "audio/mp4",
+            "m4a" => "audio/mp4",
+            "aac" => "audio/aac",
             "wav" => "audio/wav",
             "flac" => "audio/flac",
             "ogg" | "opus" => "audio/ogg",
-            "wma" => "audio/x-ms-wma",
             _ => "audio/mpeg",
         };
         Ok((path, mime.to_string()))
@@ -345,12 +393,17 @@ impl Core {
             return Err(bad(format!("{} shots, but at most {MAX_SHOTS} are possible", ids.len())));
         }
         let mut items = self.items_by_id(ids.iter())?;
-        Ok(ids.iter().filter_map(|id| items.remove(id)).map(|mut m| self.shot_of(&mut m)).collect())
+        Ok(ids
+            .iter()
+            .filter_map(|id| items.remove(id))
+            .filter(|m| m.media_type != "audio")
+            .map(|mut m| self.shot_of(&mut m))
+            .collect())
     }
 
     fn shot_of(&self, item: &mut MediaItem) -> Shot {
         let (start_ms, length_ms) = if item.media_type == "video" { self.best_part(item) } else { (0, PHOTO_MS) };
-        Shot { media_id: item.id.clone(), start_ms, length_ms, caption: String::new(), sound: true }
+        Shot { media_id: item.id.clone(), start_ms, length_ms, caption: String::new(), sound: true, transition: None }
     }
 
     /// A first plan by rule: the best of it in order of time, photos three seconds, clips up to five.
@@ -369,7 +422,7 @@ impl Core {
             return Err(bad("a vlog needs photos or a period"));
         }
         let mut items = self.reader.lock().unwrap().list_media(&filter)?;
-        items.retain(|m| !m.abs_path.starts_with("r2://"));
+        items.retain(|m| !m.abs_path.starts_with("r2://") && m.media_type != "audio");
         if items.is_empty() {
             return Err(bad("there are no photos or videos on this computer to use"));
         }
@@ -419,13 +472,19 @@ impl Core {
                 problems.push(format!("{}: only in cloud storage", item.file_name));
                 continue;
             }
+            if item.media_type == "audio" {
+                problems.push(format!("{}: audio files cannot be used as video shots", item.file_name));
+                continue;
+            }
             let path = PathBuf::from(&item.abs_path);
             let source = if item.media_type == "video" {
                 Source::Clip { path, from_ms: shot.start_ms }
             } else {
                 Source::Photo { path, format: item.format.clone(), focus: faces.get(&item.id).map(|f| f.1) }
             };
-            scenes.push(Scene { source, length_ms: shot.length_ms, caption: shot.caption, sound: shot.sound });
+            let default_transition = plan.transition;
+            let transition = shot.transition.unwrap_or(default_transition).into();
+            scenes.push(Scene { source, length_ms: shot.length_ms, caption: shot.caption, sound: shot.sound, transition });
         }
         if scenes.is_empty() {
             return Err(bad(problems.into_iter().next().unwrap_or("this vlog has no shots yet".into())));
@@ -438,7 +497,6 @@ impl Core {
             subtitle: plan.subtitle,
             credit: if plan.music.is_some() { plan.music_credit } else { String::new() },
             music: plan.music.map(PathBuf::from),
-            fade: plan.transition == Transition::Fade,
         };
         Ok((film, problems))
     }
@@ -540,7 +598,7 @@ mod tests {
     use super::*;
 
     fn shot(length_ms: i64) -> Shot {
-        Shot { media_id: "a".into(), start_ms: 0, length_ms, caption: String::new(), sound: true }
+        Shot { media_id: "a".into(), start_ms: 0, length_ms, caption: String::new(), sound: true, transition: None }
     }
 
     #[test]

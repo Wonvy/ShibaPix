@@ -3,6 +3,7 @@ import type { Genre, Mood } from "./music";
 import { isTauri, isWindows } from "./platform";
 
 export type StorageKind = "local" | "nas" | "r2";
+export type MediaType = "image" | "video" | "audio";
 
 export interface StorageLocation {
   id: string;
@@ -24,7 +25,7 @@ export interface MediaItem {
   rel_path: string;
   abs_path: string;
   file_name: string;
-  media_type: "image" | "video";
+  media_type: MediaType;
   format: string;
   mime_type: string;
   size_bytes: number;
@@ -62,7 +63,7 @@ export interface MediaItem {
 export interface GridItem {
   id: string;
   file_name: string;
-  media_type: "image" | "video";
+  media_type: MediaType;
   format: string;
   width: number;
   height: number;
@@ -82,13 +83,13 @@ export interface GridItem {
 
 /** Column order of `list_media_compact` in crates/store/src/index.rs. */
 type CompactRow = [
-  string, string, 0 | 1, string, number, number, number | null, number, number, 0 | 1, 0 | 1, number | null, 0 | 1, string, number, number,
+  string, string, 0 | 1 | 2, string, number, number, number | null, number, number, 0 | 1, 0 | 1, number | null, 0 | 1, string, number, number,
 ];
 
 const fromCompact = (r: CompactRow): GridItem => ({
   id: r[0],
   file_name: r[1],
-  media_type: r[2] ? "video" : "image",
+  media_type: r[2] === 1 ? "video" : r[2] === 2 ? "audio" : "image",
   format: r[3],
   width: r[4],
   height: r[5],
@@ -125,6 +126,7 @@ export interface TrashItem {
   storage_id: string;
   storage_name: string;
   file_name: string;
+  media_type?: MediaType;
   is_video: boolean;
   size_bytes: number;
   duration_ms: number | null;
@@ -250,7 +252,7 @@ export interface TimelineBucket {
 export interface GeoMediaPoint {
   id: string;
   file_name: string;
-  media_type: "image" | "video";
+  media_type: MediaType;
   taken_at: number;
   gps_lat: number;
   gps_lon: number;
@@ -378,6 +380,7 @@ export interface SpaceStats {
   total_items: number;
   image_count: number;
   video_count: number;
+  audio_count: number;
   favorite_count: number;
   album_count: number;
   person_count: number;
@@ -495,10 +498,21 @@ export interface AiStatus {
 export interface ImportLook {
   photos: number;
   videos: number;
+  audios: number;
   bytes: number;
   /** Of these, how many are in a folder of the library already. */
   in_library: number;
 }
+
+export type VlogTransition =
+  | "fade"
+  | "cut"
+  | "fade_black"
+  | "slide_left"
+  | "slide_right"
+  | "slide_up"
+  | "wipe_left"
+  | "zoom";
 
 /** Edit plan of a vlog; the same as in crates/core/src/vlog.rs. */
 export interface VlogShot {
@@ -507,6 +521,8 @@ export interface VlogShot {
   length_ms: number;
   caption: string;
   sound: boolean;
+  /** Transition entering this shot from the previous one; omitted/null follows `VlogPlan.transition`. */
+  transition?: VlogTransition | null;
 }
 
 export interface VlogPlan {
@@ -517,7 +533,7 @@ export interface VlogPlan {
   music: string | null;
   /** Who the music is by, shown at the end. */
   music_credit: string;
-  transition: "fade" | "cut";
+  transition: VlogTransition;
   shots: VlogShot[];
 }
 
@@ -637,9 +653,13 @@ export function mapTileUrl(provider: MapTileProvider = "osm"): string {
   }
 }
 
-export function mediaUrl(mediaId: string): string {
+export function mediaUrl(mediaId: string, converted = false): string {
   if (!isTauri) return `https://picsum.photos/seed/${encodeURIComponent(mediaId)}/1600/1080`;
-  return `${schemeOrigin()}/media/${encodeURIComponent(mediaId)}${versions[mediaId] ? `?v=${versions[mediaId]}` : ""}`;
+  const params: string[] = [];
+  if (converted) params.push("converted");
+  if (versions[mediaId]) params.push(`v=${versions[mediaId]}`);
+  const qs = params.length > 0 ? `?${params.join("&")}` : "";
+  return `${schemeOrigin()}/media/${encodeURIComponent(mediaId)}${qs}`;
 }
 
 /** `converted` asks for a version that plays everywhere. */
@@ -658,8 +678,8 @@ export function vlogUrl(id: string, path: string): string {
 }
 
 /** Background music stream for a vlog draft. `path` busts browser cache when switching songs. */
-export function vlogMusicUrl(id: string, path: string): string {
-  return `${schemeOrigin()}/vlog-music/${encodeURIComponent(id)}?${encodeURIComponent(path)}`;
+export function vlogMusicUrl(id: string, path: string, opts?: { wav?: boolean }): string {
+  return `${schemeOrigin()}/vlog-music/${encodeURIComponent(id)}?p=${encodeURIComponent(path)}${opts?.wav ? "&wav=1" : ""}`;
 }
 
 export function petUrl(sightingId: string): string {
@@ -711,6 +731,7 @@ export const api = {
   photoInfo: (id: string) => rpc<PhotoInfo>("media.exif", { id }),
   categoryCounts: (storage_id?: string | null) =>
     rpc<CategoryCounts>("media.category_counts", storage_id ? { storage_id } : undefined),
+  reclassifyScreenshots: () => rpc<{ promoted: number }>("media.reclassify_screenshots"),
   getMediaDetail: (id: string) =>
     rpc<{ item: MediaItem; albums: Album[]; faces: FaceDetection[] }>("media.get", { id }),
   timelineBuckets: () => rpc<TimelineBucket[]>("media.timeline_buckets"),
@@ -972,6 +993,7 @@ function browserMockRpc(method: string, _params?: Record<string, unknown>): unkn
       total_items: 0,
       image_count: 0,
       video_count: 0,
+      audio_count: 0,
       favorite_count: 0,
       album_count: 0,
       person_count: 0,
@@ -1019,7 +1041,7 @@ function browserMockRpc(method: string, _params?: Record<string, unknown>): unkn
     return { id: "demo", version: 1, plan: _params?.plan ?? plan, media: {}, duration_ms: 8000, output_path: null, updated_at: 0 };
   }
   if (method === "import.defaults") return { dir: "D:/Photos", by_month: true };
-  if (method === "import.look") return { photos: 24, videos: 3, bytes: 812_000_000, in_library: 2 };
+  if (method === "import.look") return { photos: 24, videos: 3, audios: 2, bytes: 812_000_000, in_library: 2 };
   if (method.startsWith("lan.")) return {
     running: false, addresses: [], devices: 0, password_set: false, upload: { enabled: false, dir: null, by_month: false },
   };
@@ -1034,6 +1056,7 @@ function browserMockRpc(method: string, _params?: Record<string, unknown>): unkn
   }
   if (method === "semantic.search" || method === "semantic.similar") return [];
   if (["pets.unnamed", "pets.sightings", "pets.suggestions", "pets.in_photo"].includes(method)) return [];
+  if (method === "media.reclassify_screenshots") return { promoted: 0 };
   if (method === "settings.get" || method === "media.category_counts") return {};
   if (
     method.endsWith(".list") ||

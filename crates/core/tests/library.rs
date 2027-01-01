@@ -117,3 +117,92 @@ async fn exact_duplicates_are_found_without_hashing_everything() {
     let all = core.reader.lock().unwrap().list_media(&MediaFilter::default()).unwrap();
     assert!(all.iter().find(|m| m.file_name == "other.jpg").unwrap().sha256.is_none());
 }
+
+fn wav_recording(path: &Path, seconds: u32) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    // 16-bit mono 16kHz PCM => 32,000 bytes/sec
+    let byte_rate: u32 = 32_000;
+    let data_size: u32 = byte_rate * seconds;
+    let mut wav = Vec::with_capacity(44 + data_size as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_size).to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&16_000u32.to_le_bytes());
+    wav.extend_from_slice(&byte_rate.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_size.to_le_bytes());
+    wav.resize(44 + data_size as usize, 0);
+    std::fs::write(path, &wav).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn audio_files_are_indexed_filtered_deduped_and_skipped_by_visual_jobs() {
+    let (data, share) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let root = share.path().join("media");
+    picture(&root.join("photo.jpg"), 11);
+    wav_recording(&root.join("2026/memo.wav"), 2);
+    wav_recording(&root.join("2026/memo_copy.wav"), 2);
+
+    let core = Core::open(data.path().into()).unwrap();
+    let sid = add(&core, &root);
+    assert_eq!(core.scan_storage(&sid).await.unwrap(), 3);
+
+    // Metadata, stats, compact encoding, and type filter.
+    let audio_filter = MediaFilter { media_type: Some("audio".into()), sort: Some("name_asc".into()), ..Default::default() };
+    let audios = core.reader.lock().unwrap().list_media(&audio_filter).unwrap();
+    assert_eq!(audios.len(), 2);
+    assert_eq!(audios[0].format, "wav");
+    assert_eq!(audios[0].mime_type, "audio/wav");
+    assert_eq!(audios[0].duration_ms, Some(2_000));
+
+    let compact_raw = core.reader.lock().unwrap().list_media_compact(&audio_filter).unwrap();
+    let compact: Vec<Vec<serde_json::Value>> = serde_json::from_str(&compact_raw).unwrap();
+    assert_eq!(compact.len(), 2);
+    assert_eq!(compact[0][2], json!(2), "audio encoded as 2 in compact rows");
+
+    let stats = core.reader.lock().unwrap().space_stats(0).unwrap();
+    assert_eq!((stats.total_items, stats.image_count, stats.video_count, stats.audio_count), (3, 1, 0, 2));
+
+    // Visual background queues (thumbnails, faces, pets, semantic) must skip audio files.
+    {
+        let reader = core.reader.lock().unwrap();
+        assert_eq!(reader.count_unthumbed().unwrap(), 1);
+        assert_eq!(reader.count_face_work(&sid).unwrap(), 1);
+        assert_eq!(reader.count_pet_work().unwrap(), 1);
+        assert_eq!(reader.count_semantic_work().unwrap(), 1);
+    }
+    let worker = Arc::clone(&core);
+    tokio::task::spawn_blocking(move || while worker.warm_thumbnails().unwrap() > 0 {}).await.unwrap();
+    assert_eq!(core.reader.lock().unwrap().count_unthumbed().unwrap(), 0);
+
+    // Exact duplicate detection works for audio files too.
+    let dup_groups = core.rpc("duplicates.scan", json!({ "max_hamming": 6 })).await.unwrap();
+    assert_eq!(dup_groups.as_array().unwrap().len(), 1);
+    assert_eq!(dup_groups[0]["match_type"], "exact");
+    assert_eq!(dup_groups[0]["items"].as_array().unwrap().len(), 2);
+
+    // Compression skips audio cleanly without creating bogus image jobs.
+    let jobs = core.rpc("compress.enqueue", json!({ "media_ids": [audios[0].id] })).await.unwrap();
+    assert!(jobs.as_array().unwrap().is_empty());
+
+    // Import preview counts audios separately.
+    let look = core.look_at_import(&[root.to_string_lossy().into_owned()]).unwrap();
+    assert_eq!((look.photos, look.videos, look.audios), (1, 0, 2));
+
+    // Trash & restore preserves audio media_type cleanly.
+    let del = core.rpc("media.batch_delete", json!({ "ids": [audios[0].id], "mode": "trash" })).await.unwrap();
+    assert_eq!(del["succeeded"], 1);
+    let trash = core.rpc("trash.list", json!({ "look": false })).await.unwrap();
+    let trashed = trash["items"].as_array().unwrap();
+    assert_eq!(trashed.len(), 1);
+    assert_eq!(trashed[0]["media_type"], "audio");
+    assert_eq!(trashed[0]["is_video"], false);
+    core.rpc("trash.restore", json!({ "ids": [audios[0].id] })).await.unwrap();
+    assert_eq!(core.reader.lock().unwrap().list_media(&audio_filter).unwrap().len(), 2);
+}

@@ -381,7 +381,7 @@ pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + 
 
 async fn library(State(app): App, Query(q): Query<LibraryQuery>) -> Response {
     let filter = MediaFilter {
-        media_type: matches!(q.show.as_str(), "image" | "video").then(|| q.show.clone()),
+        media_type: matches!(q.show.as_str(), "image" | "video" | "audio").then(|| q.show.clone()),
         favorites_only: (q.show == "favorite").then_some(true),
         album_id: q.album.filter(|a| !a.is_empty()),
         ..Default::default()
@@ -433,7 +433,8 @@ async fn thumb(State(app): App, Path(id): Path<String>, Query(q): Query<ThumbQue
 
 async fn media(State(app): App, Path(id): Path<String>, request: Request) -> Response {
     let core = Arc::clone(&app.core);
-    match blocking(move || core.resolve_media_file(&id)).await {
+    let converted = request.uri().query().is_some_and(|q| q.split('&').any(|kv| kv == "converted"));
+    match blocking(move || core.resolve_media_file_with(&id, converted)).await {
         Ok((path, mime)) => serve(&path, &mime, request).await,
         Err(e) => failed(e),
     }

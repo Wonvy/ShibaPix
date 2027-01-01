@@ -151,14 +151,19 @@ impl Store {
         Ok((filter, rules))
     }
 
-    /// Number of photos in a self-filling album and its newest one.
+    /// Number of photos in a self-filling album and its newest visual cover (falling back to any item).
     pub(crate) fn fill_smart_album(&self, album: &mut Album) -> Result<()> {
         let Some(rules) = &album.rules else { return Ok(()) };
         let (sql, values) = crate::media_query("COUNT(*)", rules, None);
         album.item_count = self.conn.query_row(&sql, rusqlite::params_from_iter(values), |r| r.get(0))?;
-        let newest = MediaFilter { limit: Some(1), ..rules.clone() };
-        let (sql, values) = crate::media_query("m.id", &newest, None);
-        album.cover_media_id = self.conn.query_row(&sql, rusqlite::params_from_iter(values), |r| r.get(0)).ok();
+        let (sql, values) = crate::media_query("m.id, m.media_type, m.taken_at, m.created_at", rules, None);
+        let cover_sql = format!(
+            "SELECT id FROM ({sql}) ORDER BY (media_type = 'audio') ASC, taken_at DESC, created_at DESC LIMIT 1"
+        );
+        album.cover_media_id = self
+            .conn
+            .query_row(&cover_sql, rusqlite::params_from_iter(values), |r| r.get(0))
+            .ok();
         Ok(())
     }
 }

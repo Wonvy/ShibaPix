@@ -60,7 +60,7 @@ pub struct MediaItem {
     pub rel_path: String,
     pub abs_path: String,
     pub file_name: String,
-    /// "image" or "video"
+    /// "image", "video", or "audio"
     pub media_type: String,
     pub format: String,
     pub mime_type: String,
@@ -278,6 +278,8 @@ pub struct SpaceStats {
     pub total_items: i64,
     pub image_count: i64,
     pub video_count: i64,
+    #[serde(default)]
+    pub audio_count: i64,
     pub favorite_count: i64,
     pub album_count: i64,
     pub person_count: i64,

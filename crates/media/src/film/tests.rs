@@ -9,12 +9,12 @@ fn photo(dir: &Path, name: &str, size: (u32, u32), color: [u8; 3]) -> Scene {
     let path = dir.join(name);
     RgbImage::from_pixel(size.0, size.1, Rgb(color)).save(&path).unwrap();
     let source = Source::Photo { path, format: "png".into(), focus: None };
-    Scene { source, length_ms: 1_000, caption: String::new(), sound: true }
+    Scene { source, length_ms: 1_000, caption: String::new(), sound: true, transition: Transition::Fade }
 }
 
 fn film(scenes: Vec<Scene>) -> Film {
     let (title, subtitle) = (String::new(), String::new());
-    Film { width: 320, height: 180, scenes, title, subtitle, music: None, credit: String::new(), fade: true }
+    Film { width: 320, height: 180, scenes, title, subtitle, music: None, credit: String::new() }
 }
 
 fn close(a: &Rgb<u8>, b: [u8; 3], by: i32) -> bool {
@@ -29,13 +29,74 @@ fn can_write() -> bool {
 #[test]
 fn scenes_overlap_while_they_fade() {
     let list = places(&[2_000, 1_000, 3_000], true);
-    assert_eq!(list[0], Place { start: 0, length: 60, fade_in: 0, fade_out: 10 });
-    assert_eq!(list[1], Place { start: 50, length: 30, fade_in: 10, fade_out: 10 });
-    assert_eq!(list[2], Place { start: 70, length: 90, fade_in: 10, fade_out: 0 });
+    assert_eq!(list[0], Place { start: 0, length: 60, fade_in: 0, fade_out: 10, transition_in: Transition::Cut });
+    assert_eq!(list[1], Place { start: 50, length: 30, fade_in: 10, fade_out: 10, transition_in: Transition::Fade });
+    assert_eq!(list[2], Place { start: 70, length: 90, fade_in: 10, fade_out: 0, transition_in: Transition::Fade });
     assert_eq!(duration_ms(&[2_000, 1_000, 3_000], true), 5_333);
     assert_eq!(duration_ms(&[2_000, 1_000, 3_000], false), 6_000);
     assert_eq!(duration_ms(&[], true), 0);
     assert_eq!(places(&[0], true)[0].length, MIN_FRAMES);
+
+    // Mixed per-scene transitions: Cut has no overlap, SlideLeft overlaps.
+    let mixed = places_for(&[
+        (2_000, Transition::Fade),
+        (1_000, Transition::Cut),
+        (3_000, Transition::SlideLeft),
+    ]);
+    assert_eq!(mixed[0].fade_out, 0);
+    assert_eq!(mixed[1].start, 60);
+    assert_eq!(mixed[1].fade_out, 10);
+    assert_eq!(mixed[2].start, 80);
+    assert_eq!(mixed[2].transition_in, Transition::SlideLeft);
+    assert_eq!(
+        duration_ms_for(&[
+            (2_000, Transition::Fade),
+            (1_000, Transition::Cut),
+            (3_000, Transition::SlideLeft),
+        ]),
+        5_666
+    );
+}
+
+#[test]
+fn transition_effects_produce_expected_frames() {
+    let red = RgbImage::from_pixel(120, 80, Rgb([220, 20, 20]));
+    let blue = RgbImage::from_pixel(120, 80, Rgb([20, 40, 220]));
+
+    // Dip to black hits black at midpoint
+    let mut img = red.clone();
+    paint::transition(&mut img, &blue, Transition::FadeBlack, 0.5);
+    assert!(close(img.get_pixel(60, 40), [0, 0, 0], 2));
+
+    // Slide left puts outgoing on left and incoming on right at midpoint
+    let mut img = red.clone();
+    paint::transition(&mut img, &blue, Transition::SlideLeft, 0.5);
+    assert!(close(img.get_pixel(10, 40), [220, 20, 20], 2));
+    assert!(close(img.get_pixel(110, 40), [20, 40, 220], 2));
+
+    // Slide right puts incoming on left and outgoing on right at midpoint
+    let mut img = red.clone();
+    paint::transition(&mut img, &blue, Transition::SlideRight, 0.5);
+    assert!(close(img.get_pixel(10, 40), [20, 40, 220], 2));
+    assert!(close(img.get_pixel(110, 40), [220, 20, 20], 2));
+
+    // Slide up puts outgoing on top and incoming on bottom at midpoint
+    let mut img = red.clone();
+    paint::transition(&mut img, &blue, Transition::SlideUp, 0.5);
+    assert!(close(img.get_pixel(60, 10), [220, 20, 20], 2));
+    assert!(close(img.get_pixel(60, 70), [20, 40, 220], 2));
+
+    // Wipe left reveals incoming from the right
+    let mut img = red.clone();
+    paint::transition(&mut img, &blue, Transition::WipeLeft, 0.5);
+    assert!(close(img.get_pixel(10, 40), [220, 20, 20], 2));
+    assert!(close(img.get_pixel(110, 40), [20, 40, 220], 2));
+
+    // Cross zoom blends both at midpoint
+    let mut img = red.clone();
+    paint::transition(&mut img, &blue, Transition::Zoom, 0.5);
+    let mid = img.get_pixel(60, 40);
+    assert!(mid.0[0] > 90 && mid.0[2] > 90, "{mid:?}");
 }
 
 #[test]
@@ -61,18 +122,20 @@ fn the_credit_is_seen_at_the_end_only() {
 #[test]
 fn wide_pictures_are_cut_and_tall_ones_kept_whole() {
     let dir = tempfile::tempdir().unwrap();
-    let scenes = vec![
+    let mut scenes = vec![
         photo(dir.path(), "wide.png", (400, 300), [200, 30, 30]),
         photo(dir.path(), "tall.png", (300, 800), [30, 30, 200]),
     ];
-    let film = Film { fade: false, ..film(scenes) };
-    let first = still(&film, 500, &tools(dir.path())).unwrap();
+    scenes[1].transition = Transition::Cut;
+    let cut_film = film(scenes.clone());
+    let first = still(&cut_film, 500, &tools(dir.path())).unwrap();
     assert!(close(first.get_pixel(2, 2), [200, 30, 30], 3) && close(first.get_pixel(160, 90), [200, 30, 30], 3));
-    let second = still(&film, 1_500, &tools(dir.path())).unwrap();
+    let second = still(&cut_film, 1_500, &tools(dir.path())).unwrap();
     assert!(close(second.get_pixel(160, 90), [30, 30, 200], 3));
     assert!(close(second.get_pixel(5, 90), [16, 16, 111], 4), "a darker copy beside it: {:?}", second.get_pixel(5, 90));
     // Halfway from one to the other.
-    let soft = Film { fade: true, ..film };
+    scenes[1].transition = Transition::Fade;
+    let soft = film(scenes);
     let mixed = still(&soft, 830, &tools(dir.path())).unwrap();
     let middle = mixed.get_pixel(160, 90);
     assert!(middle.0[0] > 60 && middle.0[2] > 60, "{middle:?}");
@@ -127,8 +190,9 @@ fn writes_a_video_that_can_be_read_again() {
         length_ms: 600,
         caption: String::new(),
         sound: true,
+        transition: Transition::Cut,
     };
-    let second = Film { fade: false, ..film(vec![clip(0), clip(1_000)]) };
+    let second = film(vec![clip(0), clip(1_000)]);
     let red = still(&second, 300, &tools(dir.path())).unwrap();
     assert!(close(red.get_pixel(160, 90), [200, 40, 40], 12), "{:?}", red.get_pixel(160, 90));
     let blue = still(&second, 900, &tools(dir.path())).unwrap();
@@ -167,12 +231,12 @@ fn try_on_real_files() {
             } else {
                 Source::Photo { path: path.clone(), format: "jpeg".into(), focus: None }
             };
-            Scene { source, length_ms: 3_000, caption: name(&path), sound: true }
+            Scene { source, length_ms: 3_000, caption: name(&path), sound: true, transition: Transition::Fade }
         })
         .collect();
     let (title, subtitle) = ("京都的秋天".into(), "2026年10月3日 – 10月5日".into());
     let height: u32 = std::env::var("HEIGHT").map_or(1080, |h| h.parse().unwrap());
-    let film = Film { width: height * 16 / 9, height, scenes, title, subtitle, music: var("MUSIC"), credit: std::env::var("CREDIT").unwrap_or_default(), fade: true };
+    let film = Film { width: height * 16 / 9, height, scenes, title, subtitle, music: var("MUSIC"), credit: std::env::var("CREDIT").unwrap_or_default() };
     let (start, tools) = (std::time::Instant::now(), tools(&std::env::temp_dir()));
     let mut reel = Reel::new(&film, &tools);
     let mut nv12 = Vec::new();

@@ -130,17 +130,33 @@ export function InspectorDrawer({
             </section>
           )}
 
-          {/* Video Codec Info */}
+          {/* Video / Audio Codec Info */}
           {item.media_type === "video" && (
             <section className="space-y-1.5">
               <div className="text-[11.5px] text-fg-3">
                 {t("inspector.videoInfo")}
               </div>
               <div className="text-[12px] text-fg-2 space-y-1">
-                <div>Video: {item.video_codec ?? "—"}</div>
-                <div>Audio: {item.audio_codec ?? "—"}</div>
+                <div>{t("inspector.videoCodec")}: {item.video_codec ?? "—"}</div>
+                <div>{t("inspector.audioCodec")}: {item.audio_codec ?? "—"}</div>
                 {item.bitrate && (
-                  <div className="tabular">Bitrate: {Math.round(item.bitrate / 1000)} kbps</div>
+                  <div className="tabular">{t("inspector.bitrate")}: {Math.round(item.bitrate / 1000)} kbps</div>
+                )}
+              </div>
+            </section>
+          )}
+          {item.media_type === "audio" && (
+            <section className="space-y-1.5">
+              <div className="text-[11.5px] text-fg-3">
+                {t("inspector.audioInfo")}
+              </div>
+              <div className="text-[12px] text-fg-2 space-y-1">
+                {item.duration_ms ? (
+                  <div className="tabular">{t("inspector.duration")}: {formatDuration(item.duration_ms)}</div>
+                ) : null}
+                <div>{t("inspector.audioCodec")}: {item.audio_codec ?? item.format.toUpperCase()}</div>
+                {item.bitrate && (
+                  <div className="tabular">{t("inspector.bitrate")}: {Math.round(item.bitrate / 1000)} kbps</div>
                 )}
               </div>
             </section>
@@ -181,32 +197,34 @@ export function InspectorDrawer({
           )}
 
           {/* Detected Faces */}
-          <section className="space-y-1.5">
-            <div className="text-[11.5px] text-fg-3">
-              {t("inspector.faces")}
-            </div>
-            {detail.faces.length === 0 ? (
-              <p className="text-[12px] text-fg-3">{t("inspector.noFaces")}</p>
-            ) : (
-              <div className="flex flex-wrap gap-2">
-                {detail.faces.map((f) => (
-                  <button
-                    key={f.id}
-                    type="button"
-                    onClick={() => f.person_id && onSelectPerson(f.person_id)}
-                    className="flex items-center gap-1.5 rounded-full bg-hover py-0.5 pl-0.5 pr-2.5 text-[12px] text-fg transition-colors hover:bg-active"
-                  >
-                    <img
-                      src={faceUrl(f.id)}
-                      alt={f.person_name ?? "Face"}
-                      className="size-6 rounded-full object-cover"
-                    />
-                    <span>{f.person_name ?? "?"}</span>
-                  </button>
-                ))}
+          {item.media_type !== "audio" && (
+            <section className="space-y-1.5">
+              <div className="text-[11.5px] text-fg-3">
+                {t("inspector.faces")}
               </div>
-            )}
-          </section>
+              {detail.faces.length === 0 ? (
+                <p className="text-[12px] text-fg-3">{t("inspector.noFaces")}</p>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  {detail.faces.map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => f.person_id && onSelectPerson(f.person_id)}
+                      className="flex items-center gap-1.5 rounded-full bg-hover py-0.5 pl-0.5 pr-2.5 text-[12px] text-fg transition-colors hover:bg-active"
+                    >
+                      <img
+                        src={faceUrl(f.id)}
+                        alt={f.person_name ?? "Face"}
+                        className="size-6 rounded-full object-cover"
+                      />
+                      <span>{f.person_name ?? "?"}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
 
           {/* Pets */}
           {pets.length > 0 && (

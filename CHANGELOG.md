@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.6.4 - 2027-01-01
+
+### English
+- **High-precision chat screenshot recognition & review-before-delete**: replaced the old green-pixel heuristic with a multi-platform UI geometry detector supporting **WeChat** (light/dark, including left-only messages with no green bubbles), **QQ**, **WeCom**, **DingTalk**, **Feishu**, **iMessage / SMS**, **WhatsApp**, **Telegram**, and tall scrolling screenshots, while rejecting bills/receipts, chat lists, green buttons, and camera photos; existing libraries automatically upgrade via `CLASSIFIER_VERSION = 2`, plus an on-demand **Re-scan** button and direct **Delete selected** confirmation flow in the filter bar.
+- **Micro-card minimization & smooth wheel zoom**: lowered the gallery card size floor from `130 px` down to **`44 px`** (`44–360 px`) across Justified, Adaptive Masonry, and Uniform Grid layouts with tighter gaps and clutter-free micro-tile overlays; added **`Ctrl + Wheel`** (and trackpad pinch / slider wheel) zooming with pointer-anchored scroll preservation and an on-screen zoom readout so hundreds of screenshots can be scanned and box-selected at a glance.
+- **Audio & voice recording library support**: added full indexing, dedicated **Audio** navigation and filter views, waveform `AudioTile` cards across the grid, duplicates, trash, map, and LAN mobile view, and a built-in `AudioPlayer` with interactive waveform scrubber, playback speed, ±10 s skip, volume/mute controls, and cached AAC fallback playback for non-web-native audio formats (e.g. WMA, AMR, FLAC).
+- **Vlog multi-transition engine & per-shot overrides**: expanded Vlog transitions to 8 styles (**Crossfade**, **Cut**, **Fade to black**, **Slide left / right / up**, **Wipe left**, **Cross zoom**) with per-shot transition overrides, live transition preview, **Apply to all clips**, and cached WAV fallback decoding for background music preview.
+- **Interactive Timeline Scrubber**: added a proportional right-edge year/month scrubber rail (`TimelineScrubber`) with collision-free year labels and smooth drag-to-jump scrolling.
+
+### 中文
+- **高精度聊天记录截图识别与「先筛选、确认后删除」闭环**：用多平台对话版式几何检测引擎替代原单色占比判断，精准识别**微信**（浅/深色及仅对方发消息无绿气泡）、**QQ、企业微信、钉钉、飞书、iMessage/短信、WhatsApp、Telegram** 与长截屏，有效排除支付账单、聊天首页列表、绿按钮页面及真实相机照片；旧库启动时自动重算升级，筛选条新增**「重新识别」**与**「删除所选」**确认入口。
+- **列表支持卡片最小化与滚轮缩放**：卡片最小尺寸由 `130 px` 下探至 **`44 px`**（支持 `44–360 px` 全范围），自适应行、瀑布流与统一网格全面解除最小像素限制并在超密视图下自动精简角标与间距；列表内支持 **`Ctrl + 滚轮`**（及触控板双指捏合 / 滑块滚轮）以鼠标位置为锚点平滑缩放，一屏可快速扫视上百张截图并拖动框选清理。
+- **音频与录音完整管理播放**：支持常见音频/录音文件扫描入库与独立「音频」导航/筛选视图，全视图（时间轴、重复项、回收站、地图、手机访问）展示波形卡片，内置支持波形拖动、倍速、快进/快退 10 秒、音量控制的音频播放器，并为浏览器不支持的格式（如 WMA/AMR/FLAC）提供自动转码缓存播放。
+- **Vlog 多样化转场与分镜头自定义**：新增 8 种转场效果（交叉叠化、直接切换、黑场过渡、向左/右/上推入、向左擦除、缩放叠化），支持按单镜头单独设置转场、一键应用全部片段、转场实时预览，以及背景音乐（含 WMA）自动 WAV 预览解码。
+- **时间轴右侧年份/月份快滑导轨**：新增按比例映射且标签防碰撞的交互式时间轴快滑条，支持按住拖拽直达任意年月。
+
 ## 0.6.3 - 2027-01-01
 
 ### English

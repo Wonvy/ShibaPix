@@ -98,18 +98,31 @@ impl Store {
         Ok(())
     }
 
-    /// Oldest first.
+    /// Oldest first. Only visual items (photos and videos) become moments.
     pub fn moments(&self, filter: &MediaFilter) -> Result<Vec<Moment>> {
         let (filter, rules) = self.resolve_album(filter)?;
         let filter = MediaFilter { limit: None, offset: None, sort: Some("taken_asc".into()), ..filter };
-        let cols = "m.id, m.taken_at, m.media_type = 'video', m.is_favorite <> 0 OR m.rating >= 4, m.gps_lat, m.gps_lon";
+        let cols = "m.id, m.taken_at, m.media_type, m.is_favorite <> 0 OR m.rating >= 4, m.gps_lat, m.gps_lon";
         let (sql, values) = crate::media_query(cols, &filter, rules.as_ref());
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(values), |r| {
+            let media_type: String = r.get(2)?;
             let (lat, lon): (Option<f64>, Option<f64>) = (r.get(4)?, r.get(5)?);
-            Ok(Moment { id: r.get(0)?, taken_at: r.get(1)?, is_video: r.get(2)?, liked: r.get(3)?, place: lat.zip(lon) })
+            Ok((
+                media_type,
+                Moment { id: r.get(0)?, taken_at: r.get(1)?, is_video: false, liked: r.get(3)?, place: lat.zip(lon) },
+            ))
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut out = Vec::new();
+        for row in rows {
+            let (media_type, mut moment) = row?;
+            if media_type == "audio" {
+                continue;
+            }
+            moment.is_video = media_type == "video";
+            out.push(moment);
+        }
+        Ok(out)
     }
 
     /// How many faces a photo has, and the middle of the largest, as parts of width and height.

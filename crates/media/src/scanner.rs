@@ -45,6 +45,19 @@ pub fn classify_extension(ext: &str) -> Option<(&'static str, &'static str, &'st
         "avi" => Some(("video", "avi", "video/x-msvideo")),
         "3gp" => Some(("video", "3gp", "video/3gpp")),
         "mts" | "m2ts" => Some(("video", "mts", "video/mp2t")),
+        "mp3" => Some(("audio", "mp3", "audio/mpeg")),
+        "m4a" | "m4b" => Some(("audio", "m4a", "audio/mp4")),
+        "aac" => Some(("audio", "aac", "audio/aac")),
+        "wav" => Some(("audio", "wav", "audio/wav")),
+        "flac" => Some(("audio", "flac", "audio/flac")),
+        "ogg" | "oga" => Some(("audio", "ogg", "audio/ogg")),
+        "opus" => Some(("audio", "opus", "audio/ogg")),
+        "amr" => Some(("audio", "amr", "audio/amr")),
+        "wma" => Some(("audio", "wma", "audio/x-ms-wma")),
+        "aif" | "aiff" => Some(("audio", "aiff", "audio/aiff")),
+        "caf" => Some(("audio", "caf", "audio/x-caf")),
+        "mka" => Some(("audio", "mka", "audio/x-matroska")),
+        "3ga" => Some(("audio", "3ga", "audio/3gpp")),
         _ => None,
     }
 }
@@ -433,9 +446,16 @@ pub(crate) fn probe_video(path: &Path, custom_ffmpeg: Option<&str>) -> VideoMeta
             meta.bitrate = Some(br);
         }
         if let Some(tags) = fmt.get("tags") {
-            if let Some(ct) = tags.get("creation_time").and_then(|v| v.as_str()) {
+            let ct = tags
+                .get("creation_time")
+                .or_else(|| tags.get("date"))
+                .or_else(|| tags.get("DATE"))
+                .and_then(|v| v.as_str());
+            if let Some(ct) = ct {
                 if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(ct) {
                     meta.taken_at = Some(dt.timestamp());
+                } else if let Some(ts) = parse_exif_datetime(ct) {
+                    meta.taken_at = Some(ts);
                 }
             }
             let loc_str = tags
@@ -486,6 +506,53 @@ pub fn compute_dhash_from_image(img: &image::DynamicImage) -> String {
     format!("{hash:016x}")
 }
 
+/// Read duration and bitrate from a standard RIFF WAVE header without needing external tools.
+fn probe_wav_header(path: &Path) -> Option<(i64, i64)> {
+    use std::io::{Seek, SeekFrom};
+    let mut f = File::open(path).ok()?;
+    let mut riff = [0u8; 12];
+    f.read_exact(&mut riff).ok()?;
+    if &riff[0..4] != b"RIFF" || &riff[8..12] != b"WAVE" {
+        return None;
+    }
+    let mut byte_rate: Option<u32> = None;
+    let mut data_size: Option<u32> = None;
+    let mut hdr = [0u8; 8];
+    for _ in 0..64 {
+        if f.read_exact(&mut hdr).is_err() {
+            break;
+        }
+        let id = &hdr[0..4];
+        let size = u32::from_le_bytes(hdr[4..8].try_into().ok()?);
+        if id == b"fmt " && size >= 12 {
+            let mut fmt_buf = [0u8; 12];
+            f.read_exact(&mut fmt_buf).ok()?;
+            byte_rate = Some(u32::from_le_bytes(fmt_buf[8..12].try_into().ok()?));
+            let remain = i64::from(size - 12) + i64::from(size & 1);
+            if remain > 0 {
+                f.seek(SeekFrom::Current(remain)).ok()?;
+            }
+        } else if id == b"data" {
+            data_size = Some(size);
+            if byte_rate.is_some() {
+                break;
+            }
+            let skip = i64::from(size) + i64::from(size & 1);
+            f.seek(SeekFrom::Current(skip)).ok()?;
+        } else {
+            let skip = i64::from(size) + i64::from(size & 1);
+            f.seek(SeekFrom::Current(skip)).ok()?;
+        }
+        if byte_rate.is_some() && data_size.is_some() {
+            break;
+        }
+    }
+    let br = byte_rate.filter(|&b| b > 0)?;
+    let ds = data_size.filter(|&d| d > 0)?;
+    let duration_ms = ((u64::from(ds) * 1000) / u64::from(br)) as i64;
+    Some((duration_ms, i64::from(br) * 8))
+}
+
 /// Read what the library shows about a file: dimensions, date, camera, position.
 /// Fails only if the file cannot be opened, so the caller can tell a broken file from an offline NAS.
 pub fn read_metadata(file: &PendingFile, custom_ffmpeg: Option<&str>) -> std::io::Result<MetaUpdate> {
@@ -525,6 +592,36 @@ pub fn read_metadata(file: &PendingFile, custom_ffmpeg: Option<&str>) -> std::io
         out.focal_length = info.focal_length;
         out.gps_lat = info.gps_lat;
         out.gps_lon = info.gps_lon;
+    } else if file.media_type == "audio" {
+        File::open(path)?;
+        let vm = probe_video(path, custom_ffmpeg);
+        out.duration_ms = vm.duration_ms;
+        out.audio_codec = vm.audio_codec;
+        out.bitrate = vm.bitrate;
+        out.taken_at = vm.taken_at.unwrap_or(file.modified_at);
+        out.gps_lat = vm.gps_lat;
+        out.gps_lon = vm.gps_lon;
+        if out.duration_ms.is_none() {
+            if let Some(facts) = crate::video::system_audio_facts(path) {
+                out.duration_ms = Some(facts.duration_ms);
+                if out.bitrate.is_none() {
+                    out.bitrate = facts.bitrate;
+                }
+            }
+        }
+        if out.duration_ms.is_none() && file.format == "wav" {
+            if let Some((dur_ms, br)) = probe_wav_header(path) {
+                out.duration_ms = Some(dur_ms);
+                if out.bitrate.is_none() {
+                    out.bitrate = Some(br);
+                }
+                if out.audio_codec.is_none() {
+                    out.audio_codec = Some("PCM".into());
+                }
+            }
+        }
+        out.category = String::new();
+        return Ok(out);
     } else {
         File::open(path)?;
         let vm = probe_video(path, custom_ffmpeg);
@@ -544,4 +641,49 @@ pub fn read_metadata(file: &PendingFile, custom_ffmpeg: Option<&str>) -> std::io
     let has_camera = out.camera_make.is_some() || out.camera_model.is_some();
     out.category = classify_source(&file.rel_path, &file.format, out.width, out.height, has_camera).into();
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_audio_extensions() {
+        assert_eq!(classify_extension("mp3"), Some(("audio", "mp3", "audio/mpeg")));
+        assert_eq!(classify_extension("M4A"), Some(("audio", "m4a", "audio/mp4")));
+        assert_eq!(classify_extension("wav"), Some(("audio", "wav", "audio/wav")));
+        assert_eq!(classify_extension("flac"), Some(("audio", "flac", "audio/flac")));
+        assert_eq!(classify_extension("ogg"), Some(("audio", "ogg", "audio/ogg")));
+        assert_eq!(classify_extension("opus"), Some(("audio", "opus", "audio/ogg")));
+        assert_eq!(classify_extension("aac"), Some(("audio", "aac", "audio/aac")));
+        assert_eq!(classify_extension("amr"), Some(("audio", "amr", "audio/amr")));
+        assert_eq!(classify_extension("wma"), Some(("audio", "wma", "audio/x-ms-wma")));
+        assert_eq!(classify_extension("aiff"), Some(("audio", "aiff", "audio/aiff")));
+        assert_eq!(classify_extension("caf"), Some(("audio", "caf", "audio/x-caf")));
+        assert_eq!(classify_extension("3ga"), Some(("audio", "3ga", "audio/3gpp")));
+    }
+
+    #[test]
+    fn probes_wav_header_duration_without_ffmpeg() {
+        let f = tempfile::NamedTempFile::with_suffix(".wav").unwrap();
+        // 16-bit mono 16kHz PCM => 32,000 bytes/sec => 2.5 seconds = 80,000 bytes of data
+        let byte_rate: u32 = 32_000;
+        let data_size: u32 = 80_000;
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_size).to_le_bytes());
+        wav.extend_from_slice(b"WAVE");
+        wav.extend_from_slice(b"fmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+        wav.extend_from_slice(&16_000u32.to_le_bytes()); // sample rate
+        wav.extend_from_slice(&byte_rate.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes()); // block align
+        wav.extend_from_slice(&16u16.to_le_bytes()); // bits/sample
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_size.to_le_bytes());
+        std::fs::write(f.path(), &wav).unwrap();
+        assert_eq!(probe_wav_header(f.path()), Some((2_500, 256_000)));
+    }
 }

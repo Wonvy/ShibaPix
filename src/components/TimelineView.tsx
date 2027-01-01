@@ -1,6 +1,7 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ArrowRightLeft,
+  AudioLines,
   CalendarDays,
   Check,
   CheckSquare,
@@ -21,6 +22,7 @@ import {
   Minimize2,
   Pencil,
   Play,
+  RefreshCw,
   SlidersHorizontal,
   Sparkles,
   Star,
@@ -30,13 +32,13 @@ import {
   UserRoundPen,
   X,
 } from "lucide-react";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type Album, api, type GridItem, type Person, thumbUrl } from "../lib/api";
 import { groupMediaByDay } from "../lib/format";
 import {
   computeMasonryLayout,
   computeUniformGridCell,
-  GRID_GAP,
+  gridGapForSize,
   type MasonryLayout,
   visibleMasonryCards,
 } from "../lib/gridLayout";
@@ -44,9 +46,12 @@ import { useLang, useT } from "../lib/i18n";
 import { dayStart, dayValue } from "../lib/filters";
 import { type Memory, onThisDay } from "../lib/memories";
 import { dragOut, formatDuration, formatSize, revealInDir } from "../lib/platform";
+import { formatYearMonth, type MonthAnchor } from "../lib/timelineScrubber";
 import { toast } from "./Toast";
-import { type GridFit, useUi } from "../lib/store";
+import { AudioTile } from "./AudioCard";
+import { clampGridSize, type GridFit, stepGridSize, useUi } from "../lib/store";
 import { TagManager } from "./TagEditor";
+import { TimelineScrubber } from "./TimelineScrubber";
 import { Button, ContextItem, ContextMenu, ContextSeparator, cx, EmptyState, IconButton, isPageShortcut, StarRating } from "./ui";
 
 interface TimelineViewProps {
@@ -84,10 +89,8 @@ type VirtualRow =
       layout: MasonryLayout<GridItem>;
     };
 
-const GAP = GRID_GAP;
 const MEMORIES_HEIGHT = 168;
 const MASONRY_SCROLL_BAND = 160;
-const MASONRY_OVERSCAN = 640;
 const pad = (n: number) => String(n).padStart(2, "0");
 
 export const TimelineView = memo(function TimelineView({
@@ -149,6 +152,11 @@ export const TimelineView = memo(function TimelineView({
   const [masonryScrollTop, setMasonryScrollTop] = useState(0);
   const lastClickedRef = useRef<string | null>(null);
   const [menuItem, setMenuItem] = useState<GridItem | null>(null);
+  const [reclassifying, setReclassifying] = useState(false);
+  const [zoomHud, setZoomHud] = useState<number | null>(null);
+  const zoomHudTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const zoomAnchorRef = useRef<{ ratio: number; pointerY: number } | null>(null);
+  const wheelAccumRef = useRef(0);
   const [marquee, setMarquee] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
   const marqueeRef = useRef<{
     startX: number;
@@ -157,6 +165,70 @@ export const TimelineView = memo(function TimelineView({
     baseSelected: Set<string>;
   } | null>(null);
   const suppressClickRef = useRef(false);
+
+  const gap = gridGapForSize(gridSize);
+  const masonryOverscan = gridSize < 96 ? 320 : 640;
+  const hasItems = items.length > 0;
+
+  const showZoomHud = useCallback((size: number) => {
+    setZoomHud(size);
+    if (zoomHudTimerRef.current) clearTimeout(zoomHudTimerRef.current);
+    zoomHudTimerRef.current = setTimeout(() => setZoomHud(null), 900);
+  }, []);
+
+  useEffect(() => () => void (zoomHudTimerRef.current && clearTimeout(zoomHudTimerRef.current)), []);
+
+  // Ctrl/Cmd + Wheel (and trackpad pinch) smoothly zooms gallery cards down to micro size (44px)
+  // while keeping the photos under the pointer anchored in place.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+      const cur = useUi.getState().gridSize;
+      let next: number;
+      if (Math.abs(e.deltaY) >= 40) {
+        wheelAccumRef.current = 0;
+        next = stepGridSize(cur, e.deltaY < 0 ? 1 : -1);
+      } else {
+        wheelAccumRef.current += e.deltaY;
+        if (Math.abs(wheelAccumRef.current) < 6) return;
+        const scale = Math.exp(-wheelAccumRef.current * 0.008);
+        wheelAccumRef.current = 0;
+        const scaled = clampGridSize(cur * scale);
+        next = scaled === cur ? clampGridSize(cur + (e.deltaY < 0 ? 2 : -2)) : scaled;
+      }
+      if (next === cur) {
+        showZoomHud(cur);
+        return;
+      }
+      const rect = el.getBoundingClientRect();
+      const pointerY = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+      const totalH = Math.max(1, el.scrollHeight);
+      zoomAnchorRef.current = {
+        ratio: (el.scrollTop + pointerY) / totalH,
+        pointerY,
+      };
+      useUi.getState().setGridSize(next);
+      showZoomHud(next);
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [hasItems, showZoomHud]);
+
+  const handleReclassify = async () => {
+    if (reclassifying) return;
+    setReclassifying(true);
+    try {
+      const res = await api.reclassifyScreenshots();
+      toast(t("category.reclassified", { n: res.promoted }));
+    } catch (err) {
+      toast(String(err), "error");
+    } finally {
+      setReclassifying(false);
+    }
+  };
 
   // Reset layout override whenever the category filter changes (category views default to flat grid for fast cleanup).
   useEffect(() => {
@@ -208,28 +280,37 @@ export const TimelineView = memo(function TimelineView({
   const memories = useMemo(() => (wholeLibrary && !filtered ? onThisDay(items, new Date()) : []), [items, wholeLibrary, filtered]);
 
   // Compute virtualized justified / square rows (either flat dense grid or grouped by day)
-  const { rows, monthAnchors } = useMemo(() => {
+  const { rows, monthAnchors, totalContentHeight } = useMemo(() => {
     const out: VirtualRow[] = [];
-    const anchors: { label: string; year: number; month: number; rowIndex: number }[] = [];
+    const anchors: MonthAnchor[] = [];
     const seenYm = new Set<string>();
     const availW = Math.max(300, containerWidth);
+    let cursorY = 0;
+
+    const pushRow = (row: VirtualRow) => {
+      out.push(row);
+      if (row.kind === "memories") cursorY += MEMORIES_HEIGHT;
+      else if (row.kind === "header") cursorY += 42;
+      else if (row.kind === "masonry") cursorY += row.layout.height;
+      else cursorY += row.height;
+    };
 
     const appendItemRows = (bucketKey: string, list: GridItem[]) => {
       if (gridMode === "masonry") {
         if (list.length === 0) return;
-        out.push({
+        pushRow({
           kind: "masonry",
           key: `masonry:${bucketKey}`,
-          layout: computeMasonryLayout(list, availW, gridSize, GAP),
+          layout: computeMasonryLayout(list, availW, gridSize, gap),
         });
       } else if (gridMode === "square") {
-        const { cols, cellW, cellH } = computeUniformGridCell(availW, gridSize, gridAspect, GAP);
+        const { cols, cellW, cellH } = computeUniformGridCell(availW, gridSize, gridAspect, gap);
         for (let i = 0; i < list.length; i += cols) {
           const slice = list.slice(i, i + cols);
-          out.push({
+          pushRow({
             kind: "photos",
             key: `row:${bucketKey}:${i}`,
-            height: cellH + GAP,
+            height: cellH + gap,
             cells: slice.map((item) => ({ item, width: cellW, height: cellH })),
           });
         }
@@ -238,21 +319,23 @@ export const TimelineView = memo(function TimelineView({
         let current: { item: GridItem; ar: number }[] = [];
         let arSum = 0;
         const targetH = gridSize;
+        const minRowH = Math.min(targetH, 36);
+        const minCellW = Math.min(Math.round(targetH * 0.55), 24);
 
         const flushRow = (isLast: boolean, rowIdx: number) => {
           if (current.length === 0) return;
-          const totalGap = GAP * (current.length - 1);
+          const totalGap = gap * (current.length - 1);
           const rawH = (availW - totalGap) / arSum;
           const h = isLast
-            ? Math.min(targetH, Math.round(rawH))
-            : Math.max(110, Math.min(targetH * 1.45, Math.round(rawH)));
-          out.push({
+            ? Math.max(minRowH, Math.min(targetH, Math.round(rawH)))
+            : Math.max(minRowH, Math.min(targetH * 1.45, Math.round(rawH)));
+          pushRow({
             kind: "photos",
             key: `jrow:${bucketKey}:${rowIdx}`,
-            height: h + GAP,
+            height: h + gap,
             cells: current.map(({ item, ar }) => ({
               item,
-              width: Math.max(64, Math.round(h * ar)),
+              width: Math.max(minCellW, Math.round(h * ar)),
               height: h,
             })),
           });
@@ -268,7 +351,7 @@ export const TimelineView = memo(function TimelineView({
               : 1.33;
           current.push({ item, ar });
           arSum += ar;
-          if (arSum * targetH + GAP * (current.length - 1) >= availW) {
+          if (arSum * targetH + gap * (current.length - 1) >= availW) {
             flushRow(false, rowIdx++);
           }
         }
@@ -278,24 +361,25 @@ export const TimelineView = memo(function TimelineView({
 
     if (isFlat) {
       appendItemRows("flat", items);
-      return { rows: out, monthAnchors: anchors };
+      return { rows: out, monthAnchors: anchors, totalContentHeight: cursorY };
     }
 
     const groups = groupMediaByDay(items, lang);
-    if (memories.length > 0) out.push({ kind: "memories", key: "memories", memories });
+    if (memories.length > 0) pushRow({ kind: "memories", key: "memories", memories });
 
     for (const g of groups) {
       const ymKey = `${g.year}-${g.month}`;
       if (!seenYm.has(ymKey)) {
         seenYm.add(ymKey);
         anchors.push({
-          label: `${g.year}/${String(g.month).padStart(2, "0")}`,
+          label: formatYearMonth(g.year, g.month),
           year: g.year,
           month: g.month,
           rowIndex: out.length,
+          offsetPx: cursorY,
         });
       }
-      out.push({
+      pushRow({
         kind: "header",
         key: `hdr:${g.key}`,
         label: g.label,
@@ -305,8 +389,11 @@ export const TimelineView = memo(function TimelineView({
       });
       appendItemRows(g.key, g.items);
     }
-    return { rows: out, monthAnchors: anchors };
-  }, [items, memories, lang, containerWidth, gridMode, gridAspect, gridSize, isFlat]);
+    return { rows: out, monthAnchors: anchors, totalContentHeight: cursorY };
+  }, [items, memories, lang, containerWidth, gridMode, gridAspect, gridSize, gap, isFlat]);
+
+  const showScrubber =
+    monthAnchors.length > 1 || (monthAnchors.length === 1 && totalContentHeight > viewportHeight * 1.4);
 
   const virtualizer = useVirtualizer({
     count: rows.length,
@@ -316,7 +403,7 @@ export const TimelineView = memo(function TimelineView({
       if (r?.kind === "memories") return MEMORIES_HEIGHT;
       if (r?.kind === "header") return 42;
       if (r?.kind === "masonry") return r.layout.height;
-      return r?.height ?? gridSize + GAP;
+      return r?.height ?? gridSize + gap;
     },
     overscan: 6,
   });
@@ -383,7 +470,9 @@ export const TimelineView = memo(function TimelineView({
       } else if (key === "i") {
         ui.setInspectorOpen(!ui.inspectorOpen);
       } else if (key === "+" || key === "=" || key === "-") {
-        ui.setGridSize(Math.max(130, Math.min(320, ui.gridSize + (key === "-" ? -20 : 20))));
+        const next = stepGridSize(ui.gridSize, key === "-" ? -1 : 1);
+        ui.setGridSize(next);
+        showZoomHud(next);
       } else if (key === "escape") {
         if (ui.selectedIds.length === 0) return;
         clearSelection();
@@ -394,12 +483,23 @@ export const TimelineView = memo(function TimelineView({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [items, openLightbox, setSelectedIds, clearSelection]);
+  }, [items, openLightbox, setSelectedIds, clearSelection, showZoomHud]);
 
-  // Row heights depend on container width and grid size; drop cached sizes when the layout changes.
-  useEffect(() => {
+  // Row heights depend on container width and grid size; drop cached sizes and preserve scroll anchor on zoom.
+  useLayoutEffect(() => {
     virtualizer.measure();
-  }, [rows, virtualizer]);
+    const anchor = zoomAnchorRef.current;
+    const el = scrollRef.current;
+    if (anchor && el) {
+      zoomAnchorRef.current = null;
+      const nextTotal = Math.max(1, virtualizer.getTotalSize());
+      const nextTop = Math.max(0, anchor.ratio * nextTotal - anchor.pointerY);
+      el.scrollTop = nextTop;
+      if (gridMode === "masonry") {
+        setMasonryScrollTop(Math.floor(nextTop / MASONRY_SCROLL_BAND) * MASONRY_SCROLL_BAND);
+      }
+    }
+  }, [rows, virtualizer, gridMode]);
 
   const handleTileClick = (e: React.MouseEvent, item: GridItem) => {
     if (suppressClickRef.current) {
@@ -469,7 +569,7 @@ export const TimelineView = memo(function TimelineView({
       <ContextItem onSelect={() => onBatchAction("album", targetIds)}>
         <FolderHeart size={14} /> {t("batch.addToAlbum")}
       </ContextItem>
-      {canEditManualAlbum && onSetAlbumCover && (
+      {canEditManualAlbum && onSetAlbumCover && menuItem.media_type !== "audio" && (
         <ContextItem onSelect={() => onSetAlbumCover(menuItem.id)}>
           <ImageIcon size={14} /> {t("albums.setCover")}
         </ContextItem>
@@ -489,7 +589,7 @@ export const TimelineView = memo(function TimelineView({
           <UserMinus size={14} /> {t("people.notThisPerson")}
         </ContextItem>
       )}
-      {onFindSimilar && (
+      {onFindSimilar && menuItem.media_type !== "audio" && (
         <ContextItem onSelect={() => onFindSimilar(menuItem.id)}>
           <Sparkles size={14} /> {t("semantic.findSimilar")}
         </ContextItem>
@@ -502,16 +602,22 @@ export const TimelineView = memo(function TimelineView({
           <SlidersHorizontal size={14} /> {t("edit.title")}
         </ContextItem>
       )}
-      <ContextItem onSelect={() => onOpenStudio(targetIds)}>
-        <ImagePlus size={14} /> {t("studio.open")}
-      </ContextItem>
+      {menuItem.media_type !== "audio" && (
+        <ContextItem onSelect={() => onOpenStudio(targetIds)}>
+          <ImagePlus size={14} /> {t("studio.open")}
+        </ContextItem>
+      )}
       <ContextSeparator />
-      <ContextItem onSelect={() => onBatchAction("vlog", targetIds)}>
-        <Clapperboard size={14} /> {t("vlog.batch")}
-      </ContextItem>
-      <ContextItem onSelect={() => onBatchAction("compress", targetIds)}>
-        <Minimize2 size={14} /> {t("batch.compress")}
-      </ContextItem>
+      {menuItem.media_type !== "audio" && (
+        <ContextItem onSelect={() => onBatchAction("vlog", targetIds)}>
+          <Clapperboard size={14} /> {t("vlog.batch")}
+        </ContextItem>
+      )}
+      {menuItem.media_type !== "audio" && (
+        <ContextItem onSelect={() => onBatchAction("compress", targetIds)}>
+          <Minimize2 size={14} /> {t("batch.compress")}
+        </ContextItem>
+      )}
       <ContextItem onSelect={() => onBatchAction("transfer", targetIds)}>
         <ArrowRightLeft size={14} /> {t("batch.transfer")}
       </ContextItem>
@@ -579,6 +685,17 @@ export const TimelineView = memo(function TimelineView({
             {quickSelect ? t("timeline.quickSelectHint") : categoryFilter !== "all" ? t("category.hint") : ""}
           </span>
           {more.tag && <TagManager tag={more.tag} />}
+          {(categoryFilter === "screenshot" || categoryFilter === "chat_screenshot") && (
+            <Button
+              size="sm"
+              variant="secondary"
+              busy={reclassifying}
+              onClick={() => void handleReclassify()}
+            >
+              {!reclassifying && <RefreshCw size={12.5} />}
+              {t("category.reclassify")}
+            </Button>
+          )}
           <Button
             size="sm"
             variant="secondary"
@@ -606,6 +723,16 @@ export const TimelineView = memo(function TimelineView({
               onClick={() => setSelectedIds(items.filter((m) => !selectedSet.has(m.id)).map((m) => m.id))}
             >
               {t("timeline.invertSelect")}
+            </Button>
+          )}
+          {selectedIds.length > 0 && (
+            <Button
+              size="sm"
+              variant="danger"
+              onClick={() => onBatchAction("delete", selectedIds)}
+            >
+              <Trash2 size={13} />
+              {t("category.deleteSelected", { n: selectedIds.length })}
             </Button>
           )}
           <Button size="sm" variant="ghost" onClick={clearFilters}>
@@ -649,7 +776,11 @@ export const TimelineView = memo(function TimelineView({
       <ContextMenu items={contextMenu}>
       <div
         ref={scrollRef}
-        className={cx("relative min-h-0 flex-1 overflow-y-auto px-6 pb-24", quickSelect && "select-none")}
+        className={cx(
+          "relative min-h-0 flex-1 overflow-y-auto pb-24",
+          showScrubber ? "no-scrollbar pl-6 pr-16" : "px-6",
+          quickSelect && "select-none",
+        )}
         onPointerDown={(e) => {
           if (e.button !== 0) return;
           if ((e.target as HTMLElement).closest("button")) return;
@@ -796,8 +927,8 @@ export const TimelineView = memo(function TimelineView({
             }
 
             if (row.kind === "masonry") {
-              const viewTop = masonryScrollTop - vRow.start - MASONRY_OVERSCAN;
-              const viewBottom = masonryScrollTop + viewportHeight - vRow.start + MASONRY_OVERSCAN;
+              const viewTop = masonryScrollTop - vRow.start - masonryOverscan;
+              const viewBottom = masonryScrollTop + viewportHeight - vRow.start + masonryOverscan;
               const visible = visibleMasonryCards(row.layout, viewTop, viewBottom);
               return (
                 <div
@@ -841,7 +972,7 @@ export const TimelineView = memo(function TimelineView({
                   width: "100%",
                   height: vRow.size,
                   transform: `translateY(${vRow.start}px)`,
-                  gap: GAP,
+                  gap,
                 }}
                 className="flex items-start"
               >
@@ -878,30 +1009,22 @@ export const TimelineView = memo(function TimelineView({
       </ContextMenu>
 
       {/* Right-Edge Interactive Timeline Scrubber */}
-      {monthAnchors.length > 1 && (
-        <div className="no-scrollbar flex w-10 shrink-0 flex-col items-center justify-center gap-1 overflow-y-auto py-3">
-          {monthAnchors.map((a, idx) => {
-            const showYear = idx === 0 || monthAnchors[idx - 1]?.year !== a.year;
-            // Many years: every year stays reachable, months are thinned out.
-            if (!showYear && idx % Math.ceil(monthAnchors.length / 36) !== 0) return null;
-            return (
-              <button
-                key={a.label}
-                type="button"
-                title={a.label}
-                onClick={() => virtualizer.scrollToIndex(a.rowIndex, { align: "start" })}
-                className="group flex flex-col items-center rounded px-1 py-0.5 text-[10px] text-fg-3 transition-colors hover:text-accent"
-              >
-                {showYear ? (
-                  <span className="tabular font-semibold text-fg-2 group-hover:text-accent">
-                    {a.year}
-                  </span>
-                ) : (
-                  <span className="size-1 rounded-full bg-fg-4 group-hover:bg-accent" />
-                )}
-              </button>
-            );
-          })}
+      {showScrubber && (
+        <TimelineScrubber
+          anchors={monthAnchors}
+          totalHeight={totalContentHeight}
+          scrollRef={scrollRef}
+          onJumpToRow={(rowIndex) => virtualizer.scrollToIndex(rowIndex, { align: "start" })}
+        />
+      )}
+
+      {/* Ephemeral Zoom Indicator during Ctrl+Wheel / +/- card scaling */}
+      {zoomHud !== null && (
+        <div
+          aria-live="polite"
+          className="anim-fade glass-bar pointer-events-none fixed bottom-5 right-6 z-40 rounded-full px-3 py-1 tabular text-[12px] font-medium text-fg shadow-pop"
+        >
+          {zoomHud}px
         </div>
       )}
 
@@ -1021,6 +1144,10 @@ const Tile = memo(function Tile({
   fit: GridFit;
   actions: TileActions;
 }) {
+  const minEdge = Math.min(width, height);
+  const micro = minEdge < 64;
+  const dense = minEdge < 92;
+
   return (
     <div
       data-media-id={item.id}
@@ -1029,16 +1156,19 @@ const Tile = memo(function Tile({
       onClick={(e) => actions.click(e, item)}
       onDoubleClick={() => actions.open(item.id)}
       className={cx(
-        "photo-tile group shrink-0 overflow-hidden rounded-[6px]",
+        "photo-tile group shrink-0 overflow-hidden",
+        micro ? "rounded-[3px]" : dense ? "rounded-[4px]" : "rounded-[6px]",
         x !== undefined ? "absolute" : "relative",
         fit === "contain" ? "bg-hover/75" : "bg-surface",
         selected && "ring-2 ring-accent",
       )}
     >
-      <Thumb item={item} sharp={sharp} fit={fit} />
+      <Thumb item={item} sharp={sharp} fit={fit} dense={dense} micro={micro} />
 
       {/* Subtle hover scrim */}
-      <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/30 via-transparent to-black/20 opacity-0 transition-opacity group-hover:opacity-100" />
+      {item.media_type !== "audio" && !micro && (
+        <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/30 via-transparent to-black/20 opacity-0 transition-opacity group-hover:opacity-100" />
+      )}
 
       {/* Selection checkbox */}
       <button
@@ -1048,66 +1178,113 @@ const Tile = memo(function Tile({
           actions.toggle(item.id);
         }}
         className={cx(
-          "absolute left-2 top-2 flex size-5 items-center justify-center rounded-full border transition-all",
+          "absolute flex items-center justify-center rounded-full border transition-all",
+          micro ? "left-1 top-1 size-3.5" : dense ? "left-1.5 top-1.5 size-4" : "left-2 top-2 size-5",
           selected
             ? "border-accent bg-accent text-white opacity-100 shadow"
-            : showCheckbox
-              ? "border-white/85 bg-black/45 text-transparent opacity-100 hover:bg-black/65"
-              : "border-white/75 bg-black/35 text-transparent opacity-0 hover:bg-black/60 group-hover:opacity-100",
+            : item.media_type === "audio"
+              ? showCheckbox && !micro
+                ? "border-fg-3 bg-surface/85 text-transparent opacity-100 hover:border-fg"
+                : "border-fg-3 bg-surface/80 text-transparent opacity-0 hover:border-fg group-hover:opacity-100"
+              : showCheckbox && !micro
+                ? "border-white/85 bg-black/45 text-transparent opacity-100 hover:bg-black/65"
+                : "border-white/75 bg-black/35 text-transparent opacity-0 hover:bg-black/60 group-hover:opacity-100",
         )}
       >
-        <Check size={12} strokeWidth={3} />
+        <Check size={micro ? 9 : dense ? 10 : 12} strokeWidth={3} />
       </button>
 
-      {/* Favorite button */}
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          actions.favorite(item);
-        }}
-        className={cx(
-          "absolute right-2 top-2 flex size-6 items-center justify-center rounded-full transition-all",
-          item.is_favorite
-            ? "text-white opacity-100 drop-shadow"
-            : "text-white/85 opacity-0 hover:text-white group-hover:opacity-100",
-        )}
-      >
-        <Heart size={13} fill={item.is_favorite ? "currentColor" : "none"} />
-      </button>
+      {/* Favorite button (hidden on unselected micro tiles to keep tiny thumbnails unobstructed) */}
+      {(!micro || item.is_favorite) && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            actions.favorite(item);
+          }}
+          className={cx(
+            "absolute flex items-center justify-center rounded-full transition-all",
+            micro ? "right-0.5 top-0.5 size-4" : dense ? "right-1 top-1 size-5" : "right-2 top-2 size-6",
+            item.media_type === "audio"
+              ? item.is_favorite
+                ? "text-accent opacity-100"
+                : "text-fg-3 opacity-0 hover:text-fg group-hover:opacity-100"
+              : item.is_favorite
+                ? "text-white opacity-100 drop-shadow"
+                : "text-white/85 opacity-0 hover:text-white group-hover:opacity-100",
+          )}
+        >
+          <Heart size={micro ? 9 : dense ? 11 : 13} fill={item.is_favorite ? "currentColor" : "none"} />
+        </button>
+      )}
 
-      {/* Format / Compressed / Video duration pills */}
-      <div className="pointer-events-none absolute bottom-1.5 left-1.5 right-1.5 flex items-center justify-between gap-1">
-        <div className="flex items-center gap-1">
-          {item.live && (
-            <span className="flex items-center rounded bg-black/45 px-1 py-1 text-white" title="LIVE">
-              <CircleDot size={10} />
+      {/* Format / Compressed / Video / Audio duration pills */}
+      {micro ? (
+        item.media_type === "video" && (
+          <span className="pointer-events-none absolute bottom-0.5 right-0.5 flex items-center rounded bg-black/55 p-0.5 text-white">
+            <Play size={8} fill="currentColor" />
+          </span>
+        )
+      ) : (
+        <div
+          className={cx(
+            "pointer-events-none absolute flex items-center justify-between gap-1",
+            dense ? "bottom-1 left-1 right-1" : "bottom-1.5 left-1.5 right-1.5",
+          )}
+        >
+          <div className="flex items-center gap-1">
+            {item.live && (
+              <span className="flex items-center rounded bg-black/45 px-1 py-1 text-white" title="LIVE">
+                <CircleDot size={dense ? 8 : 10} />
+              </span>
+            )}
+            {item.rating > 0 && (
+              <span
+                className={cx(
+                  "tabular flex items-center gap-0.5 rounded px-1 py-0.5 font-medium",
+                  dense ? "text-[9.5px]" : "px-1.5 text-[10.5px]",
+                  item.media_type === "audio" ? "bg-hover text-fg-2" : "bg-black/45 text-white",
+                )}
+              >
+                {item.rating}
+                <Star size={dense ? 8 : 9} fill="currentColor" />
+              </span>
+            )}
+            {!dense && (item.format === "heic" || item.format === "raw") && (
+              <span className="rounded bg-black/45 px-1.5 py-0.5 text-[10px] font-medium uppercase text-white">
+                {item.format}
+              </span>
+            )}
+            {!dense && item.media_type === "audio" && (
+              <span className="rounded bg-hover px-1.5 py-0.5 text-[10px] font-medium uppercase text-fg-2">
+                {item.format}
+              </span>
+            )}
+            {!dense && item.has_compressed && (
+              <span className="flex items-center gap-0.5 rounded bg-black/45 px-1 py-1 text-white">
+                <Sparkles size={9} />
+              </span>
+            )}
+          </div>
+          {item.media_type === "video" && (
+            <span
+              className={cx(
+                "tabular flex items-center gap-1 rounded bg-black/45 font-medium text-white",
+                dense ? "px-1 py-0.5 text-[9.5px]" : "px-1.5 py-0.5 text-[10.5px]",
+              )}
+            >
+              <Play size={dense ? 8 : 9} fill="currentColor" />
+              {dense ? formatDuration(item.duration_ms) || "" : formatDuration(item.duration_ms) || "VIDEO"}
             </span>
           )}
-          {item.rating > 0 && (
-            <span className="tabular flex items-center gap-0.5 rounded bg-black/45 px-1.5 py-0.5 text-[10.5px] font-medium text-white">
-              {item.rating}
-              <Star size={9} fill="currentColor" />
-            </span>
-          )}
-          {(item.format === "heic" || item.format === "raw") && (
-            <span className="rounded bg-black/45 px-1.5 py-0.5 text-[10px] font-medium uppercase text-white">
-              {item.format}
-            </span>
-          )}
-          {item.has_compressed && (
-            <span className="flex items-center gap-0.5 rounded bg-black/45 px-1 py-1 text-white">
-              <Sparkles size={9} />
+          {!dense && item.media_type === "audio" && (
+            <span className="tabular flex items-center gap-1 rounded bg-hover px-1.5 py-0.5 text-[10.5px] font-medium text-fg-2">
+              <AudioLines size={10} className="text-accent" />
+              {formatDuration(item.duration_ms) || "AUDIO"}
             </span>
           )}
         </div>
-        {item.media_type === "video" && (
-          <span className="tabular flex items-center gap-1 rounded bg-black/45 px-1.5 py-0.5 text-[10.5px] font-medium text-white">
-            <Play size={9} fill="currentColor" />
-            {formatDuration(item.duration_ms) || "VIDEO"}
-          </span>
-        )}
-      </div>
+      )}
     </div>
   );
 });
@@ -1159,9 +1336,24 @@ function Memories({ memories }: { memories: Memory[] }) {
 }
 
 /** Small thumbnail at once; for large tiles the sharper one on top, kept once it is there. */
-function Thumb({ item, sharp, fit }: { item: GridItem; sharp: boolean; fit: GridFit }) {
+function Thumb({
+  item,
+  sharp,
+  fit,
+  dense,
+  micro,
+}: {
+  item: GridItem;
+  sharp: boolean;
+  fit: GridFit;
+  dense: boolean;
+  micro: boolean;
+}) {
   const [wantSharp, setWantSharp] = useState(sharp);
   const [sharpLoaded, setSharpLoaded] = useState(false);
+  if (item.media_type === "audio") {
+    return <AudioTile id={item.id} fileName={item.file_name} format={item.format} compact={dense} micro={micro} />;
+  }
   if (sharp && !wantSharp) setWantSharp(true);
   const fitClass = fit === "contain" ? "object-contain" : "object-cover";
   return (

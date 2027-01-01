@@ -15,6 +15,7 @@ export type ActiveView =
   | "map"
   | "favorites"
   | "videos"
+  | "audio"
   | "compress"
   | "duplicates"
   | "trash"
@@ -30,6 +31,19 @@ export type MediaSort = "taken_desc" | "taken_asc" | "size_desc" | "name_asc";
 export type CategoryFilter = "all" | "screenshot" | "chat_screenshot" | "chat_media";
 export type SettingsTab = "appearance" | "language" | "media" | "faces" | "ai" | "backup" | "cache" | "logs" | "about";
 
+export const MIN_GRID_SIZE = 44;
+export const MAX_GRID_SIZE = 360;
+
+export function clampGridSize(size: number): number {
+  return Math.max(MIN_GRID_SIZE, Math.min(MAX_GRID_SIZE, Math.round(size)));
+}
+
+/** Perceptual zoom step so shrinking down to micro cards (44px) stays smooth and fine-grained. */
+export function stepGridSize(current: number, direction: 1 | -1): number {
+  const step = current < 76 ? 8 : current < 130 ? 12 : 20;
+  return clampGridSize(current + direction * step);
+}
+
 interface UiState {
   theme: ThemePref;
   paperGrain: boolean;
@@ -42,7 +56,7 @@ interface UiState {
   gridMode: GridMode;
   gridFit: GridFit;
   gridAspect: GridAspect;
-  gridSize: number; // 130..320 px target row/cell size
+  gridSize: number; // 44..360 px target row/cell size
   groupOverride: GroupOverride;
   quickSelect: boolean;
   semanticSearchMode: boolean;
@@ -54,7 +68,7 @@ interface UiState {
   activeSpecies: Species | null;
   /** The draft being edited. */
   activeVlogId: string | null;
-  mediaTypeFilter: "all" | "image" | "video";
+  mediaTypeFilter: "all" | "image" | "video" | "audio";
   formatFilter: "all" | "heic" | "raw" | "jpeg" | "png";
   categoryFilter: CategoryFilter;
   /** Show items with at least this many stars; 0 shows all. */
@@ -103,7 +117,7 @@ interface UiState {
   setSemanticSearchMode: (on: boolean) => void;
   navigate: (view: ActiveView, opts?: { storageId?: string | null; albumId?: string | null; personId?: string | null; petId?: string | null; species?: Species | null }) => void;
   openVlog: (id: string | null) => void;
-  setMediaTypeFilter: (f: "all" | "image" | "video") => void;
+  setMediaTypeFilter: (f: "all" | "image" | "video" | "audio") => void;
   setFormatFilter: (f: "all" | "heic" | "raw" | "jpeg" | "png") => void;
   setCategoryFilter: (f: CategoryFilter) => void;
   setRatingFilter: (min: number) => void;
@@ -204,7 +218,7 @@ export const useUi = create<UiState>()(
       setGridMode: (gridMode) => set({ gridMode }),
       setGridFit: (gridFit) => set({ gridFit }),
       setGridAspect: (gridAspect) => set({ gridAspect }),
-      setGridSize: (gridSize) => set({ gridSize: Math.max(120, Math.min(340, gridSize)) }),
+      setGridSize: (gridSize) => set({ gridSize: clampGridSize(gridSize) }),
       setGroupOverride: (groupOverride) => set({ groupOverride }),
       setQuickSelect: (quickSelect) => set({ quickSelect }),
       setSemanticSearchMode: (semanticSearchMode) => set({ semanticSearchMode }),

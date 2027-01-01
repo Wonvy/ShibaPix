@@ -24,6 +24,7 @@ pub struct TrashItem {
     pub storage_id: String,
     pub storage_name: String,
     pub file_name: String,
+    pub media_type: String,
     pub is_video: bool,
     pub size_bytes: i64,
     pub duration_ms: Option<i64>,
@@ -67,18 +68,21 @@ impl Store {
     /// Newest deletion first.
     pub fn list_trash(&self) -> Result<Vec<TrashItem>> {
         let mut stmt = self.conn.prepare(
-            "SELECT m.id, m.storage_id, s.name, m.file_name, m.media_type = 'video', m.size_bytes, m.duration_ms,
+            "SELECT m.id, m.storage_id, s.name, m.file_name, m.media_type, m.size_bytes, m.duration_ms,
                     COALESCE(m.trashed_at, 0), COALESCE(m.trashed_from, m.file_name), m.abs_path, m.rel_path, m.live_of
              FROM media_items m JOIN storages s ON s.id = m.storage_id
              WHERE m.deleted = ?1 ORDER BY m.trashed_at DESC, m.taken_at DESC, m.id",
         )?;
         let rows = stmt.query_map(params![TRASHED], |r| {
+            let media_type: String = r.get(4)?;
+            let is_video = media_type == "video";
             Ok(TrashItem {
                 id: r.get(0)?,
                 storage_id: r.get(1)?,
                 storage_name: r.get(2)?,
                 file_name: r.get(3)?,
-                is_video: r.get(4)?,
+                media_type,
+                is_video,
                 size_bytes: r.get(5)?,
                 duration_ms: r.get(6)?,
                 trashed_at: r.get(7)?,

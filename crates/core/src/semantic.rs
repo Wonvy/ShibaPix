@@ -244,6 +244,9 @@ impl Core {
             None => {
                 // On-demand single-image embedding if visual model is ready.
                 let item = self.reader.lock().unwrap().get_media(media_id)?;
+                if item.media_type == "audio" {
+                    return Err(CoreError::BadRequest("Visual similarity is not available for audio files".into()));
+                }
                 let ffmpeg = self.custom_ffmpeg_locked(&self.reader.lock().unwrap());
                 let session = self.semantic_vision_session()?;
                 let work = PetWork {

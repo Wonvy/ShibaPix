@@ -11,6 +11,7 @@ test("only this day, only earlier years, the best photo first", () => {
     item("a", new Date(2025, 11, 30, 0, 0, 1)),
     item("best", new Date(2025, 11, 30, 23, 59), { rating: 5 }),
     item("shot", new Date(2025, 11, 30, 12), { category: "screenshot" }),
+    item("memo", new Date(2025, 11, 30, 13), { media_type: "audio" }),
     item("next day", new Date(2025, 11, 31)),
     item("old", new Date(2019, 11, 30, 12)),
   ];

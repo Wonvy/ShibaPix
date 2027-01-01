@@ -1,10 +1,32 @@
-import type { Job, Vlog, VlogEvent, VlogPlan, VlogShot } from "./api";
+import type { CSSProperties } from "react";
+import type { Job, Vlog, VlogEvent, VlogPlan, VlogShot, VlogTransition } from "./api";
 import type { BaseLang } from "./langPack";
 
 export const MIN_SHOT_MS = 500;
 export const MAX_SHOT_MS = 60_000;
 /** Half a second at 30 pictures a second. */
 const FADE_MS = 500;
+
+export const VLOG_TRANSITIONS: readonly VlogTransition[] = [
+  "fade",
+  "cut",
+  "fade_black",
+  "slide_left",
+  "slide_right",
+  "slide_up",
+  "wipe_left",
+  "zoom",
+];
+
+export function transitionOverlaps(t: VlogTransition): boolean {
+  return t !== "cut";
+}
+
+/** Resolved transition entering shot `index` from `index - 1`. Shot 0 always has `"cut"`. */
+export function effectiveTransition(plan: VlogPlan, index: number): VlogTransition {
+  if (index <= 0) return "cut";
+  return plan.shots[index]?.transition ?? plan.transition;
+}
 
 export interface ShotSegment {
   index: number;
@@ -13,6 +35,8 @@ export interface ShotSegment {
   length_ms: number;
   fade_in_ms: number;
   fade_out_ms: number;
+  transition_in: VlogTransition;
+  transition_out: VlogTransition;
 }
 
 export interface ActiveShotFrame {
@@ -23,29 +47,45 @@ export interface ActiveShotFrame {
   progress: number;
   /** 0..1 compositing opacity (used for crossfade overlaps). */
   opacity: number;
+  enterTransition?: { type: VlogTransition; progress: number };
+  exitTransition?: { type: VlogTransition; progress: number };
+}
+
+function smoothstep(t: number): number {
+  const c = Math.max(0, Math.min(1, t));
+  return c * c * (3 - 2 * c);
 }
 
 /** Exact timeline placement of every shot, matching `crates/media/src/film/mod.rs`. */
 export function shotSegments(plan: VlogPlan): ShotSegment[] {
   const lengths = plan.shots.map((s) => Math.max(MIN_SHOT_MS, s.length_ms));
-  const overlap = (i: number) =>
-    plan.transition === "fade" && i + 1 < lengths.length
-      ? Math.min(FADE_MS, (lengths[i] ?? 0) / 3, (lengths[i + 1] ?? 0) / 3)
-      : 0;
+  const overlap = (i: number): { ms: number; tr: VlogTransition } => {
+    if (i + 1 >= lengths.length) return { ms: 0, tr: "cut" };
+    const tr = effectiveTransition(plan, i + 1);
+    if (!transitionOverlaps(tr)) return { ms: 0, tr: "cut" };
+    return {
+      ms: Math.min(FADE_MS, (lengths[i] ?? 0) / 3, (lengths[i + 1] ?? 0) / 3),
+      tr,
+    };
+  };
   let cursor = 0;
   let fadeIn = 0;
+  let transitionIn: VlogTransition = "cut";
   return lengths.map((length_ms, i) => {
-    const fade_out_ms = overlap(i);
+    const out = overlap(i);
     const seg: ShotSegment = {
       index: i,
       start_ms: cursor,
       end_ms: cursor + length_ms,
       length_ms,
       fade_in_ms: fadeIn,
-      fade_out_ms,
+      fade_out_ms: out.ms,
+      transition_in: fadeIn > 0 ? transitionIn : "cut",
+      transition_out: out.ms > 0 ? out.tr : "cut",
     };
-    cursor += length_ms - fade_out_ms;
-    fadeIn = fade_out_ms;
+    cursor += length_ms - out.ms;
+    fadeIn = out.ms;
+    transitionIn = out.tr;
     return seg;
   });
 }
@@ -68,15 +108,38 @@ export function activeShotsAt(plan: VlogPlan, timeMs: number): ActiveShotFrame[]
       const local_ms = Math.max(0, Math.min(seg.length_ms, t - seg.start_ms));
       const progress = seg.length_ms > 0 ? local_ms / seg.length_ms : 0;
       let opacity = 1;
+      let enterTransition: ActiveShotFrame["enterTransition"];
+      let exitTransition: ActiveShotFrame["exitTransition"];
+
       if (seg.fade_in_ms > 0 && local_ms < seg.fade_in_ms) {
-        opacity = local_ms / seg.fade_in_ms;
+        const p = Math.max(0, Math.min(1, local_ms / seg.fade_in_ms));
+        enterTransition = { type: seg.transition_in, progress: p };
+        if (seg.transition_in === "fade") {
+          opacity = p;
+        } else if (seg.transition_in === "fade_black") {
+          opacity = p < 0.5 ? 0 : (p - 0.5) * 2;
+        } else if (seg.transition_in === "zoom") {
+          opacity = smoothstep(p);
+        }
       }
+
+      const rem = seg.length_ms - local_ms;
+      if (seg.fade_out_ms > 0 && rem < seg.fade_out_ms) {
+        const p = Math.max(0, Math.min(1, 1 - rem / seg.fade_out_ms));
+        exitTransition = { type: seg.transition_out, progress: p };
+        if (seg.transition_out === "fade_black") {
+          opacity = Math.min(opacity, p < 0.5 ? 1 - p * 2 : 0);
+        }
+      }
+
       active.push({
         index: seg.index,
         shot: plan.shots[seg.index]!,
         local_ms,
         progress,
         opacity,
+        ...(enterTransition ? { enterTransition } : {}),
+        ...(exitTransition ? { exitTransition } : {}),
       });
     }
   }
@@ -91,6 +154,48 @@ export function activeShotsAt(plan: VlogPlan, timeMs: number): ActiveShotFrame[]
     });
   }
   return active;
+}
+
+/** CSS layer style matching `crates/media/src/film/paint.rs` for live stage preview. */
+export function transitionLayerStyle(frame: ActiveShotFrame): CSSProperties {
+  const style: CSSProperties = { opacity: frame.opacity };
+
+  if (frame.enterTransition) {
+    const { type, progress } = frame.enterTransition;
+    const e = smoothstep(progress);
+    if (type === "slide_left") {
+      style.transform = `translate3d(${((1 - e) * 100).toFixed(3)}%, 0, 0)`;
+    } else if (type === "slide_right") {
+      style.transform = `translate3d(${(-(1 - e) * 100).toFixed(3)}%, 0, 0)`;
+    } else if (type === "slide_up") {
+      style.transform = `translate3d(0, ${((1 - e) * 100).toFixed(3)}%, 0)`;
+    } else if (type === "wipe_left") {
+      const feather = 6;
+      const edge = (1 - e) * (100 + feather) - feather;
+      const mask = `linear-gradient(to right, transparent ${edge.toFixed(2)}%, black ${(edge + feather).toFixed(2)}%)`;
+      style.maskImage = mask;
+      style.WebkitMaskImage = mask;
+    } else if (type === "zoom") {
+      const scale = 1.16 - 0.16 * e;
+      style.transform = `scale(${scale.toFixed(4)})`;
+      style.opacity = e;
+    }
+  } else if (frame.exitTransition) {
+    const { type, progress } = frame.exitTransition;
+    const e = smoothstep(progress);
+    if (type === "slide_left") {
+      style.transform = `translate3d(${(-e * 100).toFixed(3)}%, 0, 0)`;
+    } else if (type === "slide_right") {
+      style.transform = `translate3d(${(e * 100).toFixed(3)}%, 0, 0)`;
+    } else if (type === "slide_up") {
+      style.transform = `translate3d(0, ${(-e * 100).toFixed(3)}%, 0)`;
+    } else if (type === "zoom") {
+      const scale = 1 + 0.16 * e;
+      style.transform = `scale(${scale.toFixed(4)})`;
+    }
+  }
+
+  return style;
 }
 
 export function moveShot(shots: VlogShot[], from: number, to: number): VlogShot[] {
@@ -114,10 +219,11 @@ export function splitShotAt(
   if (split < MIN_SHOT_MS || shot.length_ms - split < MIN_SHOT_MS) return null;
   const first: VlogShot = { ...shot, length_ms: split };
   const second: VlogShot = {
-    ...shot,
+    media_id: shot.media_id,
     start_ms: media?.video ? shot.start_ms + split : 0,
     length_ms: shot.length_ms - split,
     caption: "",
+    sound: shot.sound,
   };
   return [...shots.slice(0, index), first, second, ...shots.slice(index + 1)];
 }

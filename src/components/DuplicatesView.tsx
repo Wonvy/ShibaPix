@@ -1,9 +1,10 @@
-import { Check, ChevronLeft, ChevronRight, CopyCheck, Maximize2, ScanSearch, Sparkles, Trash2 } from "lucide-react";
+import { AudioLines, Check, ChevronLeft, ChevronRight, CopyCheck, Maximize2, ScanSearch, Sparkles, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type DuplicateGroup, mediaUrl, thumbUrl } from "../lib/api";
 import { useT } from "../lib/i18n";
-import { formatSize } from "../lib/platform";
+import { formatDuration, formatSize } from "../lib/platform";
 import { useUi } from "../lib/store";
+import { AudioTile } from "./AudioCard";
 import { toast } from "./Toast";
 import { Badge, Button, cx, EmptyState, IconButton, isPageShortcut, Modal, PageHeader, Select } from "./ui";
 
@@ -47,7 +48,7 @@ export function DuplicatesView({ onRefreshLibrary }: DuplicatesViewProps) {
         } else if (e.key === "ArrowLeft" && allItems.length > 1) {
           e.preventDefault();
           stepPreview(-1);
-        } else if (e.key === " " && preview.media_type !== "video") {
+        } else if (e.key === " " && preview.media_type === "image") {
           e.preventDefault();
           setPreview(null);
         }
@@ -194,11 +195,15 @@ export function DuplicatesView({ onRefreshLibrary }: DuplicatesViewProps) {
                       )}
                     >
                       <div className="relative aspect-[4/3] bg-hover">
-                        <img
-                          src={thumbUrl(item.id, "sm")}
-                          alt={item.file_name}
-                          className="size-full object-cover"
-                        />
+                        {item.media_type === "audio" ? (
+                          <AudioTile id={item.id} fileName={item.file_name} format={item.format} />
+                        ) : (
+                          <img
+                            src={thumbUrl(item.id, "sm")}
+                            alt={item.file_name}
+                            className="size-full object-cover"
+                          />
+                        )}
                         {idx === 0 && (
                           <span className="absolute left-2 top-2 rounded bg-black/55 px-1.5 py-0.5 text-[10.5px] font-medium text-white">
                             {t("dup.bestBadge")}
@@ -229,7 +234,13 @@ export function DuplicatesView({ onRefreshLibrary }: DuplicatesViewProps) {
                       <div className="p-2.5 text-[12px]">
                         <div className="truncate font-medium text-fg">{item.file_name}</div>
                         <div className="tabular mt-0.5 text-[11px] text-fg-3">
-                          {item.width}×{item.height} · {formatSize(item.size_bytes)}
+                          {item.width > 0 && item.height > 0
+                            ? `${item.width}×${item.height}`
+                            : item.duration_ms
+                              ? formatDuration(item.duration_ms)
+                              : item.format.toUpperCase()}
+                          {" · "}
+                          {formatSize(item.size_bytes)}
                         </div>
                         <div className="mt-0.5 truncate font-mono text-[10.5px] text-fg-4">
                           {item.rel_path}
@@ -247,7 +258,11 @@ export function DuplicatesView({ onRefreshLibrary }: DuplicatesViewProps) {
       <Modal
         open={Boolean(preview)}
         onClose={() => setPreview(null)}
-        title={preview ? `${preview.file_name} · ${preview.width}×${preview.height} · ${formatSize(preview.size_bytes)}` : ""}
+        title={
+          preview
+            ? `${preview.file_name}${preview.width > 0 && preview.height > 0 ? ` · ${preview.width}×${preview.height}` : preview.duration_ms ? ` · ${formatDuration(preview.duration_ms)}` : ""} · ${formatSize(preview.size_bytes)}`
+            : ""
+        }
         width="max-w-4xl"
       >
         {preview && (
@@ -262,9 +277,29 @@ export function DuplicatesView({ onRefreshLibrary }: DuplicatesViewProps) {
                   <ChevronLeft size={18} />
                 </IconButton>
               )}
-              <div className="mx-9 flex justify-center">
+              <div className="mx-9 flex w-full justify-center">
                 {preview.media_type === "video" ? (
                   <video src={mediaUrl(preview.id)} controls className="max-h-[68vh] max-w-full rounded-lg" />
+                ) : preview.media_type === "audio" ? (
+                  <div className="flex w-full max-w-md flex-col items-center gap-4 rounded-xl bg-hover p-6 text-center">
+                    <div className="flex size-14 items-center justify-center rounded-2xl bg-accent-soft text-accent">
+                      <AudioLines size={26} />
+                    </div>
+                    <div className="break-words text-[13.5px] font-medium text-fg">{preview.file_name}</div>
+                    <audio
+                      key={preview.id}
+                      src={mediaUrl(preview.id)}
+                      controls
+                      onError={(e) => {
+                        const el = e.currentTarget;
+                        if (!el.dataset.converted) {
+                          el.dataset.converted = "1";
+                          el.src = mediaUrl(preview.id, true);
+                        }
+                      }}
+                      className="w-full"
+                    />
+                  </div>
                 ) : (
                   <img
                     src={mediaUrl(preview.id)}

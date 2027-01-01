@@ -4,6 +4,7 @@ import {
   computeMasonryLayout,
   computeUniformGridCell,
   GRID_GAP,
+  gridGapForSize,
   visibleMasonryCards,
 } from "./gridLayout.ts";
 
@@ -65,5 +66,18 @@ describe("gridLayout", () => {
         .map((c) => c.item.id);
       assert.deepEqual(fast, exact);
     }
+  });
+
+  it("supports minimized micro tiles down to 44px in both square and masonry layouts", () => {
+    const gap = gridGapForSize(44);
+    assert.equal(gap, 2);
+    const microSq = computeUniformGridCell(1200, 44, "1:1", gap);
+    assert.ok(microSq.cols >= 24, `expected >=24 cols, got ${microSq.cols}`);
+    assert.ok(microSq.cellW <= 50 && microSq.cellW >= 40, `unexpected cellW ${microSq.cellW}`);
+
+    const items = Array.from({ length: 30 }, (_, i) => ({ id: `s-${i}`, width: 1170, height: 2532 }));
+    const microMasonry = computeMasonryLayout(items, 1200, 44, gap);
+    assert.ok(microMasonry.cols >= 24);
+    assert.ok(microMasonry.colWidth <= 50 && microMasonry.colWidth >= 40);
   });
 });

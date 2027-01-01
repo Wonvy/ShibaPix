@@ -222,7 +222,7 @@ impl Core {
     /// The best `count` of these with their scores, in order of time. Only small copies are looked at.
     pub fn pick_best(&self, mut items: Vec<MediaItem>, count: usize) -> Result<Vec<(MediaItem, f32)>> {
         items.sort_by(|a, b| (a.taken_at, &a.file_name).cmp(&(b.taken_at, &b.file_name)));
-        items.retain(|m| !m.abs_path.starts_with("r2://"));
+        items.retain(|m| !m.abs_path.starts_with("r2://") && m.media_type != "audio");
         if items.len() > MAX_CANDIDATES {
             // What the user marked stays; of the others every so many-th.
             let (liked, others): (Vec<_>, Vec<_>) = items.into_iter().partition(|m| m.is_favorite || m.rating > 0);

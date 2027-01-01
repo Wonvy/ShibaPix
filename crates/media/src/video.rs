@@ -47,6 +47,13 @@ pub struct VideoFacts {
     pub duration_ms: i64,
 }
 
+/// Length and bitrate of an audio file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AudioFacts {
+    pub duration_ms: i64,
+    pub bitrate: Option<i64>,
+}
+
 /// For computers without FFmpeg. `None` if the system cannot read the video either.
 pub fn system_facts(path: &Path) -> Option<VideoFacts> {
     #[cfg(windows)]
@@ -56,6 +63,45 @@ pub fn system_facts(path: &Path) -> Option<VideoFacts> {
         let _ = path;
         None
     }
+}
+
+/// For computers without FFmpeg. `None` if the system cannot read the audio file either.
+pub fn system_audio_facts(path: &Path) -> Option<AudioFacts> {
+    #[cfg(windows)]
+    return windows_media::audio_facts(path).ok().filter(|f| f.duration_ms > 0);
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Transcode an audio file into a browser-playable AAC `.m4a` file atomically.
+pub fn make_playable_audio(src: &Path, out: &Path, custom_ffmpeg: Option<&str>) -> Result<()> {
+    let ffmpeg = resolve_binary(custom_ffmpeg, "ffmpeg")
+        .ok_or_else(|| MediaError::FfmpegMissing("FFmpeg not found".into()))?;
+    if let Some(parent) = out.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let part = out.with_extension(format!("{}.part.m4a", uuid::Uuid::new_v4().simple()));
+    let result = crate::tool_command(ffmpeg)
+        .args(["-y", "-v", "error", "-i"])
+        .arg(src)
+        .args(["-vn", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"])
+        .arg(&part)
+        .stdin(std::process::Stdio::null())
+        .output()?;
+    if !result.status.success() {
+        let _ = std::fs::remove_file(&part);
+        return Err(MediaError::Process(String::from_utf8_lossy(&result.stderr).trim().to_string()));
+    }
+    if let Err(e) = std::fs::rename(&part, out) {
+        let _ = std::fs::remove_file(&part);
+        if !out.is_file() {
+            return Err(MediaError::Io(e));
+        }
+    }
+    Ok(())
 }
 
 fn unreadable() -> MediaError {

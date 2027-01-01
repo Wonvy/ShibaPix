@@ -18,6 +18,7 @@ const GROUPS: { title: MessageKey; rows: [string[], MessageKey][] }[] = [
       [["Shift", "Click"], "keys.range"],
       [["Esc"], "topbar.clearSelection"],
       [["Delete"], "batch.delete"],
+      [["Ctrl", "Wheel"], "keys.tileSize"],
       [["+", "/", "-"], "keys.tileSize"],
       [["I"], "topbar.inspector"],
       [["Ctrl", "F"], "keys.search"],

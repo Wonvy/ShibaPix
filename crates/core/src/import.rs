@@ -48,6 +48,7 @@ pub struct ImportDefaults {
 pub struct ImportLook {
     pub photos: usize,
     pub videos: usize,
+    pub audios: usize,
     pub bytes: i64,
     /// Of these, how many already are in a folder of the library.
     pub in_library: usize,
@@ -55,7 +56,7 @@ pub struct ImportLook {
 
 impl ImportLook {
     pub(crate) fn is_empty(&self) -> bool {
-        self.photos + self.videos == 0
+        self.photos + self.videos + self.audios == 0
     }
 }
 
@@ -99,7 +100,7 @@ fn find(paths: &[String], problems: &mut Vec<String>) -> Vec<Found> {
         } else {
             match look_at_file(path.parent().unwrap_or(path), path) {
                 Some(file) => add(file),
-                None if path.is_file() => problems.push(format!("{text}: not a photo or video")),
+                None if path.is_file() => problems.push(format!("{text}: not a supported media file")),
                 None => problems.push(format!("{text}: not found")),
             }
         }
@@ -142,7 +143,11 @@ impl Core {
         let folders = self.folders()?;
         let mut look = ImportLook::default();
         for found in find(paths, &mut Vec::new()) {
-            *(if found.file.media_type == "video" { &mut look.videos } else { &mut look.photos }) += 1;
+            match found.file.media_type {
+                "video" => look.videos += 1,
+                "audio" => look.audios += 1,
+                _ => look.photos += 1,
+            }
             look.bytes += found.file.size_bytes;
             look.in_library += usize::from(folders.iter().any(|s| inside(s, &found.path).is_some()));
         }
@@ -271,7 +276,7 @@ pub(crate) async fn run(core: &Arc<Core>, job: &Job, control: &Arc<JobControl>) 
         return Ok(None);
     }
     if ids.is_empty() {
-        return Err(copied.problems.into_iter().next().unwrap_or("there are no photos or videos".into()));
+        return Err(copied.problems.into_iter().next().unwrap_or("there are no supported media files".into()));
     }
     let sorted = {
         let store = core.store.lock().unwrap();

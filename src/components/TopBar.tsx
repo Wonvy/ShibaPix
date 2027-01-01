@@ -22,7 +22,17 @@ import { memo } from "react";
 import type { CategoryCounts } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { hasWindowControls, WINDOW_CONTROLS_WIDTH } from "../lib/platform";
-import { type GridAspect, type GridFit, type GridMode, type MediaSort, useActivityStore, useUi } from "../lib/store";
+import {
+  type GridAspect,
+  type GridFit,
+  type GridMode,
+  MAX_GRID_SIZE,
+  type MediaSort,
+  MIN_GRID_SIZE,
+  stepGridSize,
+  useActivityStore,
+  useUi,
+} from "../lib/store";
 import { FilterPanel } from "./FilterPanel";
 import { toast } from "./Toast";
 import { cx, IconButton, Menu, MenuItem, Slider, Spinner } from "./ui";
@@ -182,6 +192,7 @@ export const TopBar = memo(function TopBar({
                 { id: "all", label: t("topbar.all"), active: mediaTypeFilter === "all" && formatFilter === "all", onClick: () => { setMediaTypeFilter("all"); setFormatFilter("all"); } },
                 { id: "image", label: t("topbar.photos"), active: mediaTypeFilter === "image" && formatFilter === "all", onClick: () => { setMediaTypeFilter("image"); setFormatFilter("all"); } },
                 { id: "video", label: t("topbar.videos"), active: mediaTypeFilter === "video" && formatFilter === "all", onClick: () => { setMediaTypeFilter("video"); setFormatFilter("all"); } },
+                { id: "audio", label: t("topbar.audio"), active: mediaTypeFilter === "audio" && formatFilter === "all", onClick: () => { setMediaTypeFilter("audio"); setFormatFilter("all"); } },
                 { id: "heic", label: t("topbar.heic"), active: formatFilter === "heic", onClick: () => { setMediaTypeFilter("image"); setFormatFilter("heic"); } },
                 { id: "raw", label: t("topbar.raw"), active: formatFilter === "raw", onClick: () => { setMediaTypeFilter("image"); setFormatFilter("raw"); } },
               ] as const
@@ -230,14 +241,21 @@ export const TopBar = memo(function TopBar({
               <Play size={15} />
             </IconButton>
 
-            <div className="mr-2 hidden w-20 items-center xl:flex">
+            <div
+              className="mr-2 hidden w-24 items-center lg:flex"
+              title={`${t("topbar.tileSize")}: ${gridSize}px`}
+              onWheel={(e) => {
+                e.preventDefault();
+                setGridSize(stepGridSize(gridSize, e.deltaY < 0 ? 1 : -1));
+              }}
+            >
               <Slider
                 value={gridSize}
-                min={130}
-                max={320}
-                step={10}
+                min={MIN_GRID_SIZE}
+                max={MAX_GRID_SIZE}
+                step={4}
                 onChange={setGridSize}
-                label="Thumbnail size"
+                label={t("topbar.tileSize")}
               />
             </div>
 
@@ -389,9 +407,9 @@ export const TopBar = memo(function TopBar({
                     </div>
                     <Slider
                       value={gridSize}
-                      min={130}
-                      max={320}
-                      step={10}
+                      min={MIN_GRID_SIZE}
+                      max={MAX_GRID_SIZE}
+                      step={4}
                       onChange={setGridSize}
                       label={t("topbar.tileSize")}
                       className="w-full"

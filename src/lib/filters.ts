@@ -32,7 +32,14 @@ export function currentFilter(s: FilterState): MediaFilter {
     pet_id: (s.activeView === "pets" && s.activePetId) || undefined,
     species: (s.activeView === "pets" && s.activeSpecies) || undefined,
     person_id: (s.activeView === "people" && s.activePersonId) || undefined,
-    media_type: s.activeView === "videos" ? "video" : s.mediaTypeFilter === "all" ? undefined : s.mediaTypeFilter,
+    media_type:
+      s.activeView === "videos"
+        ? "video"
+        : s.activeView === "audio"
+          ? "audio"
+          : s.mediaTypeFilter === "all"
+            ? undefined
+            : s.mediaTypeFilter,
     format: s.formatFilter === "all" ? undefined : s.formatFilter,
     category: s.categoryFilter === "all" ? undefined : s.categoryFilter,
     min_rating: s.ratingFilter || undefined,

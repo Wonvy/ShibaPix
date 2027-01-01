@@ -1,4 +1,4 @@
-import { Activity, Clapperboard, Cloud, Copy, CopyCheck, Film, FolderHeart, FolderPlus, HardDrive, Heart, Images, Keyboard, MapPin, Minimize2, PanelLeftClose, PanelLeftOpen, PawPrint, Server, Settings, Smartphone, Trash2, Users } from "lucide-react";
+import { Activity, AudioLines, Clapperboard, Cloud, Copy, CopyCheck, Film, FolderHeart, FolderPlus, HardDrive, Heart, Images, Keyboard, MapPin, Minimize2, PanelLeftClose, PanelLeftOpen, PawPrint, Server, Settings, Smartphone, Trash2, Users } from "lucide-react";
 import { memo, useEffect, useRef, useState } from "react";
 import { api, type Job, type LanStatus, type SpaceStats, type StorageLocation } from "../lib/api";
 import { useT } from "../lib/i18n";
@@ -47,6 +47,7 @@ export const NavRail = memo(function NavRail({
     { view: "map", label: t("nav.map"), icon: MapPin, count: geoCount },
     { view: "favorites", label: t("nav.favorites"), icon: Heart, count: stats?.favorite_count },
     { view: "videos", label: t("nav.videos"), icon: Film, count: stats?.video_count },
+    { view: "audio", label: t("nav.audio"), icon: AudioLines, count: stats?.audio_count },
   ];
 
   const studioItems: { view: ActiveView; label: string; icon: typeof Minimize2; count?: number }[] = [

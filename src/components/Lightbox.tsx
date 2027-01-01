@@ -29,6 +29,7 @@ import { formatDateTime } from "../lib/format";
 import { useLang, useT } from "../lib/i18n";
 import { formatDuration, formatSize, hasWindowControls, WINDOW_CONTROLS_WIDTH } from "../lib/platform";
 import { useUi } from "../lib/store";
+import { AudioFilmstripThumb, AudioPlayer } from "./AudioCard";
 import { LiveClip } from "./LivePhoto";
 import { PhotoInfoPanel } from "./PhotoInfoPanel";
 import { toast } from "./Toast";
@@ -89,6 +90,7 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const dragRef = useRef<{ x: number; y: number; px: number; py: number } | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const audioRef = useRef<HTMLAudioElement>(null);
   const [showFaces, setShowFaces] = useState(true);
   const [compareMode, setCompareMode] = useState(false);
   const [splitPct, setSplitPct] = useState(50);
@@ -157,6 +159,10 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
           const v = videoRef.current;
           if (v.paused) void v.play();
           else v.pause();
+        } else if (item.media_type === "audio" && audioRef.current) {
+          const a = audioRef.current;
+          if (a.paused) void a.play().catch(() => {});
+          else a.pause();
         } else {
           openLightbox(null);
         }
@@ -243,7 +249,14 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
         <div className="flex min-w-0 items-center gap-3">
           <span className="truncate text-[13.5px] font-medium text-white">{item.file_name}</span>
           <span className="tabular hidden truncate text-[12px] text-white/60 lg:inline">
-            {formatDateTime(item.taken_at, lang)} · {item.width}×{item.height} · {formatSize(item.size_bytes)}
+            {formatDateTime(item.taken_at, lang)}
+            {item.width > 0 && item.height > 0
+              ? ` · ${item.width}×${item.height}`
+              : item.duration_ms
+                ? ` · ${formatDuration(item.duration_ms)}`
+                : ""}
+            {" · "}
+            {formatSize(item.size_bytes)}
           </span>
         </div>
         <div className="flex items-center gap-1">
@@ -458,6 +471,8 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
               {detail?.bitrate && <span className="tabular">{Math.round(detail?.bitrate / 1000)} kbps</span>}
             </div>
           </div>
+        ) : item.media_type === "audio" ? (
+          <AudioPlayer item={item} detail={detail} audioRef={audioRef} />
         ) : compareMode && hasCompare ? (
           /* Before / After Compression Split-Screen Comparator */
           <div className="relative flex max-h-[76vh] max-w-[86vw] select-none flex-col items-center gap-3">
@@ -578,11 +593,15 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
                     : "opacity-45 hover:opacity-100",
                 )}
               >
-                <img
-                  src={thumbUrl(thumb.id, "sm")}
-                  alt={thumb.file_name}
-                  className="size-full object-cover"
-                />
+                {thumb.media_type === "audio" ? (
+                  <AudioFilmstripThumb />
+                ) : (
+                  <img
+                    src={thumbUrl(thumb.id, "sm")}
+                    alt={thumb.file_name}
+                    className="size-full object-cover"
+                  />
+                )}
               </button>
             );
           })}

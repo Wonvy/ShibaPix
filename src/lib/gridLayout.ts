@@ -2,6 +2,13 @@ import type { GridAspect } from "./store";
 
 export const GRID_GAP = 5;
 
+/** Tighten card gaps when zoomed out to very small tiles so dense grids remain crisp. */
+export function gridGapForSize(targetSize: number): number {
+  if (targetSize <= 64) return 2;
+  if (targetSize <= 104) return 3;
+  return GRID_GAP;
+}
+
 export const GRID_ASPECT_RATIOS: Record<GridAspect, number> = {
   "1:1": 1,
   "4:3": 4 / 3,
@@ -42,9 +49,9 @@ export function computeUniformGridCell(
 ): { cols: number; cellW: number; cellH: number } {
   const safeW = Math.max(240, availWidth);
   const cols = Math.max(2, Math.floor((safeW + gap) / (targetSize + gap)));
-  const cellW = Math.max(72, Math.floor((safeW - gap * (cols - 1)) / cols));
+  const cellW = Math.max(32, Math.floor((safeW - gap * (cols - 1)) / cols));
   const ratio = GRID_ASPECT_RATIOS[aspect] ?? 1;
-  const cellH = Math.max(64, Math.round(cellW / ratio));
+  const cellH = Math.max(28, Math.round(cellW / ratio));
   return { cols, cellW, cellH };
 }
 
@@ -61,7 +68,7 @@ export function computeMasonryLayout<T extends SizedItem>(
 ): MasonryLayout<T> {
   const safeW = Math.max(240, availWidth);
   const cols = Math.max(2, Math.floor((safeW + gap) / (targetSize + gap)));
-  const colWidth = Math.max(80, Math.floor((safeW - gap * (cols - 1)) / cols));
+  const colWidth = Math.max(36, Math.floor((safeW - gap * (cols - 1)) / cols));
   const colHeights = new Array<number>(cols).fill(0);
   const cards: PlacedCard<T>[] = new Array(items.length);
   let maxCardHeight = 0;
@@ -82,7 +89,7 @@ export function computeMasonryLayout<T extends SizedItem>(
       item.width > 0 && item.height > 0
         ? Math.max(0.42, Math.min(2.4, item.width / item.height))
         : 1;
-    const height = Math.max(72, Math.round(colWidth / ar));
+    const height = Math.max(32, Math.round(colWidth / ar));
     cards[i] = {
       item,
       x: bestCol * (colWidth + gap),
