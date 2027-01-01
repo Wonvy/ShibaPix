@@ -727,6 +727,7 @@ export const api = {
   importFaceModel: (kind: "detector" | "embedder", path: string) =>
     rpc<FaceModelStatus>("faces.import_model", { kind, path }),
   scanFaces: (rescan_all = false) => rpc<{ started: boolean }>("faces.scan_library", { rescan_all }),
+  stopFaceScan: () => rpc<{ ok: boolean }>("faces.stop_scan"),
   reclusterFaces: (threshold?: number) =>
     rpc<{ assigned: number; merged: number }>(
       "faces.recluster",

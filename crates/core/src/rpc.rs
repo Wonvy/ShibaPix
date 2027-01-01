@@ -495,6 +495,7 @@ impl Core {
                 .map_err(|e| CoreError::Internal(e.to_string()))?;
                 // Reset cached session so new models load cleanly
                 *self.face_session.lock().unwrap() = None;
+                self.face_scan_stop.store(false, Ordering::SeqCst);
                 self.emit(Event::LibraryChanged);
                 self.recognise_new();
                 Ok(serde_json::to_value(status)?)
@@ -509,6 +510,7 @@ impl Core {
                 )
                 .map_err(|e| CoreError::Internal(e.to_string()))?;
                 *self.face_session.lock().unwrap() = None;
+                self.face_scan_stop.store(false, Ordering::SeqCst);
                 self.emit(Event::LibraryChanged);
                 self.recognise_new();
                 Ok(serde_json::to_value(status)?)
@@ -518,13 +520,34 @@ impl Core {
                     .get("rescan_all")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
-                if rescan_all {
-                    self.store.lock().unwrap().reset_faces_scanned()?;
-                    self.emit(Event::FacesUpdated);
-                }
                 let core = Arc::clone(self);
                 core.unplayable.lock().unwrap().clear();
                 tokio::task::spawn_blocking(move || {
+                    if rescan_all {
+                        // Cleanly wind down any active scan before resetting and rescanning everything.
+                        if core.face_scanning.load(Ordering::SeqCst) {
+                            core.stop_face_scan();
+                            for _ in 0..300 {
+                                if !core.face_scanning.load(Ordering::SeqCst) {
+                                    break;
+                                }
+                                std::thread::sleep(std::time::Duration::from_millis(50));
+                            }
+                        }
+                        if let Err(e) = core.store.lock().unwrap().reset_faces_scanned() {
+                            tracing::warn!("Could not reset face scan state: {e}");
+                            core.emit(Event::FaceScanProgress {
+                                processed: 0,
+                                total: 0,
+                                faces_found: 0,
+                                done: true,
+                                error: Some(e.to_string()),
+                            });
+                            return;
+                        }
+                        core.emit(Event::FacesUpdated);
+                    }
+                    core.face_scan_stop.store(false, Ordering::SeqCst);
                     if let Err(e) = core.scan_faces(false) {
                         tracing::warn!("Face scan failed: {e}");
                         core.emit(Event::FaceScanProgress {
@@ -537,6 +560,10 @@ impl Core {
                     }
                 });
                 Ok(json!({ "started": true }))
+            }
+            "faces.stop_scan" => {
+                self.stop_face_scan();
+                Ok(json!({ "ok": true }))
             }
             "faces.recluster" => {
                 let threshold = params

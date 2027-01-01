@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.2 - 2027-01-01
+
+### English
+- **Stop button for face scanning**: added a clickable **Stop Scan** button during face recognition (backed by `faces.stop_scan`), cleanly stopping photo and video frame loops while keeping already-discovered faces and preventing auto-restart until resumed.
+- **Unblocked Re-cluster & Rescan Library during scans**: **Re-cluster** and **Rescan Library** remain clickable even while a face scan is running; triggering **Rescan Library** automatically winds down any active scan before resetting unnamed fragments and starting a fresh aligned scan.
+
+### 中文
+- **支持随时停止人脸扫描**：人脸识别扫描进行中时，右上角按钮切换为可点击的「停止扫描」，可即时中断当前照片与视频帧扫描，保留已识别结果且不会在后台自行重启。
+- **解除扫描期间按钮置灰限制**：扫描人脸过程中仍可随时点击「重新聚类」合并重复人物，也可直接点击「全库重新识别」（确认后会自动安全停止当前扫描，清理旧碎片并开启全新五点对齐重扫）。
+
 ## 0.6.1 - 2027-01-01
 
 ### English

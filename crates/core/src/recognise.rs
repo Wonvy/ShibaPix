@@ -43,13 +43,19 @@ impl Core {
 
     pub(crate) fn auto_recognise_changed(self: &Arc<Self>, on: bool) {
         if on {
+            self.face_scan_stop.store(false, Ordering::SeqCst);
             self.pet_scan_stop.store(false, Ordering::SeqCst);
             self.semantic_scan_stop.store(false, Ordering::SeqCst);
             self.recognise_new();
-        } else if self.recognising.load(Ordering::SeqCst) {
+        } else if self.recognising.load(Ordering::SeqCst) || self.face_scanning.load(Ordering::SeqCst) {
+            self.face_scan_stop.store(true, Ordering::SeqCst);
             self.pet_scan_stop.store(true, Ordering::SeqCst);
             self.semantic_scan_stop.store(true, Ordering::SeqCst);
         }
+    }
+
+    pub fn stop_face_scan(&self) {
+        self.face_scan_stop.store(true, Ordering::SeqCst);
     }
 
     /// Looks for people and pets in new photos, as far as their models have been downloaded.
@@ -82,8 +88,9 @@ impl Core {
         // Videos that cannot be opened keep waiting for a decoder.
         let more_than_broken = |waiting: i64| waiting > self.unplayable.lock().unwrap().len() as i64;
         let has_models = shibapix_faces::model_status(&self.data_dir).ready;
+        let faces_stopped = self.face_scan_stop.load(Ordering::SeqCst);
         let faces_waiting = self.count_faces_waiting()?;
-        if has_models && more_than_broken(faces_waiting) {
+        if has_models && !faces_stopped && more_than_broken(faces_waiting) {
             tracing::info!(waiting = faces_waiting, "Auto-scanning newly imported photos for faces");
             self.scan_faces(true)?;
         }
@@ -150,19 +157,25 @@ impl Core {
         'storages: for storage in storages.iter().filter(|s| s.enabled && s.kind != StorageKind::R2) {
             let root = Path::new(&storage.root_path);
             let mut last = (i64::MAX, i64::MAX);
-            while is_online(root) {
+            while !self.face_scan_stop.load(Ordering::SeqCst) && is_online(root) {
                 let work = self.bg_reader.lock().unwrap().list_face_work(&storage.id, last, BATCH)?;
                 let Some((taken_at, item)) = work.last() else { break };
                 last = (*taken_at, item.rowid);
-                if auto && !self.auto_recognise() {
+                if (auto && !self.auto_recognise()) || self.face_scan_stop.load(Ordering::SeqCst) {
                     break 'storages;
                 }
                 for (_, item) in &work {
+                    if self.face_scan_stop.load(Ordering::SeqCst) {
+                        break 'storages;
+                    }
                     processed += 1;
                     if self.unplayable.lock().unwrap().contains(&item.media_id) {
                         continue;
                     }
                     self.thumb_cache.yield_to_viewer();
+                    if self.face_scan_stop.load(Ordering::SeqCst) {
+                        break 'storages;
+                    }
                     let look = || self.look_for_faces(&session, item, ffmpeg.as_deref());
                     match catch_unwind(AssertUnwindSafe(look)).ok().flatten() {
                         Some(found) => {
@@ -171,6 +184,7 @@ impl Core {
                             unclustered_faces += added;
                             faces_since_consolidate += added;
                         }
+                        None if self.face_scan_stop.load(Ordering::SeqCst) => break 'storages,
                         None if item.is_video => {
                             // Stays on the list, since installing a decoder can help.
                             self.unplayable.lock().unwrap().insert(item.media_id.clone());
@@ -202,6 +216,15 @@ impl Core {
                 }
             }
         }
+        let stopped = self.face_scan_stop.load(Ordering::SeqCst);
+        if stopped {
+            if unclustered_faces > 0 {
+                let _ = self.cluster_faces(DEFAULT_FACE_THRESHOLD);
+            }
+            progress(processed.min(total), faces_found, true);
+            self.emit(Event::FacesUpdated);
+            return Ok(());
+        }
         if faces_found > 0
             || unclustered_faces > 0
             || !auto
@@ -220,7 +243,13 @@ impl Core {
     fn look_for_faces(&self, session: &OnnxFaceSession, item: &PetWork, ffmpeg: Option<&str>) -> Option<Vec<NewFace>> {
         let (cache, path) = (self.cache_dir(), Path::new(&item.abs_path));
         let faces = if item.is_video {
-            faces_in_video(session, path, ffmpeg, &|| self.thumb_cache.yield_to_viewer())?
+            faces_in_video(
+                session,
+                path,
+                ffmpeg,
+                &|| self.face_scan_stop.load(Ordering::SeqCst),
+                &|| self.thumb_cache.yield_to_viewer(),
+            )?
         } else {
             // Fast path: reuse cached 1600px SSD preview if available, else downscaled decode (<=1280px).
             let preview = thumb_path(&cache, &item.media_id, ThumbSize::Lg);
@@ -264,17 +293,24 @@ fn faces_in_video(
     session: &OnnxFaceSession,
     path: &Path,
     ffmpeg: Option<&str>,
+    stopped: &dyn Fn() -> bool,
     yield_step: &dyn Fn(),
 ) -> Option<Vec<FaceView>> {
     let mut seen = Vec::new();
     let (score_t, iou_t) = detector_thresholds(session.detector_kind());
     for (at_ms, img) in video::sample_frames(path, ffmpeg, VIDEO_DIM).ok()? {
+        if stopped() {
+            return None;
+        }
         yield_step();
         let img = Arc::new(img);
         for face in session.detect_and_embed(&img, score_t, iou_t).ok()? {
             let quality = face.confidence * (face.bbox[2] * face.bbox[3]).sqrt();
             seen.push(Seen { at_ms, quality, look: face.embedding.clone(), what: (face, Arc::clone(&img)) });
         }
+    }
+    if stopped() {
+        return None;
     }
     Some(keep_distinct(seen, 0.50).into_iter().map(|s| (Some(s.at_ms), s.what.0, s.what.1)).collect())
 }

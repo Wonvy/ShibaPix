@@ -13,6 +13,7 @@ import {
   RefreshCw,
   RotateCcw,
   ScanFace,
+  Square,
   Trash2,
   Upload,
   Users,
@@ -76,6 +77,7 @@ export function PeopleView({
   const [tab, setTab] = useState<"active" | "excluded">("active");
   const [selectMode, setSelectMode] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const [rescanConfirmOpen, setRescanConfirmOpen] = useState(false);
   const [reclustering, setReclustering] = useState(false);
   const [renaming, setRenaming] = useState<Person | null>(null);
@@ -99,6 +101,10 @@ export function PeopleView({
   const dragRef = useRef<DragState | null>(null);
   const [dragUi, setDragUi] = useState<DragState | null>(null);
   const suppressClickRef = useRef(false);
+
+  useEffect(() => {
+    if (!faceScan.active) setStopping(false);
+  }, [faceScan.active]);
 
   useEffect(() => {
     setCollapsedMap((prev) => {
@@ -403,9 +409,20 @@ export function PeopleView({
   };
 
   const handleScan = async (rescanAll = false) => {
+    setStopping(false);
     try {
       await api.scanFaces(rescanAll);
     } catch (err) {
+      toast(String(err), "error");
+    }
+  };
+
+  const handleStopScan = async () => {
+    setStopping(true);
+    try {
+      await api.stopFaceScan();
+    } catch (err) {
+      setStopping(false);
       toast(String(err), "error");
     }
   };
@@ -643,26 +660,36 @@ export function PeopleView({
         <Button
           variant="secondary"
           onClick={() => void handleRecluster()}
-          disabled={faceScan.active || reclustering}
+          disabled={reclustering}
           busy={reclustering}
         >
           <RefreshCw size={14} /> {t("people.recluster")}
         </Button>
         <Button
           variant="secondary"
-          disabled={!modelStatus?.ready || faceScan.active}
+          disabled={!modelStatus?.ready}
           onClick={() => setRescanConfirmOpen(true)}
         >
           <RotateCcw size={14} /> {t("people.rescanAll")}
         </Button>
-        <Button
-          variant="primary"
-          disabled={!modelStatus?.ready || faceScan.active}
-          busy={faceScan.active}
-          onClick={() => void handleScan(false)}
-        >
-          <ScanFace size={14} /> {t("people.scanNow")}
-        </Button>
+        {faceScan.active ? (
+          <Button
+            variant="danger"
+            disabled={stopping}
+            busy={stopping}
+            onClick={() => void handleStopScan()}
+          >
+            <Square size={13} /> {t(stopping ? "people.stopping" : "people.stopScan")}
+          </Button>
+        ) : (
+          <Button
+            variant="primary"
+            disabled={!modelStatus?.ready}
+            onClick={() => void handleScan(false)}
+          >
+            <ScanFace size={14} /> {t("people.scanNow")}
+          </Button>
+        )}
       </PageHeader>
 
       {/* Offline ONNX Model Banner */}

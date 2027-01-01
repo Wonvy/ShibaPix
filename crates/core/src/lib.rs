@@ -168,6 +168,7 @@ pub struct Core {
     pub(crate) semantic_scanning: AtomicBool,
     pub(crate) semantic_scan_stop: AtomicBool,
     pub(crate) face_scanning: AtomicBool,
+    pub(crate) face_scan_stop: AtomicBool,
     pub(crate) recognising: AtomicBool,
     pub(crate) recognise_requested: AtomicBool,
     /// Videos that could not be opened since the start, not to be tried again and again.
@@ -231,6 +232,7 @@ impl Core {
             semantic_scanning: AtomicBool::new(false),
             semantic_scan_stop: AtomicBool::new(false),
             face_scanning: AtomicBool::new(false),
+            face_scan_stop: AtomicBool::new(false),
             recognising: AtomicBool::new(false),
             recognise_requested: AtomicBool::new(false),
             unplayable: Mutex::new(HashSet::new()),
