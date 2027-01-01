@@ -1,12 +1,13 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { AudioLines, Check, Play, RotateCcw, Trash2, X } from "lucide-react";
+import { ArrowLeft, AudioLines, Check, Play, RotateCcw, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, mediaUrl, subscribeEvents, thumbUrl, type TrashItem, type TrashStatus } from "../lib/api";
 import { useT } from "../lib/i18n";
-import { formatDuration, formatSize } from "../lib/platform";
+import { formatDuration, formatSize, hasInsetTitlebar, hasWindowControls, WINDOW_CONTROLS_WIDTH } from "../lib/platform";
+import { useUi } from "../lib/store";
 import { AudioTile } from "./AudioCard";
 import { toast } from "./Toast";
-import { Button, cx, EmptyState, IconButton, isPageShortcut, Modal, PageHeader, Select } from "./ui";
+import { Button, cx, EmptyState, isPageShortcut, Modal, PageHeader, Select, Tip } from "./ui";
 
 const GAP = 6;
 const TILE = 150;
@@ -96,6 +97,11 @@ export function TrashView({ onRefreshLibrary }: { onRefreshLibrary: () => void }
     lastClicked.current = index;
     setSelected(next);
   };
+
+  useEffect(() => {
+    useUi.getState().setDarkOverlay(preview !== null);
+    return () => useUi.getState().setDarkOverlay(false);
+  }, [preview]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -271,13 +277,32 @@ export function TrashView({ onRefreshLibrary }: { onRefreshLibrary: () => void }
           onKeyDown={(e) => e.key === "Escape" && setPreview(null)}
           className="fixed inset-0 z-50 flex flex-col bg-black text-white outline-none"
         >
-          <div className="flex h-14 shrink-0 items-center gap-3 px-4 pr-[150px]">
-            <IconButton label={t("common.close")} onClick={() => setPreview(null)} className="text-white">
-              <X size={17} />
-            </IconButton>
-            <div className="min-w-0 flex-1">
-              <div className="truncate text-[13px]">{preview.file_name}</div>
-              <div className="truncate text-[11.5px] text-white/60">
+          <div
+            data-tauri-drag-region
+            className={cx(
+              "flex h-12 shrink-0 items-center gap-3 px-4",
+              hasInsetTitlebar && "pl-[76px]",
+            )}
+            style={{ paddingRight: hasWindowControls ? WINDOW_CONTROLS_WIDTH + 16 : 16 }}
+          >
+            <Tip
+              label={t("lightbox.close")}
+              shortcut={!preview.is_video && preview.media_type !== "audio" ? ["Esc", "Space"] : "Esc"}
+            >
+              <button
+                type="button"
+                aria-label={t("lightbox.close")}
+                onClick={() => setPreview(null)}
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-white/[0.08] px-2.5 text-[12.5px] font-medium text-white/90 transition-colors hover:bg-white/[0.16] hover:text-white active:bg-white/[0.22]"
+              >
+                <ArrowLeft size={15} />
+                <span>{t("lightbox.back")}</span>
+              </button>
+            </Tip>
+            <div className="h-4 w-px shrink-0 bg-white/15" aria-hidden />
+            <div className="min-w-0 flex-1" data-tauri-drag-region>
+              <div className="truncate text-[13px]" data-tauri-drag-region>{preview.file_name}</div>
+              <div className="truncate text-[11.5px] text-white/60" data-tauri-drag-region>
                 {preview.storage_name} / {preview.original_path}
               </div>
             </div>

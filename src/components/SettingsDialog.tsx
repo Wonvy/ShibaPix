@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   Bot,
   Check,
   Copy,
@@ -6,13 +7,16 @@ import {
   Download,
   Film,
   FolderOpen,
+  FolderSync,
   HardDrive,
   Info,
   Languages,
   Palette,
   RefreshCw,
+  RotateCcw,
   ScanFace,
   ScrollText,
+  ShieldCheck,
   Sparkles,
   Square,
   Trash2,
@@ -25,15 +29,17 @@ import {
   api,
   type AppStatus,
   type CacheStats,
+  type DirsInfo,
   type FaceClusterMode,
   type FaceModelPresetId,
   type LogSnapshot,
   type SemanticStatus,
+  type TargetPreview,
 } from "../lib/api";
 import { builtinMessages, type MessageKey, useT } from "../lib/i18n";
 import { exportFile, importFile, LangFileError, type LangPack, packCodeOf, packPref } from "../lib/langPack";
 import { useLangPacks } from "../lib/langPacks";
-import { formatSize, isTauri, pickFile, revealInDir, saveTextFile } from "../lib/platform";
+import { formatSize, isTauri, pickDirectory, pickFile, revealInDir, saveTextFile, setQuitting } from "../lib/platform";
 import { type CloseBehavior, type LangPref, type SettingsTab, type ThemePref, useActivityStore, useUi } from "../lib/store";
 import { checkForUpdate, useUpdater } from "../lib/updater";
 import { AiSettings } from "./AiSettings";
@@ -43,6 +49,7 @@ import {
   Badge,
   Button,
   cx,
+  Field,
   Menu,
   MenuItem,
   MenuSeparator,
@@ -91,6 +98,9 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
   const [faceClusterMode, setFaceClusterMode] = useState<FaceClusterMode>("balanced");
   const [facePresetBusy, setFacePresetBusy] = useState<FaceModelPresetId | null>(null);
   const [cacheStats, setCacheStats] = useState<CacheStats | null>(null);
+  const [dirsInfo, setDirsInfo] = useState<DirsInfo | null>(null);
+  const [migrateKind, setMigrateKind] = useState<"data" | "cache" | null>(null);
+  const [migrateReset, setMigrateReset] = useState(false);
   const [prewarming, setPrewarming] = useState(false);
   const [logSnap, setLogSnap] = useState<LogSnapshot | null>(null);
   const [logLevel, setLogLevel] = useState<"ALL" | "WARN" | "ERROR">("ALL");
@@ -136,6 +146,9 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
       })
       .catch(() => {});
     void api.cacheStats().then(setCacheStats).catch(() => {});
+    if (tab === "cache") {
+      void api.dirsInfo().then(setDirsInfo).catch(() => {});
+    }
     if (tab === "faces") {
       void loadSemantic();
     }
@@ -762,18 +775,86 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
                   {t("settings.prewarm")}
                 </Button>
               </SettingRow>
-              <SettingRow label={t("settings.dataDir")} hint={status?.data_dir}>
-                {status?.data_dir && (
-                  <Button size="sm" onClick={() => void revealInDir(status.data_dir)}>
-                    <FolderOpen size={13} /> {t("settings.openDir")}
+              <SettingRow
+                label={t("settings.dataDir")}
+                hint={
+                  <>
+                    <span className="block break-all font-mono text-[11.5px]">
+                      {dirsInfo?.data_dir ?? status?.data_dir ?? ""}
+                      {dirsInfo ? ` (${formatSize(dirsInfo.data_bytes)})` : ""}
+                    </span>
+                    {dirsInfo?.env_override && (
+                      <span className="mt-0.5 block text-[11.5px] text-warning">{t("settings.dirEnvLocked")}</span>
+                    )}
+                  </>
+                }
+              >
+                <div className="flex flex-wrap justify-end gap-1.5">
+                  {(dirsInfo?.data_dir ?? status?.data_dir) && (
+                    <Button size="sm" onClick={() => void revealInDir((dirsInfo?.data_dir ?? status?.data_dir)!)}>
+                      <FolderOpen size={13} /> {t("settings.openDir")}
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    disabled={Boolean(dirsInfo?.env_override)}
+                    onClick={() => {
+                      setMigrateReset(false);
+                      setMigrateKind("data");
+                    }}
+                  >
+                    <FolderSync size={13} /> {t("settings.changeDir")}
                   </Button>
-                )}
+                  {dirsInfo?.custom_data_dir && !dirsInfo.env_override && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        setMigrateReset(true);
+                        setMigrateKind("data");
+                      }}
+                    >
+                      <RotateCcw size={13} /> {t("settings.resetDir")}
+                    </Button>
+                  )}
+                </div>
               </SettingRow>
               <SettingRow
                 label={t("settings.cacheDir")}
-                hint={`${status?.cache_dir ?? ""} (${formatSize(cacheStats?.disk_cache_bytes ?? status?.cache_bytes ?? 0)})`}
+                hint={
+                  <span className="block break-all font-mono text-[11.5px]">
+                    {dirsInfo?.cache_dir ?? status?.cache_dir ?? ""} (
+                    {formatSize(dirsInfo?.cache_bytes ?? cacheStats?.disk_cache_bytes ?? status?.cache_bytes ?? 0)})
+                  </span>
+                }
               >
-                <div className="flex gap-2">
+                <div className="flex flex-wrap justify-end gap-1.5">
+                  {(dirsInfo?.cache_dir ?? status?.cache_dir) && (
+                    <Button size="sm" onClick={() => void revealInDir((dirsInfo?.cache_dir ?? status?.cache_dir)!)}>
+                      <FolderOpen size={13} /> {t("settings.openDir")}
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      setMigrateReset(false);
+                      setMigrateKind("cache");
+                    }}
+                  >
+                    <FolderSync size={13} /> {t("settings.changeDir")}
+                  </Button>
+                  {dirsInfo?.custom_cache_dir && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        setMigrateReset(true);
+                        setMigrateKind("cache");
+                      }}
+                    >
+                      <RotateCcw size={13} /> {t("settings.resetDir")}
+                    </Button>
+                  )}
                   <Button
                     size="sm"
                     variant="danger"
@@ -782,12 +863,24 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
                       toast(`Freed ${formatSize(r.freed_bytes)}`);
                       onRefreshStatus();
                       void api.cacheStats().then(setCacheStats);
+                      void api.dirsInfo().then(setDirsInfo);
                     }}
                   >
                     {t("storage.clearCache")}
                   </Button>
                 </div>
               </SettingRow>
+              <MigrateDirModal
+                kind={migrateKind}
+                reset={migrateReset}
+                info={dirsInfo}
+                onClose={() => setMigrateKind(null)}
+                onDone={() => {
+                  onRefreshStatus();
+                  void api.cacheStats().then(setCacheStats);
+                  void api.dirsInfo().then(setDirsInfo);
+                }}
+              />
             </div>
           )}
 
@@ -920,6 +1013,188 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
           )}
         </div>
       </div>
+    </Modal>
+  );
+}
+
+function MigrateDirModal({
+  kind,
+  reset,
+  info,
+  onClose,
+  onDone,
+}: {
+  kind: "data" | "cache" | null;
+  reset: boolean;
+  info: DirsInfo | null;
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const t = useT();
+  const [target, setTarget] = useState("");
+  const [preview, setPreview] = useState<TargetPreview | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [needsRestart, setNeedsRestart] = useState(false);
+
+  const isData = kind === "data";
+  const currentPath = isData ? (info?.data_dir ?? "") : (info?.cache_dir ?? "");
+  const defaultPath = isData ? (info?.default_data_dir ?? "") : (info?.default_cache_dir ?? "");
+  const currentBytes = isData ? (info?.data_bytes ?? 0) : (info?.cache_bytes ?? 0);
+
+  useEffect(() => {
+    if (!kind) return;
+    setTarget(reset ? defaultPath : "");
+    setPreview(null);
+    setBusy(false);
+    setNeedsRestart(false);
+  }, [kind, reset, defaultPath]);
+
+  useEffect(() => {
+    if (!kind) return;
+    const trimmed = target.trim();
+    if (!trimmed) {
+      setPreview(null);
+      return;
+    }
+    let alive = true;
+    const timer = setTimeout(() => {
+      void api
+        .previewTargetDir(kind, trimmed)
+        .then((res) => alive && setPreview(res))
+        .catch(() => alive && setPreview(null));
+    }, 120);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [kind, target]);
+
+  const browse = async () => {
+    const picked = await pickDirectory(target.trim() || currentPath || undefined);
+    if (picked) setTarget(picked);
+  };
+
+  const restartApp = async () => {
+    if (!isTauri) {
+      onClose();
+      return;
+    }
+    try {
+      await setQuitting(true);
+      const { relaunch } = await import("@tauri-apps/plugin-process");
+      await relaunch();
+    } catch (err) {
+      await setQuitting(false);
+      toast(String(err), "error");
+    }
+  };
+
+  const runMigration = async () => {
+    if (!kind) return;
+    setBusy(true);
+    try {
+      const res = isData
+        ? await api.migrateDataDir(reset ? undefined : target.trim(), reset)
+        : await api.migrateCacheDir(reset ? undefined : target.trim(), reset);
+      const freed = formatSize(res.freed_bytes);
+      if (res.restart_required) {
+        setNeedsRestart(true);
+        toast(t("settings.migrateDataDone", { path: res.new_path, freed }));
+        onDone();
+        setTimeout(() => void restartApp(), 650);
+      } else {
+        toast(t("settings.migrateCacheDone", { path: res.new_path, freed }));
+        onDone();
+        onClose();
+      }
+    } catch (err) {
+      toast(String(err), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const canSubmit = !busy && !needsRestart && (reset || Boolean(target.trim() && (!preview || preview.valid)));
+
+  return (
+    <Modal
+      open={Boolean(kind)}
+      onClose={() => !busy && onClose()}
+      title={t(isData ? "settings.migrateDataTitle" : "settings.migrateCacheTitle")}
+      width="max-w-lg"
+      footer={
+        needsRestart ? (
+          <Button variant="primary" onClick={() => void restartApp()}>
+            <RefreshCw size={14} /> {t("settings.migrateRestartNow")}
+          </Button>
+        ) : (
+          <>
+            <Button variant="ghost" disabled={busy} onClick={onClose}>
+              {t("common.cancel")}
+            </Button>
+            <Button variant="primary" busy={busy} disabled={!canSubmit} onClick={() => void runMigration()}>
+              {busy ? t("settings.migrating") : t("settings.migrateStart")}
+            </Button>
+          </>
+        )
+      }
+    >
+      {kind && (
+        <div className="space-y-4">
+          <div className="rounded-xl bg-hover px-3.5 py-2.5 text-[12px]">
+            <div className="text-fg-3">{t("settings.migrateCurrent")}</div>
+            <div className="mt-0.5 break-all font-mono text-[11.5px] text-fg">
+              {currentPath}
+              <span className="ml-2 font-sans text-fg-3">({formatSize(currentBytes)})</span>
+            </div>
+          </div>
+
+          {reset ? (
+            <div className="space-y-2">
+              <div className="rounded-xl border border-line px-3.5 py-2.5 text-[12px]">
+                <div className="text-fg-3">{t("settings.migrateTarget")}</div>
+                <div className="mt-0.5 break-all font-mono text-[11.5px] text-fg">{defaultPath}</div>
+              </div>
+              <p className="text-[12.5px] leading-relaxed text-fg-2">{t("settings.migrateResetConfirm")}</p>
+            </div>
+          ) : (
+            <Field label={t("settings.migrateTarget")}>
+              <div className="flex gap-2">
+                <TextInput
+                  autoFocus
+                  disabled={busy}
+                  value={target}
+                  onChange={(e) => setTarget(e.target.value)}
+                  placeholder={isData ? "D:\\ShibaPixData" : "D:\\ShibaPixCache"}
+                />
+                <Button disabled={busy} onClick={() => void browse()}>
+                  <FolderOpen size={14} /> {t("storage.pickFolder")}
+                </Button>
+              </div>
+            </Field>
+          )}
+
+          {preview && !preview.valid && preview.error && (
+            <div className="flex items-start gap-2 rounded-lg bg-danger/10 px-3 py-2 text-[12px] text-danger">
+              <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+              <span>{preview.error}</span>
+            </div>
+          )}
+
+          {!reset && preview && preview.valid && preview.appended_subfolder && (
+            <div className="space-y-1 rounded-lg bg-hover px-3 py-2 text-[12px]">
+              <div className="text-fg-3">{t("settings.migrateResolved")}</div>
+              <div className="break-all font-mono text-[11.5px] text-fg">{preview.resolved_path}</div>
+              <div className="text-[11.5px] text-fg-3">{t("settings.migrateSubfolderNote")}</div>
+            </div>
+          )}
+
+          <div className="flex items-start gap-2 rounded-lg bg-accent-soft/20 px-3 py-2.5 text-[12px] leading-relaxed text-fg-2">
+            <ShieldCheck size={15} className="mt-0.5 shrink-0 text-accent" />
+            <span>{t(isData ? "settings.migrateDataSafeHint" : "settings.migrateCacheSafeHint")}</span>
+          </div>
+        </div>
+      )}
     </Modal>
   );
 }

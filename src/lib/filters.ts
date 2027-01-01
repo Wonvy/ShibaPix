@@ -4,7 +4,30 @@ import type { useUi } from "./store";
 type UiState = ReturnType<typeof useUi.getState>;
 
 /** Filters beyond source and stars. */
-export type MoreFilters = Pick<MediaFilter, "tag" | "camera" | "lens" | "taken_from" | "taken_to" | "min_size" | "on_day" | "ids">;
+export type MoreFilters = Pick<
+  MediaFilter,
+  "tag" | "camera" | "lens" | "taken_from" | "taken_to" | "min_size" | "on_day" | "ids" | "min_text_score" | "max_text_score"
+>;
+
+export type TextDensityPreset = "all" | "has_text" | "text_heavy" | "no_text";
+export const TEXT_HAS_MIN = 18;
+export const TEXT_HEAVY_MIN = 42;
+export const TEXT_NONE_MAX = 12;
+
+export function textPresetOf(more: MoreFilters): TextDensityPreset {
+  if (typeof more.min_text_score === "number") {
+    return more.min_text_score >= TEXT_HEAVY_MIN ? "text_heavy" : "has_text";
+  }
+  if (typeof more.max_text_score === "number") return "no_text";
+  return "all";
+}
+
+export function textPresetPatch(preset: TextDensityPreset): Partial<MoreFilters> {
+  if (preset === "has_text") return { min_text_score: TEXT_HAS_MIN, max_text_score: undefined };
+  if (preset === "text_heavy") return { min_text_score: TEXT_HEAVY_MIN, max_text_score: undefined };
+  if (preset === "no_text") return { min_text_score: undefined, max_text_score: TEXT_NONE_MAX };
+  return { min_text_score: undefined, max_text_score: undefined };
+}
 
 export type FilterState = Pick<
   UiState,

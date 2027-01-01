@@ -7,6 +7,7 @@ pub mod film;
 pub mod live;
 mod raw;
 pub mod scanner;
+pub mod text_density;
 pub mod thumbs;
 pub mod video;
 #[cfg(windows)]

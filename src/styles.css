@@ -121,6 +121,13 @@
     height: 100%;
   }
 
+  *,
+  *::before,
+  *::after {
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
   body {
     margin: 0;
     overflow: hidden;
@@ -134,13 +141,22 @@
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
-    user-select: none;
-    -webkit-user-select: none;
     cursor: default;
   }
 
   ::selection {
+    background: transparent;
+    color: inherit;
+  }
+
+  input::selection,
+  textarea::selection,
+  [contenteditable=""]::selection,
+  [contenteditable="true"]::selection,
+  [contenteditable=""] *::selection,
+  [contenteditable="true"] *::selection {
     background: var(--accent-soft);
+    color: inherit;
   }
 
   :focus-visible {
@@ -170,8 +186,10 @@
     background-size: 12px 12px;
   }
 
-  input,
-  textarea {
+  input:not([type="range"]):not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="reset"]),
+  textarea,
+  [contenteditable=""],
+  [contenteditable="true"] {
     user-select: text;
     -webkit-user-select: text;
   }

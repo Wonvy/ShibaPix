@@ -12,7 +12,7 @@ async function currentWindow() {
 export function WindowControls() {
   const t = useT();
   const [maximized, setMaximized] = useState(false);
-  const overLightbox = useUi((s) => s.lightboxMediaId !== null);
+  const overDark = useUi((s) => s.lightboxMediaId !== null || s.darkOverlay);
   const hidden = useUi((s) => s.fullscreen);
 
   useEffect(() => {
@@ -41,15 +41,21 @@ export function WindowControls() {
 
   return (
     <div
-      className={cx("fixed right-0 top-0 z-[55] flex h-12", overLightbox ? "text-white/80" : "text-fg-2")}
+      className={cx(
+        "fixed right-0 top-0 z-[55] flex h-12",
+        overDark
+          ? "text-white/60 before:pointer-events-none before:absolute before:left-0 before:top-1/2 before:h-4 before:w-px before:-translate-y-1/2 before:bg-white/15"
+          : "text-fg-2",
+      )}
       style={{ width: WINDOW_CONTROLS_WIDTH }}
       onDoubleClick={(e) => e.stopPropagation()}
     >
-      <Caption label={t("window.minimize")} onClick={() => run("minimize")}>
+      <Caption label={t("window.minimize")} dark={overDark} onClick={() => run("minimize")}>
         <path d="M0 5.5h10" />
       </Caption>
       <Caption
         label={maximized ? t("window.restore") : t("window.maximize")}
+        dark={overDark}
         onClick={() => run("toggleMaximize")}
       >
         {maximized ? (
@@ -61,7 +67,7 @@ export function WindowControls() {
           <rect x="0.5" y="0.5" width="9" height="9" rx="1" />
         )}
       </Caption>
-      <Caption label={t("window.close")} danger onClick={() => run("close")}>
+      <Caption label={t("window.close")} dark={overDark} danger onClick={() => run("close")}>
         <path d="M0.5 0.5l9 9M9.5 0.5l-9 9" />
       </Caption>
     </div>
@@ -71,11 +77,13 @@ export function WindowControls() {
 function Caption({
   label,
   danger = false,
+  dark = false,
   onClick,
   children,
 }: {
   label: string;
   danger?: boolean;
+  dark?: boolean;
   onClick: () => void;
   children: React.ReactNode;
 }) {
@@ -87,7 +95,11 @@ function Caption({
       onClick={onClick}
       className={cx(
         "flex h-full w-[46px] items-center justify-center transition-colors",
-        danger ? "hover:bg-[#c42b1c] hover:text-white active:bg-[#c42b1c]/85" : "hover:bg-hover active:bg-active",
+        danger
+          ? "hover:bg-[#c42b1c] hover:text-white active:bg-[#c42b1c]/85"
+          : dark
+            ? "hover:bg-white/10 hover:text-white active:bg-white/15"
+            : "hover:bg-hover active:bg-active",
       )}
     >
       <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1" aria-hidden>

@@ -7,9 +7,9 @@ pub const CATEGORY_SCREENSHOT: &str = "screenshot";
 pub const CATEGORY_CHAT_SCREENSHOT: &str = "chat_screenshot";
 /// A picture or video saved *from* a chat app.
 pub const CATEGORY_CHAT_MEDIA: &str = "chat_media";
-/// Bump whenever screenshot / chat-screenshot detection rules improve so existing libraries
-/// automatically refresh their categories once on startup.
-pub const CLASSIFIER_VERSION: u32 = 2;
+/// Bump whenever screenshot / chat-screenshot / text-density detection rules improve so existing
+/// libraries automatically refresh their categories and text scores once on startup.
+pub const CLASSIFIER_VERSION: u32 = 3;
 
 const SCREENSHOT_WORDS: &[&str] = &[
     "screenshot", "screen shot", "screen_shot", "screencap", "screen_capture",

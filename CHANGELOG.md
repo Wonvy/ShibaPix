@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.6.5 - 2027-01-02
+
+### English
+- **Safe local index & cache directory migration**: move **Local Index & Config Directory** (`data_dir`) or **Thumbnail & Preview Cache Directory** (`cache_dir`) to any folder/drive in **Settings → Cache & Data** (or reset to default) while automatically reclaiming old disk space; cache migration runs live with zero restart (copy + per-file byte verification, `faces.crop_path` rewrite, immediate old-cache cleanup), while data migration uses SQLite `VACUUM INTO` + `PRAGMA quick_check(1)` + internal path rewriting + atomic `paths.json` switch + automatic restart cleanup of Windows-locked files, with automatic dedicated subfolder protection (`ShibaPixData` / `ShibaPixCache`) for non-empty target directories.
+- **Unified single-pass AI & thumbnail pipeline**: thumbnails compute `dhash`, chat-screenshot layout, and text density directly in memory during creation without re-reading JPEG cache files; when 2+ offline AI models (Faces, Pets, Semantic CLIP) are installed, imports and scans run a unified single-pass scanner (`scan_unified_ai`) that decodes each photo or samples each video **once**, feeds all active models from the same pixels/frames, opportunistically writes missing `Sm` thumbnails, and commits results in batches.
+- **Text-density filtering & sorting for screenshot cleanup**: added a fast, zero-model offline visual text-density estimator (`0–100`, `CLASSIFIER_VERSION = 3`) using local flat-background bimodal ink contrast, RGB linear-segment anti-aliasing fit, and horizontal stroke-line coherence to separate text-heavy screenshots (chat logs, notices, articles, receipts) from photos captured inside WeChat screenshots; added one-click **All / Has Text / Text-Heavy / Photo (No Text)** filter pills, **Most Text First** (`text_desc`) sorting, and subtle `Txt` density badges in screenshot/chat views and Filter Panel.
+- **Referenced folder context menu & path relocation**: added a right-click menu to sidebar **Referenced Folders** (and unified dialogs in **Storage & Stats**) supporting **Scan Now**, **Change Location** (editable path + folder picker, preserving ratings/albums/faces with explicit warnings for missing vs unmatched folders and optional force switch), **Rename**, **Reveal in File Manager**, **Copy Path**, **Test Connection**, and **Remove Reference**.
+- **Lightbox preview UX & desktop interaction polish**: moved photo/trash preview exit from the top-right `×` to an unmistakable top-left **`← Back`** button (with `Esc` / `Space` shortcut badges, window drag region, macOS inset titlebar support, and a hairline separator + dark hover fix on `WindowControls`) so exiting preview never conflicts with the parent window close button; disabled all native WebView default context menus and blocked accidental non-input text selection (`selectstart`, `Ctrl+A`, and transparent non-input `::selection`).
+
+### 中文
+- **本机索引与缓存目录安全更换迁移（自动释放旧空间）**：在「设置 → 缓存与数据目录」支持将**本机索引与配置目录**和**独立缩略图与预览缓存目录**更换至其他盘符/文件夹或一键恢复默认，并自动清理旧目录避免占空间；缓存目录支持不停机热迁移（逐文件复制并校验字节数、同步更新人脸裁剪路径、立即释放旧缓存），索引目录通过 SQLite `VACUUM INTO` 在线快照 + `PRAGMA quick_check(1)` 完整性校验 + 内部路径重写 + 原子 `paths.json` 切换，立即清理大体积目录并在重启首阶段清理 Windows 占用的旧 DB/日志残余；选择非空目标目录时自动创建 `ShibaPixData` / `ShibaPixCache` 专属子目录，绝不误删用户其他文件。
+- **导入与扫描效率优化（单次解码 + 多模型统一扫描）**：缩略图生成阶段直接从内存像素同步完成 `dhash`、聊天截图布局和文字密度计算，消除二次读盘解码；当已安装 2 个及以上离线 AI 模型（人脸、宠物、离线语义搜图）时，导入/扫描自动进入单趟统一识别管线（`scan_unified_ai`），每张照片仅解码一次、每个视频仅抽帧一次即可同时喂给所有待跑模型并按批次提交，大幅降低磁盘/NAS 读写与 CPU 开销。
+- **微信截图与截图按文字含量二次筛选**：新增零外部模型、毫秒级离线文字密度检测引擎（`0–100` 分，`CLASSIFIER_VERSION = 3`），通过局部平坦背景、单极性墨色对比、抗锯齿 RGB 线性拟合与水平笔画行连贯度精准区分「纯照片 / 微信里截的照片」与「带文字 / 文字较多」的聊天记录、通知、文章和账单；筛选栏一键提供**「全部 / 带文字 / 文字较多 / 无文字(照片)」**切换、**「文字多→少」**排序与卡片文字密度角标，配合框选安全批量清理纯文字截图。
+- **侧边栏「引用位置」右键菜单与位置/名称修改**：为左侧引用位置文件夹新增完整右键菜单（同步复用到「存储与空间」页），支持**立即扫描、修改位置**（支持手动编辑路径/SMB 路径与选择文件夹，保留星级/相册/人脸，区分目录不存在与未匹配并支持确认强制切换）、**重命名、在文件管理器中打开、复制路径、测试连接、移除引用**。
+- **空格预览与桌面交互体验优化**：将大图预览与回收站预览的退出按钮从右上角 `×` 移至左上角醒目的 **`← 返回`** 按钮，彻底避免与父窗口关闭按钮混淆，同时优化深色预览下窗口控制区的分隔线、悬停态与顶栏拖拽；全局禁用浏览器/WebView 默认右键菜单，并禁止非输入文本被意外拖选或全选变蓝。
+
 ## 0.6.4 - 2027-01-01
 
 ### English

@@ -216,6 +216,8 @@ fn sample(name: &str, bytes: &[u8]) -> (tempfile::TempDir, PendingFile) {
         abs_path: path.to_string_lossy().into(),
         media_type: "image".into(),
         format: "raw".into(),
+        width: 0,
+        height: 0,
         modified_at: 5,
         category: String::new(),
     };

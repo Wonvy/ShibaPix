@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use chrono::Utc;
-pub use backup::{BackupInfo, read_backup_info, write_backup};
+pub use backup::{BackupInfo, read_backup_info, snapshot_for_migration, write_backup};
 pub use browse::PeriodCount;
 pub use classify::*;
 pub use folder_data::{Merge, MergeReport, folder_data_digest, write_folder_data};
@@ -322,6 +322,17 @@ impl Store {
             params![now, id],
         )?;
         Ok(())
+    }
+
+    pub fn rename_storage(&self, id: &str, name: &str) -> Result<StorageLocation> {
+        let updated = self.conn.execute(
+            "UPDATE storages SET name = ?1 WHERE id = ?2",
+            params![name, id],
+        )?;
+        if updated == 0 {
+            return Err(StoreError::NotFound(format!("storage {id}")));
+        }
+        self.get_storage(id)
     }
 
     pub fn remove_storage(&self, id: &str) -> Result<()> {
@@ -1935,6 +1946,7 @@ pub(crate) fn media_query(
         Some("taken_asc") => "m.taken_at ASC, m.file_name ASC",
         Some("size_desc") => "m.size_bytes DESC, m.taken_at DESC",
         Some("name_asc") => "m.file_name ASC",
+        Some("text_desc") => "COALESCE(m.text_score, -1) DESC, m.taken_at DESC",
         _ => "m.taken_at DESC, m.created_at DESC",
     };
     sql.push_str(" ORDER BY ");
@@ -2008,6 +2020,14 @@ fn add_conditions(filter: &MediaFilter, conds: &mut Vec<String>, values: &mut Ve
     }
     if filter.no_screenshots == Some(true) {
         conds.push("COALESCE(m.category, '') NOT IN ('screenshot', 'chat_screenshot')".to_string());
+    }
+    if let Some(min_text) = filter.min_text_score {
+        conds.push("COALESCE(m.text_score, -1) >= ?".to_string());
+        values.push(min_text.into());
+    }
+    if let Some(max_text) = filter.max_text_score {
+        conds.push("m.text_score IS NOT NULL AND m.text_score <= ?".to_string());
+        values.push(max_text.into());
     }
     if filter.favorites_only == Some(true) {
         conds.push("m.is_favorite = 1".to_string());

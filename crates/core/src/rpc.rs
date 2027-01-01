@@ -5,7 +5,7 @@ use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use serde_json::{Value, json};
 use shibapix_media::compress::{ImageCompressOptions, VideoTranscodeOptions};
-use shibapix_store::{MediaFilter, NewStorage};
+use shibapix_store::{MediaFilter, NewStorage, StorageKind};
 
 use crate::{Core, CoreError, Event, Result, file_ops};
 
@@ -63,6 +63,19 @@ impl Core {
                 });
                 Ok(serde_json::to_value(storage)?)
             }
+            "storages.rename" => {
+                let id = req_str(&params, "id")?;
+                let name = req_str(&params, "name")?.trim().to_string();
+                if name.is_empty() {
+                    return Err(CoreError::BadRequest("Storage name cannot be empty".into()));
+                }
+                let storage = {
+                    let store = self.store.lock().unwrap();
+                    store.rename_storage(&id, &name)?
+                };
+                self.emit(Event::LibraryChanged);
+                Ok(serde_json::to_value(storage)?)
+            }
             "storages.remove" => {
                 let id = req_str(&params, "id")?;
                 {
@@ -75,9 +88,10 @@ impl Core {
             }
             "storages.relocate" => {
                 let (id, path) = (req_str(&params, "id")?, req_str(&params, "path")?);
+                let force = params.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
                 let scan_id = id.clone();
-                let ok = self.in_background(move |core| core.relocate_storage(&id, &path)).await?;
-                if ok {
+                let outcome = self.in_background(move |core| core.relocate_storage(&id, &path, force)).await?;
+                if outcome.ok {
                     self.refresh_watchers();
                     self.emit(Event::LibraryChanged);
                     let core = Arc::clone(self);
@@ -87,7 +101,7 @@ impl Core {
                         }
                     });
                 }
-                Ok(json!({ "ok": ok }))
+                Ok(json!({ "ok": outcome.ok, "reason": outcome.reason }))
             }
             "storages.test" => {
                 let storage = if let Some(id) = params.get("id").and_then(|v| v.as_str()) {
@@ -1151,6 +1165,34 @@ impl Core {
                 Ok(json!({ "started": true }))
             }
             // ---------------------------------------------------------------
+            // Local Data & Cache Directory Migration
+            // ---------------------------------------------------------------
+            "dirs.info" => {
+                let info = self.in_background(|core| Ok(core.dirs_info())).await?;
+                Ok(serde_json::to_value(info)?)
+            }
+            "dirs.preview_target" => {
+                let kind = req_str(&params, "kind")?;
+                let path = req_str(&params, "path")?;
+                Ok(serde_json::to_value(self.preview_target_dir(&kind, &path))?)
+            }
+            "dirs.migrate_cache" => {
+                let path = params.get("path").and_then(|v| v.as_str()).map(String::from);
+                let reset = params.get("reset").and_then(|v| v.as_bool()).unwrap_or(false);
+                let res = self
+                    .in_background(move |core| core.migrate_cache_dir(path.as_deref(), reset))
+                    .await?;
+                Ok(serde_json::to_value(res)?)
+            }
+            "dirs.migrate_data" => {
+                let path = params.get("path").and_then(|v| v.as_str()).map(String::from);
+                let reset = params.get("reset").and_then(|v| v.as_bool()).unwrap_or(false);
+                let res = self
+                    .in_background(move |core| core.migrate_data_dir(path.as_deref(), reset))
+                    .await?;
+                Ok(serde_json::to_value(res)?)
+            }
+            // ---------------------------------------------------------------
             // Phone access over the local network
             // ---------------------------------------------------------------
             "lan.start" => Ok(serde_json::to_value(self.lan_start().await?)?),
@@ -1293,20 +1335,29 @@ impl Core {
         tokio::task::spawn_blocking(move || work(&core)).await.map_err(|e| CoreError::Internal(e.to_string()))?
     }
 
-    /// Points a storage at a new folder. Returns false if none of its photos are there.
-    fn relocate_storage(&self, id: &str, path: &str) -> Result<bool> {
-        let root = std::path::Path::new(path);
+    /// Points a storage at a new folder. Returns `ok: false` if the folder does not exist
+    /// (`reason: "missing"`) or none of its photos are there (`reason: "no_match"`, unless `force`).
+    fn relocate_storage(&self, id: &str, path: &str, force: bool) -> Result<RelocateOutcome> {
+        let trimmed = path.trim();
+        let root = std::path::Path::new(trimmed);
         if self.scanning.lock().unwrap().contains_key(id) {
             return Err(CoreError::BadRequest("This folder is being scanned, try again afterwards".into()));
         }
+        let storage = self.reader.lock().unwrap().get_storage(id)?;
+        if storage.kind == StorageKind::R2 {
+            return Err(CoreError::BadRequest("Cloud storage location cannot be relocated to a local path".into()));
+        }
+        if trimmed.is_empty() || !root.is_dir() {
+            return Ok(RelocateOutcome { ok: false, reason: Some("missing") });
+        }
         let samples = self.reader.lock().unwrap().sample_paths(id, 200)?;
-        if !root.is_dir() || (!samples.is_empty() && !samples.iter().any(|rel| root.join(rel).is_file())) {
-            return Ok(false);
+        if !force && !samples.is_empty() && !samples.iter().any(|rel| root.join(rel).is_file()) {
+            return Ok(RelocateOutcome { ok: false, reason: Some("no_match") });
         }
         // Same form as paths found by a scan.
         let abs_of = |rel: &str| rel.split('/').fold(root.to_path_buf(), |p, part| p.join(part)).to_string_lossy().into_owned();
-        self.store.lock().unwrap().relocate_storage(id, path, abs_of)?;
-        Ok(true)
+        self.store.lock().unwrap().relocate_storage(id, trimmed, abs_of)?;
+        Ok(RelocateOutcome { ok: true, reason: None })
     }
 
     fn fetch_items(&self, ids: &[String]) -> Result<Vec<shibapix_store::MediaItem>> {
@@ -1319,6 +1370,11 @@ impl Core {
         }
         Ok(out)
     }
+}
+
+struct RelocateOutcome {
+    ok: bool,
+    reason: Option<&'static str>,
 }
 
 fn req_str(params: &Value, key: &str) -> Result<String> {

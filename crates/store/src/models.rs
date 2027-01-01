@@ -131,7 +131,12 @@ pub struct MediaFilter {
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_screenshots: Option<bool>,
-    /// "taken_desc" | "taken_asc" | "size_desc" | "name_asc"
+    /// Text-density range (`0..=100`) estimated offline from image pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_text_score: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_text_score: Option<i32>,
+    /// "taken_desc" | "taken_asc" | "size_desc" | "name_asc" | "text_desc"
     pub sort: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,

@@ -2,7 +2,7 @@
 //! without passwords, keys and the task queue. The photos themselves are not part of it.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
@@ -223,4 +223,140 @@ impl Store {
         self.conn.execute("UPDATE faces SET crop_path = ?1 WHERE id = ?2", params![path, face_id])?;
         Ok(())
     }
+
+    /// Rewrites `faces.crop_path` entries pointing inside `old_cache` so they point inside `new_cache`.
+    pub fn rewrite_cache_paths(&self, old_cache: &Path, new_cache: &Path) -> Result<usize> {
+        rewrite_face_crops_in(&self.conn, old_cache, new_cache)
+    }
+}
+
+/// Replace `old_root` prefix of `raw` with `new_root` (case-insensitive on Windows).
+pub(crate) fn replace_path_prefix(raw: &str, old_root: &Path, new_root: &Path) -> Option<String> {
+    let raw_trimmed = raw.trim();
+    if raw_trimmed.is_empty() {
+        return None;
+    }
+    let old_comps: Vec<Component<'_>> = old_root.components().collect();
+    let raw_comps: Vec<Component<'_>> = Path::new(raw_trimmed).components().collect();
+    if old_comps.is_empty() || raw_comps.len() < old_comps.len() {
+        return None;
+    }
+    let same = old_comps.iter().zip(&raw_comps).all(|(a, b)| {
+        if cfg!(windows) {
+            a.as_os_str().to_string_lossy().eq_ignore_ascii_case(&b.as_os_str().to_string_lossy())
+        } else {
+            a == b
+        }
+    });
+    if !same {
+        return None;
+    }
+    let mut out = PathBuf::from(new_root);
+    for comp in &raw_comps[old_comps.len()..] {
+        out.push(comp.as_os_str());
+    }
+    Some(out.to_string_lossy().into_owned())
+}
+
+fn rewrite_face_crops_in(conn: &Connection, old_cache: &Path, new_cache: &Path) -> Result<usize> {
+    let rows: Vec<(String, String)> = {
+        let mut stmt = conn.prepare("SELECT id, crop_path FROM faces WHERE crop_path IS NOT NULL AND crop_path <> ''")?;
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?
+    };
+    let tx = conn.unchecked_transaction()?;
+    let mut updated = 0usize;
+    {
+        let mut stmt = tx.prepare_cached("UPDATE faces SET crop_path = ?1 WHERE id = ?2")?;
+        for (id, path) in rows {
+            if let Some(next) = replace_path_prefix(&path, old_cache, new_cache) {
+                stmt.execute(params![next, id])?;
+                updated += 1;
+            }
+        }
+    }
+    tx.commit()?;
+    Ok(updated)
+}
+
+/// Creates a clean, consolidated, integrity-checked SQLite snapshot at `out` via `VACUUM INTO`,
+/// preserving all user data, secrets, settings, and rewriting any internal absolute paths that
+/// referenced `old_data` or `old_cache`.
+pub fn snapshot_for_migration(
+    db: &Path,
+    out: &Path,
+    old_data: &Path,
+    new_data: &Path,
+    cache_move: Option<(&Path, &Path)>,
+) -> Result<()> {
+    if out.exists() {
+        let _ = std::fs::remove_file(out);
+    }
+    let source = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    source.busy_timeout(Duration::from_secs(15))?;
+    source.execute("VACUUM INTO ?1", params![out.to_string_lossy()])?;
+    drop(source);
+
+    let copy = Connection::open(out)?;
+    copy.busy_timeout(Duration::from_secs(10))?;
+
+    // Rewrite internal paths pointing inside old_data_dir.
+    {
+        let tx = copy.unchecked_transaction()?;
+        let compressed: Vec<(String, String)> = {
+            let mut stmt = tx.prepare("SELECT id, compressed_path FROM media_items WHERE compressed_path IS NOT NULL AND compressed_path <> ''")?;
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?
+        };
+        for (id, path) in compressed {
+            if let Some(next) = replace_path_prefix(&path, old_data, new_data) {
+                tx.prepare_cached("UPDATE media_items SET compressed_path = ?1 WHERE id = ?2")?
+                    .execute(params![next, id])?;
+            }
+        }
+
+        let job_outs: Vec<(String, String)> = {
+            let mut stmt = tx.prepare("SELECT id, output_path FROM jobs WHERE output_path IS NOT NULL AND output_path <> ''")?;
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?
+        };
+        for (id, path) in job_outs {
+            if let Some(next) = replace_path_prefix(&path, old_data, new_data) {
+                tx.prepare_cached("UPDATE jobs SET output_path = ?1 WHERE id = ?2")?
+                    .execute(params![next, id])?;
+            }
+        }
+
+        let vlogs: Vec<(String, String, Option<String>)> = {
+            let mut stmt = tx.prepare("SELECT id, plan, output_path FROM vlogs")?;
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?
+        };
+        for (id, plan_str, out_path) in vlogs {
+            let mut plan_changed = false;
+            let mut plan_val: Value = serde_json::from_str(&plan_str).unwrap_or(Value::Null);
+            if let Some(music) = plan_val.get("music").and_then(|v| v.as_str()).map(str::to_string) {
+                if let Some(next) = replace_path_prefix(&music, old_data, new_data) {
+                    plan_val["music"] = Value::String(next);
+                    plan_changed = true;
+                }
+            }
+            let next_out = out_path.as_deref().and_then(|p| replace_path_prefix(p, old_data, new_data));
+            if plan_changed || next_out.is_some() {
+                tx.prepare_cached("UPDATE vlogs SET plan = ?1, output_path = COALESCE(?2, output_path) WHERE id = ?3")?
+                    .execute(params![
+                        if plan_changed { plan_val.to_string() } else { plan_str },
+                        next_out,
+                        id,
+                    ])?;
+            }
+        }
+        tx.commit()?;
+    }
+
+    if let Some((old_cache, new_cache)) = cache_move {
+        rewrite_face_crops_in(&copy, old_cache, new_cache)?;
+    }
+
+    let ok: String = copy.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+    if ok != "ok" {
+        return Err(invalid(format!("migrated database integrity check failed: {ok}")));
+    }
+    Ok(())
 }

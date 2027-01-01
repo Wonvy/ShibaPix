@@ -2,7 +2,15 @@ import * as Popover from "@radix-ui/react-popover";
 import { ListFilter, Sparkles, Star } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, type CategoryCounts, type Facets } from "../lib/api";
-import { currentFilter, dayStart, dayValue, type MoreFilters } from "../lib/filters";
+import {
+  currentFilter,
+  dayStart,
+  dayValue,
+  type MoreFilters,
+  type TextDensityPreset,
+  textPresetOf,
+  textPresetPatch,
+} from "../lib/filters";
 import { useT } from "../lib/i18n";
 import { type CategoryFilter, useUi } from "../lib/store";
 import { toast } from "./Toast";
@@ -164,6 +172,19 @@ export function FilterPanel({ categoryCounts }: { categoryCounts: CategoryCounts
                   {t("filter.larger", { size: mb >= 1024 ? "1 GB" : `${mb} MB` })}
                 </option>
               ))}
+            </Select>
+          </Row>
+          <Row label={t("filter.text")}>
+            <Select
+              className="w-full"
+              aria-label={t("filter.text")}
+              value={textPresetOf(more)}
+              onChange={(e) => setMore(textPresetPatch(e.target.value as TextDensityPreset))}
+            >
+              <option value="all">{t("filter.any")}</option>
+              <option value="has_text">{t("textFilter.has")}</option>
+              <option value="text_heavy">{t("textFilter.heavyHint")}</option>
+              <option value="no_text">{t("textFilter.none")}</option>
             </Select>
           </Row>
 

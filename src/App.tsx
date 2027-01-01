@@ -687,6 +687,7 @@ export function App() {
     setAlbumCover: handleSetAlbumCover,
     unassignPersonMedia: handleUnassignPersonMedia,
     findSimilar: handleFindSimilar,
+    refreshAll,
   });
   actionsRef.current = {
     quickAddLocalFolder: handleQuickAddLocalFolder,
@@ -697,11 +698,13 @@ export function App() {
     setAlbumCover: handleSetAlbumCover,
     unassignPersonMedia: handleUnassignPersonMedia,
     findSimilar: handleFindSimilar,
+    refreshAll,
   };
 
   const stableActions = useMemo(
     () => ({
       quickAddLocal: () => void actionsRef.current.quickAddLocalFolder(),
+      refresh: () => actionsRef.current.refreshAll(),
       openAddStorage: () => useUi.getState().setAddStorageOpen(true),
       toggleFavorite: (ids: string[], fav: boolean) => void actionsRef.current.toggleFavorite(ids, fav),
       batchAction: (
@@ -766,6 +769,7 @@ export function App() {
           geoCount={geoPoints.length}
           jobs={jobs}
           onQuickAddLocalFolder={stableActions.quickAddLocal}
+          onRefresh={stableActions.refresh}
         />
 
         {/* Right Photo-First Main Workspace */}

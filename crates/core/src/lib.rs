@@ -1,6 +1,7 @@
 pub mod ai;
 mod backup;
 mod contact_sheet;
+pub mod dirs;
 mod edit;
 mod export;
 pub mod file_ops;
@@ -34,7 +35,7 @@ pub use local_api::AiChange;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use serde::{Deserialize, Serialize};
 use shibapix_faces::{
@@ -149,6 +150,13 @@ pub(crate) const VIDEO_DIM: u32 = 1600;
 
 pub struct Core {
     pub data_dir: PathBuf,
+    /// OS default app data dir where `paths.json` lives (None in unit tests using `Core::open`).
+    pub(crate) bootstrap_dir: Option<PathBuf>,
+    /// Independent thumbnail & preview cache directory (hot-swappable via `migrate_cache_dir`).
+    pub(crate) cache_dir: RwLock<PathBuf>,
+    /// True when `SHIBAPIX_DATA_DIR` env var forced `data_dir`.
+    pub(crate) env_data_override: bool,
+    pub(crate) migrate_lock: Mutex<()>,
     pub store: Arc<Mutex<Store>>,
     /// Dedicated reader connection for interactive UI queries, never contended by background scans.
     pub reader: Arc<Mutex<Store>>,
@@ -206,7 +214,18 @@ pub const DEFAULT_FACE_THRESHOLD: f32 = 0.45;
 
 impl Core {
     pub fn open(data_dir: PathBuf) -> Result<Arc<Self>> {
+        let cache_dir = data_dir.join("cache");
+        Self::open_with_dirs(None, data_dir, cache_dir, false)
+    }
+
+    pub fn open_with_dirs(
+        bootstrap_dir: Option<PathBuf>,
+        data_dir: PathBuf,
+        cache_dir: PathBuf,
+        env_data_override: bool,
+    ) -> Result<Arc<Self>> {
         std::fs::create_dir_all(&data_dir)?;
+        std::fs::create_dir_all(&cache_dir)?;
         let db_path = data_dir.join("shibapix.db");
         let (store, recovered) = backup::open_or_recover(&data_dir)?;
         let reader = Store::open(&db_path)?;
@@ -216,6 +235,10 @@ impl Core {
         let (tx, _) = broadcast::channel(256);
         let core = Arc::new(Self {
             data_dir,
+            bootstrap_dir,
+            cache_dir: RwLock::new(cache_dir),
+            env_data_override,
+            migrate_lock: Mutex::new(()),
             store: Arc::new(Mutex::new(store)),
             reader: Arc::new(Mutex::new(reader)),
             bg_reader: Arc::new(Mutex::new(bg_reader)),
@@ -330,7 +353,7 @@ impl Core {
     }
 
     pub fn cache_dir(&self) -> PathBuf {
-        self.data_dir.join("cache")
+        self.cache_dir.read().unwrap().clone()
     }
 
     /// Last known cache size. Measured once in the background, then again only on request.

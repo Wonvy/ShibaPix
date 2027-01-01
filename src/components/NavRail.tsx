@@ -1,13 +1,14 @@
-import { Activity, AudioLines, Clapperboard, Cloud, Copy, CopyCheck, Film, FolderHeart, FolderPlus, HardDrive, Heart, Images, Keyboard, MapPin, Minimize2, PanelLeftClose, PanelLeftOpen, PawPrint, Server, Settings, Smartphone, Trash2, Users } from "lucide-react";
+import { Activity, AudioLines, Clapperboard, Cloud, Copy, CopyCheck, Film, FolderHeart, FolderOpen, FolderPlus, FolderSync, HardDrive, Heart, Images, Keyboard, MapPin, Minimize2, PanelLeftClose, PanelLeftOpen, PawPrint, Pencil, RefreshCw, Server, Settings, Smartphone, Trash2, Users, Wifi } from "lucide-react";
 import { memo, useEffect, useRef, useState } from "react";
 import { api, type Job, type LanStatus, type SpaceStats, type StorageLocation } from "../lib/api";
 import { useT } from "../lib/i18n";
-import { hasInsetTitlebar } from "../lib/platform";
+import { hasInsetTitlebar, revealInDir } from "../lib/platform";
 import { type ActiveView, useActivityStore, useUi } from "../lib/store";
 import { QrCode } from "./PhoneDialog";
+import { RelocateStorageModal, RemoveStorageModal, RenameStorageModal } from "./StorageDialogs";
 import { toast } from "./Toast";
 import { UpdateButton } from "./UpdateDialog";
-import { Button, cx, ICON, IconButton, Spinner, Tip } from "./ui";
+import { Button, ContextItem, ContextMenu, ContextSeparator, cx, ICON, IconButton, Spinner, Tip } from "./ui";
 
 interface NavRailProps {
   storages: StorageLocation[];
@@ -15,6 +16,7 @@ interface NavRailProps {
   geoCount: number;
   jobs: Job[];
   onQuickAddLocalFolder: () => void;
+  onRefresh: () => void;
 }
 
 export const NavRail = memo(function NavRail({
@@ -23,6 +25,7 @@ export const NavRail = memo(function NavRail({
   geoCount,
   jobs,
   onQuickAddLocalFolder,
+  onRefresh,
 }: NavRailProps) {
   const t = useT();
   const scanningStorageId = useActivityStore((s) => s.scan?.storageId ?? null);
@@ -36,6 +39,9 @@ export const NavRail = memo(function NavRail({
   const setTaskDrawerOpen = useUi((s) => s.setTaskDrawerOpen);
 
   const phoneRunning = useUi((s) => s.phoneRunning);
+  const [relocating, setRelocating] = useState<StorageLocation | null>(null);
+  const [renaming, setRenaming] = useState<StorageLocation | null>(null);
+  const [removing, setRemoving] = useState<StorageLocation | null>(null);
 
   const activeJobs = jobs.filter((j) => j.status === "pending" || j.status === "running").length;
 
@@ -204,21 +210,82 @@ export const NavRail = memo(function NavRail({
                   const active = activeView === "timeline" && activeStorageId === st.id;
                   const scanning = scanningStorageId === st.id;
                   return (
-                    <button
+                    <ContextMenu
                       key={st.id}
-                      type="button"
-                      onClick={() => navigate("timeline", { storageId: st.id })}
-                      className={cx(
-                        "flex h-8 items-center gap-2.5 rounded-lg px-2 text-[12.5px] transition-colors",
-                        active
-                          ? "bg-active font-medium text-fg"
-                          : "text-fg-2 hover:bg-hover hover:text-fg",
-                      )}
+                      items={
+                        <>
+                          <ContextItem
+                            disabled={scanning}
+                            onSelect={() => {
+                              void api
+                                .scanStorage(st.id)
+                                .then(() => toast(t("storage.scanStarted", { name: st.name })))
+                                .catch((err) => toast(String(err), "error"));
+                            }}
+                          >
+                            <RefreshCw size={14} /> {t("storage.scan")}
+                          </ContextItem>
+                          {st.kind !== "r2" && (
+                            <ContextItem onSelect={() => setRelocating(st)}>
+                              <FolderSync size={14} /> {t("storage.move")}
+                            </ContextItem>
+                          )}
+                          <ContextItem onSelect={() => setRenaming(st)}>
+                            <Pencil size={14} /> {t("storage.rename")}
+                          </ContextItem>
+                          <ContextSeparator />
+                          {st.kind !== "r2" && (
+                            <ContextItem
+                              onSelect={() => {
+                                void revealInDir(st.root_path).catch((err) => toast(String(err), "error"));
+                              }}
+                            >
+                              <FolderOpen size={14} /> {t("batch.reveal")}
+                            </ContextItem>
+                          )}
+                          <ContextItem
+                            onSelect={() => {
+                              void navigator.clipboard.writeText(st.root_path).then(
+                                () => toast(t("storage.pathCopied")),
+                                (err) => toast(String(err), "error"),
+                              );
+                            }}
+                          >
+                            <Copy size={14} /> {t("storage.copyPath")}
+                          </ContextItem>
+                          <ContextItem
+                            onSelect={() => {
+                              void api
+                                .testStorage({ id: st.id })
+                                .then((res) => toast(res.message, res.ok ? "normal" : "error"))
+                                .catch((err) => toast(String(err), "error"));
+                            }}
+                          >
+                            <Wifi size={14} /> {t("storage.test")}
+                          </ContextItem>
+                          <ContextSeparator />
+                          <ContextItem danger onSelect={() => setRemoving(st)}>
+                            <Trash2 size={14} /> {t("storage.remove")}
+                          </ContextItem>
+                        </>
+                      }
                     >
-                      <Icon size={14} className={cx("shrink-0", (active || scanning) && "text-accent", scanning && "animate-pulse")} />
-                      <span className="min-w-0 flex-1 truncate text-left">{st.name}</span>
-                      <span className="tabular text-[11px] text-fg-3">{st.item_count}</span>
-                    </button>
+                      <button
+                        type="button"
+                        title={st.root_path}
+                        onClick={() => navigate("timeline", { storageId: st.id })}
+                        className={cx(
+                          "flex h-8 w-full items-center gap-2.5 rounded-lg px-2 text-[12.5px] transition-colors",
+                          active
+                            ? "bg-active font-medium text-fg"
+                            : "text-fg-2 hover:bg-hover hover:text-fg",
+                        )}
+                      >
+                        <Icon size={14} className={cx("shrink-0", (active || scanning) && "text-accent", scanning && "animate-pulse")} />
+                        <span className="min-w-0 flex-1 truncate text-left">{st.name}</span>
+                        <span className="tabular text-[11px] text-fg-3">{st.item_count}</span>
+                      </button>
+                    </ContextMenu>
                   );
                 })
               )}
@@ -274,6 +341,19 @@ export const NavRail = memo(function NavRail({
           {!collapsed && <span className="min-w-0 flex-1 truncate text-left">{t("nav.settings")}</span>}
         </button>
       </div>
+
+      <RelocateStorageModal storage={relocating} onClose={() => setRelocating(null)} onDone={onRefresh} />
+      <RenameStorageModal storage={renaming} onClose={() => setRenaming(null)} onDone={onRefresh} />
+      <RemoveStorageModal
+        storage={removing}
+        onClose={() => setRemoving(null)}
+        onRemoved={(removedId) => {
+          if (useUi.getState().activeStorageId === removedId) {
+            navigate("timeline");
+          }
+          onRefresh();
+        }}
+      />
     </aside>
   );
 });

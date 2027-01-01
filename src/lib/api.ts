@@ -79,11 +79,13 @@ export interface GridItem {
   rating: number;
   /** A photo with a short clip. */
   live: boolean;
+  /** Offline visual text-density score (`0..=100`), or `null` if not yet measured. */
+  text_score: number | null;
 }
 
 /** Column order of `list_media_compact` in crates/store/src/index.rs. */
 type CompactRow = [
-  string, string, 0 | 1 | 2, string, number, number, number | null, number, number, 0 | 1, 0 | 1, number | null, 0 | 1, string, number, number,
+  string, string, 0 | 1 | 2, string, number, number, number | null, number, number, 0 | 1, 0 | 1, number | null, 0 | 1, string, number, number, number,
 ];
 
 const fromCompact = (r: CompactRow): GridItem => ({
@@ -103,6 +105,7 @@ const fromCompact = (r: CompactRow): GridItem => ({
   category: r[13],
   rating: r[14],
   live: r[15] > 0,
+  text_score: r[16] >= 0 ? r[16] : null,
 });
 
 export interface PhotoInfo {
@@ -238,6 +241,8 @@ export interface MediaFilter {
   on_day?: string;
   /** Only these. */
   ids?: string[];
+  min_text_score?: number;
+  max_text_score?: number;
   sort?: string;
   limit?: number;
   offset?: number;
@@ -271,6 +276,34 @@ export interface CacheStats {
   misses: number;
   disk_cache_bytes: number;
   unthumbed_count: number;
+}
+
+export interface DirsInfo {
+  data_dir: string;
+  default_data_dir: string;
+  data_bytes: number;
+  cache_dir: string;
+  default_cache_dir: string;
+  cache_bytes: number;
+  custom_data_dir: boolean;
+  custom_cache_dir: boolean;
+  env_override: boolean;
+}
+
+export interface TargetPreview {
+  resolved_path: string;
+  appended_subfolder: boolean;
+  valid: boolean;
+  error: string | null;
+}
+
+export interface MigrateResult {
+  ok: boolean;
+  new_path: string;
+  copied_files: number;
+  copied_bytes: number;
+  freed_bytes: number;
+  restart_required: boolean;
 }
 
 export interface LogSnapshot {
@@ -712,8 +745,10 @@ export const api = {
   listStorages: () => rpc<StorageLocation[]>("storages.list"),
   addStorage: (input: { name: string; kind: StorageKind; root_path: string; config?: Record<string, unknown> }) =>
     rpc<StorageLocation>("storages.add", input),
-  /** Resolves to `ok: false` if none of the storage's photos are in that folder. */
-  relocateStorage: (id: string, path: string) => rpc<{ ok: boolean }>("storages.relocate", { id, path }),
+  renameStorage: (id: string, name: string) => rpc<StorageLocation>("storages.rename", { id, name }),
+  /** Resolves to `ok: false` with `reason` if the folder is missing or none of its photos are found (unless `force`). */
+  relocateStorage: (id: string, path: string, force = false) =>
+    rpc<{ ok: boolean; reason?: "missing" | "no_match" | null }>("storages.relocate", { id, path, force }),
   removeStorage: (id: string) => rpc<{ ok: boolean }>("storages.remove", { id }),
   testStorage: (input: { id?: string; name?: string; kind?: StorageKind; root_path?: string; config?: Record<string, unknown> }) =>
     rpc<{ ok: boolean; message: string; writable: boolean }>("storages.test", input),
@@ -886,6 +921,14 @@ export const api = {
   cacheStats: () => rpc<CacheStats>("cache.stats"),
   prewarmThumbs: () => rpc<{ started: boolean }>("cache.prewarm_thumbs"),
 
+  dirsInfo: () => rpc<DirsInfo>("dirs.info"),
+  previewTargetDir: (kind: "data" | "cache", path: string) =>
+    rpc<TargetPreview>("dirs.preview_target", { kind, path }),
+  migrateCacheDir: (path?: string, reset = false) =>
+    rpc<MigrateResult>("dirs.migrate_cache", { ...(path ? { path } : {}), reset }),
+  migrateDataDir: (path?: string, reset = false) =>
+    rpc<MigrateResult>("dirs.migrate_data", { ...(path ? { path } : {}), reset }),
+
   vlogEvents: () => rpc<VlogEvent[]>("vlog.events", {}),
   listVlogs: () => rpc<Vlog[]>("vlog.list"),
   getVlog: (id: string) => rpc<Vlog>("vlog.get", { id }),
@@ -1016,6 +1059,32 @@ function browserMockRpc(method: string, _params?: Record<string, unknown>): unkn
       misses: 0,
       disk_cache_bytes: 0,
       unthumbed_count: 0,
+    };
+  }
+  if (method === "dirs.info") {
+    return {
+      data_dir: "Browser Preview Mode",
+      default_data_dir: "Browser Preview Mode",
+      data_bytes: 0,
+      cache_dir: "Browser Cache",
+      default_cache_dir: "Browser Cache",
+      cache_bytes: 0,
+      custom_data_dir: false,
+      custom_cache_dir: false,
+      env_override: false,
+    };
+  }
+  if (method === "dirs.preview_target") {
+    return { resolved_path: String(_params?.path ?? ""), appended_subfolder: false, valid: true, error: null };
+  }
+  if (method === "dirs.migrate_cache" || method === "dirs.migrate_data") {
+    return {
+      ok: true,
+      new_path: String(_params?.path ?? "Browser Preview Mode"),
+      copied_files: 0,
+      copied_bytes: 0,
+      freed_bytes: 0,
+      restart_required: method === "dirs.migrate_data",
     };
   }
   if (method === "logs.read") {

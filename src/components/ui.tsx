@@ -38,10 +38,11 @@ export function Tip({
   children,
 }: {
   label: string;
-  shortcut?: string;
+  shortcut?: string | string[];
   side?: "top" | "bottom" | "left" | "right";
   children: ReactNode;
 }) {
+  const shortcuts = shortcut ? (Array.isArray(shortcut) ? shortcut : [shortcut]) : [];
   return (
     <Tooltip.Root>
       <Tooltip.Trigger asChild>{children}</Tooltip.Trigger>
@@ -53,7 +54,13 @@ export function Tip({
           className="anim-fade z-[70] flex max-w-[300px] items-center gap-2 rounded-md bg-surface px-2 py-1 text-[12px] leading-snug text-fg shadow-pop"
         >
           {label}
-          {shortcut && <Kbd>{shortcut}</Kbd>}
+          {shortcuts.length > 0 && (
+            <span className="inline-flex items-center gap-1">
+              {shortcuts.map((key) => (
+                <Kbd key={key}>{key}</Kbd>
+              ))}
+            </span>
+          )}
         </Tooltip.Content>
       </Tooltip.Portal>
     </Tooltip.Root>
@@ -62,7 +69,7 @@ export function Tip({
 
 interface IconButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   label: string;
-  shortcut?: string;
+  shortcut?: string | string[];
   active?: boolean;
   muted?: boolean;
   tipSide?: "top" | "bottom" | "left" | "right";
@@ -432,17 +439,20 @@ export function ContextMenu({
 export function ContextItem({
   onSelect,
   danger,
+  disabled,
   children,
 }: {
   onSelect: () => void;
   danger?: boolean;
+  disabled?: boolean;
   children: ReactNode;
 }) {
   return (
     <Context.Item
+      disabled={disabled}
       onSelect={onSelect}
       className={cx(
-        "flex items-center gap-2 rounded-md px-2.5 py-1.5 text-[13px] outline-none transition-colors",
+        "flex items-center gap-2 rounded-md px-2.5 py-1.5 text-[13px] outline-none transition-colors data-[disabled]:opacity-40",
         danger
           ? "text-danger data-[highlighted]:bg-danger/12"
           : "text-fg data-[highlighted]:bg-hover",

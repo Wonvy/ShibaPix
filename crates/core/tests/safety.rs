@@ -203,13 +203,56 @@ async fn backup_moves_the_library_to_another_computer() {
     assert_eq!(items(&fresh).len(), 2);
     let empty = tempfile::tempdir().unwrap();
     let go = |path: &Path| json!({ "id": sid, "path": path.to_string_lossy() });
-    assert_eq!(fresh.rpc("storages.relocate", go(empty.path())).await.unwrap()["ok"], false);
+    let missing = fresh.rpc("storages.relocate", go(&empty.path().join("nope"))).await.unwrap();
+    assert_eq!((&missing["ok"], &missing["reason"]), (&json!(false), &json!("missing")));
+    let no_match = fresh.rpc("storages.relocate", go(empty.path())).await.unwrap();
+    assert_eq!((&no_match["ok"], &no_match["reason"]), (&json!(false), &json!("no_match")));
     assert_eq!(fresh.rpc("storages.relocate", go(&new_root)).await.unwrap()["ok"], true);
     let moved = fresh.reader.lock().unwrap().get_media(&id).unwrap();
     assert!(moved.rating == 5 && Path::new(&moved.abs_path).is_file());
     while fresh.scan_storage(&sid).await.unwrap() > 0 {}
     assert_eq!(items(&fresh).len(), 2, "recognised, not added again");
     assert_eq!(fresh.reader.lock().unwrap().get_media(&id).unwrap().rating, 5);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rename_and_force_relocate_storage() {
+    let (data, photos, other) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    picture(&photos.path().join("a.jpg"), 3);
+    let core = Core::open(data.path().into()).unwrap();
+    let sid = add(&core, StorageKind::Local, &photos.path().to_string_lossy(), json!({}));
+    core.scan_storage(&sid).await.unwrap();
+
+    let renamed = core.rpc("storages.rename", json!({ "id": sid, "name": "Family Archive" })).await.unwrap();
+    assert_eq!(renamed["name"], "Family Archive");
+    assert_eq!(core.reader.lock().unwrap().get_storage(&sid).unwrap().name, "Family Archive");
+    assert!(core.rpc("storages.rename", json!({ "id": sid, "name": "   " })).await.is_err());
+
+    let missing = core
+        .rpc("storages.relocate", json!({ "id": sid, "path": other.path().join("nope").to_string_lossy() }))
+        .await
+        .unwrap();
+    assert_eq!((&missing["ok"], &missing["reason"]), (&json!(false), &json!("missing")));
+
+    let no_match = core
+        .rpc("storages.relocate", json!({ "id": sid, "path": other.path().to_string_lossy() }))
+        .await
+        .unwrap();
+    assert_eq!((&no_match["ok"], &no_match["reason"]), (&json!(false), &json!("no_match")));
+
+    let forced = core
+        .rpc("storages.relocate", json!({ "id": sid, "path": other.path().to_string_lossy(), "force": true }))
+        .await
+        .unwrap();
+    assert_eq!(forced["ok"], true);
+    assert_eq!(
+        core.reader.lock().unwrap().get_storage(&sid).unwrap().root_path,
+        other.path().to_string_lossy()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

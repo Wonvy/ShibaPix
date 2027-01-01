@@ -1,5 +1,6 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
+  ArrowDownWideNarrow,
   ArrowRightLeft,
   AudioLines,
   CalendarDays,
@@ -8,6 +9,7 @@ import {
   Clapperboard,
   CircleDot,
   Copy,
+  FileText,
   FolderHeart,
   FolderInput,
   FolderMinus,
@@ -43,7 +45,7 @@ import {
   visibleMasonryCards,
 } from "../lib/gridLayout";
 import { useLang, useT } from "../lib/i18n";
-import { dayStart, dayValue } from "../lib/filters";
+import { dayStart, dayValue, type TextDensityPreset, textPresetOf, textPresetPatch } from "../lib/filters";
 import { type Memory, onThisDay } from "../lib/memories";
 import { dragOut, formatDuration, formatSize, revealInDir } from "../lib/platform";
 import { formatYearMonth, type MonthAnchor } from "../lib/timelineScrubber";
@@ -128,8 +130,21 @@ export const TimelineView = memo(function TimelineView({
   const categoryFilter = useUi((s) => s.categoryFilter);
   const ratingFilter = useUi((s) => s.ratingFilter);
   const more = useUi((s) => s.moreFilters);
+  const setMoreFilters = useUi((s) => s.setMoreFilters);
+  const sort = useUi((s) => s.sort);
+  const setSort = useUi((s) => s.setSort);
+  const textPreset = textPresetOf(more);
+  const showTextTools = categoryFilter !== "all" || textPreset !== "all";
   const filterNames = [
     categoryFilter !== "all" && t(`category.${categoryFilter}`),
+    textPreset !== "all" &&
+      t(
+        textPreset === "text_heavy"
+          ? "textFilter.heavy"
+          : textPreset === "has_text"
+            ? "textFilter.has"
+            : "textFilter.none",
+      ),
     ratingFilter > 0 && t(ratingFilter === 5 ? "rating.exact" : "rating.atLeast", { n: ratingFilter }),
     more.tag && `#${more.tag}`,
     more.camera,
@@ -236,7 +251,9 @@ export const TimelineView = memo(function TimelineView({
     if (categoryFilter === "all") setQuickSelect(false);
   }, [categoryFilter, setGroupOverride, setQuickSelect]);
 
-  const isFlat = groupOverride === "flat" || (groupOverride === "auto" && categoryFilter !== "all");
+  const isFlat =
+    groupOverride === "flat" ||
+    (groupOverride === "auto" && (categoryFilter !== "all" || textPreset !== "all" || sort === "text_desc"));
   const inQuickSelect = quickSelect || selectedIds.length > 0;
   const canEditManualAlbum = Boolean(activeAlbum && !activeAlbum.rules);
 
@@ -685,7 +702,42 @@ export const TimelineView = memo(function TimelineView({
             {quickSelect ? t("timeline.quickSelectHint") : categoryFilter !== "all" ? t("category.hint") : ""}
           </span>
           {more.tag && <TagManager tag={more.tag} />}
-          {(categoryFilter === "screenshot" || categoryFilter === "chat_screenshot") && (
+          {showTextTools && (
+            <div className="flex items-center gap-0.5 rounded-lg bg-hover p-0.5" role="group" aria-label={t("filter.text")}>
+              {(
+                [
+                  ["all", t("textFilter.all")],
+                  ["has_text", t("textFilter.has")],
+                  ["text_heavy", t("textFilter.heavy")],
+                  ["no_text", t("textFilter.none")],
+                ] as [TextDensityPreset, string][]
+              ).map(([preset, label]) => (
+                <button
+                  key={preset}
+                  type="button"
+                  aria-pressed={textPreset === preset}
+                  onClick={() => setMoreFilters(textPresetPatch(preset))}
+                  className={cx(
+                    "h-6 whitespace-nowrap rounded-md px-2 text-[11.5px] font-medium transition-colors",
+                    textPreset === preset ? "bg-active text-fg shadow-xs" : "text-fg-3 hover:text-fg",
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+          {showTextTools && (
+            <Button
+              size="sm"
+              variant={sort === "text_desc" ? "primary" : "secondary"}
+              onClick={() => setSort(sort === "text_desc" ? "taken_desc" : "text_desc")}
+            >
+              <ArrowDownWideNarrow size={13} />
+              {t("textFilter.sortDesc")}
+            </Button>
+          )}
+          {categoryFilter !== "all" && (
             <Button
               size="sm"
               variant="secondary"
@@ -955,6 +1007,7 @@ export const TimelineView = memo(function TimelineView({
                       canDragOut={!quickSelect}
                       sharp={gridSize > 250 && !virtualizer.isScrolling}
                       fit={gridFit}
+                      showTextBadge={showTextTools || sort === "text_desc"}
                       actions={tileActions}
                     />
                   ))}
@@ -987,6 +1040,7 @@ export const TimelineView = memo(function TimelineView({
                     canDragOut={!quickSelect}
                     sharp={gridSize > 250 && !virtualizer.isScrolling}
                     fit={gridFit}
+                    showTextBadge={showTextTools || sort === "text_desc"}
                     actions={tileActions}
                   />
                 ))}
@@ -1130,6 +1184,7 @@ const Tile = memo(function Tile({
   canDragOut,
   sharp,
   fit,
+  showTextBadge,
   actions,
 }: {
   item: GridItem;
@@ -1142,8 +1197,10 @@ const Tile = memo(function Tile({
   canDragOut: boolean;
   sharp: boolean;
   fit: GridFit;
+  showTextBadge: boolean;
   actions: TileActions;
 }) {
+  const t = useT();
   const minEdge = Math.min(width, height);
   const micro = minEdge < 64;
   const dense = minEdge < 92;
@@ -1263,6 +1320,17 @@ const Tile = memo(function Tile({
             {!dense && item.has_compressed && (
               <span className="flex items-center gap-0.5 rounded bg-black/45 px-1 py-1 text-white">
                 <Sparkles size={9} />
+              </span>
+            )}
+            {!dense && showTextBadge && item.media_type === "image" && item.text_score !== null && item.text_score >= 18 && (
+              <span
+                className={cx(
+                  "tabular flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium",
+                  item.text_score >= 42 ? "bg-accent/85 text-white" : "bg-black/55 text-white/90",
+                )}
+              >
+                <FileText size={9} />
+                {t("textFilter.badge", { score: item.text_score })}
               </span>
             )}
           </div>

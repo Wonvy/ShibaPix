@@ -304,14 +304,68 @@ pub fn ensure_thumbnail(
 pub struct ThumbFacts {
     pub dhash: Option<String>,
     pub chat_confidence: crate::chat::ChatConfidence,
+    pub text_score: u8,
+}
+
+/// Compute dHash, chat-screenshot confidence, and text density directly from an in-memory image
+/// (zero disk re-read / zero second decode).
+pub fn facts_from_image(img: &DynamicImage) -> ThumbFacts {
+    let rgb = img.to_rgb8();
+    ThumbFacts {
+        dhash: Some(crate::scanner::compute_dhash_from_image(img)),
+        chat_confidence: crate::chat::detect_chat_screenshot(&rgb),
+        text_score: crate::text_density::detect_text_density(&rgb),
+    }
+}
+
+/// Single-pass thumbnail creation + visual analysis: decodes the original image ONCE, saves the
+/// `Sm` JPEG thumbnail, and computes dHash, chat-screenshot confidence, and text density directly
+/// from the in-memory pixels (no second decode from disk).
+pub fn ensure_thumbnail_with_facts(
+    cache_dir: &Path,
+    media_id: &str,
+    src_path: &Path,
+    media_type: &str,
+    format: &str,
+    width: i32,
+    height: i32,
+    custom_ffmpeg: Option<&str>,
+) -> (bool, ThumbFacts) {
+    let out_path = thumb_path(cache_dir, media_id, ThumbSize::Sm);
+    if out_path.is_file() {
+        let facts = if media_type == "image" {
+            read_thumb_facts_with_tall_fallback(cache_dir, media_id, &out_path, Some(src_path), format, custom_ffmpeg)
+        } else {
+            ThumbFacts::default()
+        };
+        return (true, facts);
+    }
+    if media_type == "audio" {
+        return (false, ThumbFacts::default());
+    }
+    if media_type == "video" {
+        let ok = ensure_thumbnail(cache_dir, media_id, src_path, media_type, format, ThumbSize::Sm, custom_ffmpeg).is_ok();
+        return (ok, ThumbFacts::default());
+    }
+    // Tall scrolling screenshots shrink too narrow at 360px long edge; decode at 1400px once so
+    // both chat-layout and text-density analysis have sharp glyph strokes.
+    let tall = width > 0 && i64::from(height) * 100 >= i64::from(width) * 260;
+    let min_dim = if tall { 1400 } else { ThumbSize::Sm.max_dim() };
+    let Ok(img) = decode_image_for(src_path, format, cache_dir, custom_ffmpeg, min_dim) else {
+        return (false, ThumbFacts::default());
+    };
+    let ok = save_thumbnail_from_image(cache_dir, media_id, &img, ThumbSize::Sm).is_ok();
+    let analysis_img = if tall {
+        img
+    } else {
+        fast_resize_fit(&img, ThumbSize::Sm.max_dim())
+    };
+    (ok, facts_from_image(&analysis_img))
 }
 
 pub fn read_thumb_facts(thumb: &Path) -> ThumbFacts {
     let Ok(img) = image::open(thumb) else { return ThumbFacts::default() };
-    ThumbFacts {
-        dhash: Some(crate::scanner::compute_dhash_from_image(&img)),
-        chat_confidence: crate::chat::detect_chat_screenshot(&img.to_rgb8()),
-    }
+    facts_from_image(&img)
 }
 
 /// Inspect a cached thumbnail, falling back to `Md`/`Lg` or a scaled decode when an ultra-tall
@@ -328,28 +382,34 @@ pub fn read_thumb_facts_with_tall_fallback(
     let dhash = Some(crate::scanner::compute_dhash_from_image(&img));
     let rgb = img.to_rgb8();
     let mut conf = crate::chat::detect_chat_screenshot(&rgb);
-    if conf < crate::chat::ChatConfidence::Strong && rgb.width() < 100 && rgb.height() >= 250 {
+    let mut text_score = crate::text_density::detect_text_density(&rgb);
+    if rgb.width() < 110 && rgb.height() >= 250 {
+        let mut upgraded = false;
         for size in [ThumbSize::Md, ThumbSize::Lg] {
             let p = thumb_path(cache_dir, media_id, size);
             if p.is_file() {
                 if let Ok(hi) = image::open(&p) {
                     let hi_rgb = hi.to_rgb8();
-                    if hi_rgb.width() >= 100 {
+                    if hi_rgb.width() >= 110 {
                         conf = conf.max(crate::chat::detect_chat_screenshot(&hi_rgb));
+                        text_score = text_score.max(crate::text_density::detect_text_density(&hi_rgb));
+                        upgraded = true;
                         break;
                     }
                 }
             }
         }
-        if conf < crate::chat::ChatConfidence::Strong {
+        if !upgraded {
             if let Some(src) = src_path.filter(|p| p.is_file()) {
                 if let Ok(hi) = decode_image_for(src, format, cache_dir, custom_ffmpeg, 1400) {
-                    conf = conf.max(crate::chat::detect_chat_screenshot_dyn(&hi));
+                    let hi_rgb = hi.to_rgb8();
+                    conf = conf.max(crate::chat::detect_chat_screenshot(&hi_rgb));
+                    text_score = text_score.max(crate::text_density::detect_text_density(&hi_rgb));
                 }
             }
         }
     }
-    ThumbFacts { dhash, chat_confidence: conf }
+    ThumbFacts { dhash, chat_confidence: conf, text_score }
 }
 
 /// Remove cached thumbnails of a file whose content changed.

@@ -33,6 +33,8 @@ pub struct PendingFile {
     pub abs_path: String,
     pub media_type: String,
     pub format: String,
+    pub width: i32,
+    pub height: i32,
     pub modified_at: i64,
     pub category: String,
 }
@@ -70,6 +72,24 @@ pub struct ThumbUpdate {
     /// 0 = none, 1 = likely chat screenshot (applies to known screenshots),
     /// 2 = strong conversation layout (also applies to vertical non-camera images & chat_media).
     pub chat_confidence: u8,
+    /// Offline visual text-density score (`0..=100`) for images.
+    pub text_score: Option<u8>,
+}
+
+/// One media item queued for the unified single-pass AI scanner (decode once, run all needed models).
+#[derive(Debug, Clone)]
+pub struct UnifiedAiWork {
+    pub rowid: i64,
+    pub media_id: String,
+    pub abs_path: String,
+    pub format: String,
+    pub is_video: bool,
+    pub width: i32,
+    pub height: i32,
+    pub need_faces: bool,
+    pub need_pets: bool,
+    pub need_semantic: bool,
+    pub need_thumb: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -100,6 +120,7 @@ impl Store {
             ("thumb_attempts", "thumb_attempts INTEGER NOT NULL DEFAULT 0"),
             ("location_name", "location_name TEXT"),
             ("semantic_scanned", "semantic_scanned INTEGER NOT NULL DEFAULT 0"),
+            ("text_score", "text_score INTEGER"),
         ] {
             if !cols.contains(name) {
                 self.conn.execute(&format!("ALTER TABLE media_items ADD COLUMN {ddl}"), [])?;
@@ -128,7 +149,8 @@ impl Store {
              CREATE INDEX IF NOT EXISTS idx_media_live_of ON media_items(live_of) WHERE live_of IS NOT NULL;
              CREATE INDEX IF NOT EXISTS idx_media_pending ON media_items(storage_id) WHERE indexed = 0;
              CREATE INDEX IF NOT EXISTS idx_media_unthumbed ON media_items(taken_at DESC) WHERE thumb_ready = 0;
-             CREATE INDEX IF NOT EXISTS idx_media_location ON media_items(location_name) WHERE location_name IS NOT NULL;",
+             CREATE INDEX IF NOT EXISTS idx_media_location ON media_items(location_name) WHERE location_name IS NOT NULL;
+             CREATE INDEX IF NOT EXISTS idx_media_text_score ON media_items(deleted, text_score);",
         )?;
         Ok(())
     }
@@ -154,6 +176,7 @@ impl Store {
                     semantic_scanned = CASE WHEN {SAME} THEN semantic_scanned ELSE 0 END,
                     sha256 = CASE WHEN {SAME} THEN sha256 END,
                     dhash = CASE WHEN {SAME} THEN dhash END,
+                    text_score = CASE WHEN {SAME} THEN text_score END,
                     category = CASE WHEN {SAME} THEN category ELSE excluded.category END,
                     size_bytes = excluded.size_bytes,
                     modified_at = excluded.modified_at"
@@ -209,8 +232,8 @@ impl Store {
 
     fn pending_query(&self, tail: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<PendingFile>> {
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT m.rowid, m.id, m.rel_path, m.abs_path, m.media_type, m.format, m.modified_at,
-                    COALESCE(m.category, '')
+            "SELECT m.rowid, m.id, m.rel_path, m.abs_path, m.media_type, m.format, m.width, m.height,
+                    m.modified_at, COALESCE(m.category, '')
              FROM media_items m WHERE m.deleted = 0 AND {tail}"
         ))?;
         let rows = stmt.query_map(args, |r| {
@@ -221,10 +244,76 @@ impl Store {
                 abs_path: r.get(3)?,
                 media_type: r.get(4)?,
                 format: r.get(5)?,
-                modified_at: r.get(6)?,
-                category: r.get(7)?,
+                width: r.get(6)?,
+                height: r.get(7)?,
+                modified_at: r.get(8)?,
+                category: r.get(9)?,
             })
         })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Items in a storage that still need at least one of the requested AI models (newest first).
+    pub fn list_unified_ai_work(
+        &self,
+        storage_id: &str,
+        before: (i64, i64),
+        limit: i64,
+        want_faces: bool,
+        want_pets: bool,
+        want_semantic: bool,
+    ) -> Result<Vec<(i64, UnifiedAiWork)>> {
+        if !want_faces && !want_pets && !want_semantic {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT m.taken_at, m.rowid, m.id, m.abs_path, m.format, m.media_type = 'video',
+                    m.width, m.height,
+                    (?5 = 1 AND m.faces_scanned = 0) AS need_faces,
+                    (?6 = 1 AND m.pets_scanned = 0 AND COALESCE(m.category, '') NOT IN ('screenshot', 'chat_screenshot')) AS need_pets,
+                    (?7 = 1 AND m.semantic_scanned = 0) AS need_semantic,
+                    (m.thumb_ready = 0) AS need_thumb
+             FROM media_items m
+             WHERE m.deleted = 0
+               AND m.live_of IS NULL
+               AND m.media_type <> 'audio'
+               AND m.storage_id = ?1
+               AND (m.taken_at, m.rowid) < (?2, ?3)
+               AND (
+                   (?5 = 1 AND m.faces_scanned = 0)
+                   OR (?6 = 1 AND m.pets_scanned = 0 AND COALESCE(m.category, '') NOT IN ('screenshot', 'chat_screenshot'))
+                   OR (?7 = 1 AND m.semantic_scanned = 0)
+               )
+             ORDER BY m.taken_at DESC, m.rowid DESC
+             LIMIT ?4",
+        )?;
+        let rows = stmt.query_map(
+            params![
+                storage_id,
+                before.0,
+                before.1,
+                limit,
+                i32::from(want_faces),
+                i32::from(want_pets),
+                i32::from(want_semantic),
+            ],
+            |r| {
+                let work = UnifiedAiWork {
+                    rowid: r.get(1)?,
+                    media_id: r.get(2)?,
+                    abs_path: r.get(3)?,
+                    format: r.get(4)?,
+                    is_video: r.get(5)?,
+                    width: r.get(6)?,
+                    height: r.get(7)?,
+                    need_faces: r.get::<_, i32>(8)? != 0,
+                    need_pets: r.get::<_, i32>(9)? != 0,
+                    need_semantic: r.get::<_, i32>(10)? != 0,
+                    need_thumb: r.get::<_, i32>(11)? != 0,
+                };
+                Ok((r.get(0)?, work))
+            },
+        )?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -265,8 +354,12 @@ impl Store {
         let mut chats = 0;
         for u in updates {
             if u.ok {
-                tx.prepare_cached("UPDATE media_items SET thumb_ready = 1, dhash = COALESCE(?2, dhash) WHERE id = ?1")?
-                    .execute(params![u.id, u.dhash])?;
+                tx.prepare_cached(
+                    "UPDATE media_items SET thumb_ready = 1, dhash = COALESCE(?2, dhash),
+                        text_score = COALESCE(?3, text_score)
+                     WHERE id = ?1",
+                )?
+                .execute(params![u.id, u.dhash, u.text_score.map(i32::from)])?;
             } else {
                 tx.prepare_cached("UPDATE media_items SET thumb_attempts = thumb_attempts + 1 WHERE id = ?1")?
                     .execute(params![u.id])?;
@@ -354,7 +447,7 @@ impl Store {
         Ok(rows.len())
     }
 
-    /// Candidate non-camera images whose cached thumbnail can be checked for chat-log layout.
+    /// Candidate cached-thumbnail images to check for chat-log layout and/or missing text density.
     pub fn list_chat_candidates(&self) -> Result<Vec<ChatCandidate>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, abs_path, format, width, height
@@ -362,22 +455,30 @@ impl Store {
              WHERE deleted = 0
                AND media_type = 'image'
                AND thumb_ready = 1
-               AND camera_make IS NULL
-               AND camera_model IS NULL
                AND (
-                   category = ?1
-                   OR (COALESCE(category, '') IN ('', ?2) AND width > 0 AND height * 100 >= width * 125)
+                   text_score IS NULL
+                   OR (
+                       camera_make IS NULL
+                       AND camera_model IS NULL
+                       AND (
+                           category = ?1
+                           OR (COALESCE(category, '') IN ('', ?2) AND width > 0 AND height * 100 >= width * 125)
+                       )
+                   )
                )",
         )?;
-        let rows = stmt.query_map(params![CATEGORY_SCREENSHOT, CATEGORY_CHAT_MEDIA], |r| {
-            Ok(ChatCandidate {
-                id: r.get(0)?,
-                abs_path: r.get(1)?,
-                format: r.get(2)?,
-                width: r.get(3)?,
-                height: r.get(4)?,
-            })
-        })?;
+        let rows = stmt.query_map(
+            params![CATEGORY_SCREENSHOT, CATEGORY_CHAT_MEDIA],
+            |r| {
+                Ok(ChatCandidate {
+                    id: r.get(0)?,
+                    abs_path: r.get(1)?,
+                    format: r.get(2)?,
+                    width: r.get(3)?,
+                    height: r.get(4)?,
+                })
+            },
+        )?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -409,7 +510,7 @@ impl Store {
     pub fn list_media_compact(&self, filter: &MediaFilter) -> Result<String> {
         const COLS: &str = "m.id, m.file_name, CASE m.media_type WHEN 'video' THEN 1 WHEN 'audio' THEN 2 ELSE 0 END, m.format, m.width, m.height, m.duration_ms,
             m.taken_at, m.size_bytes, m.is_favorite, m.compressed_path IS NOT NULL, m.compressed_size,
-            m.original_cleaned, COALESCE(m.category, ''), m.rating, m.live";
+            m.original_cleaned, COALESCE(m.category, ''), m.rating, m.live, COALESCE(m.text_score, -1)";
         let (filter, rules) = self.resolve_album(filter)?;
         let (sql, values) = crate::media_query(COLS, &filter, rules.as_ref());
         let mut stmt = self.conn.prepare(&sql)?;
@@ -482,7 +583,7 @@ mod tests {
             .unwrap();
         assert_eq!(s.list_pending_files(&sid, 0, 10).unwrap().len(), 1, "a restart only sees what is left");
 
-        let thumb = |ok| ThumbUpdate { id: "id1-10".into(), ok, dhash: Some("ff".into()), chat_confidence: 0 };
+        let thumb = |ok| ThumbUpdate { id: "id1-10".into(), ok, dhash: Some("ff".into()), chat_confidence: 0, text_score: Some(10) };
         s.apply_thumbs(&[thumb(true)]).unwrap();
         s.set_favorite(&["id1-10".into()], true).unwrap();
         s.set_rating(&["id1-10".into()], 4).unwrap();
@@ -503,7 +604,7 @@ mod tests {
         let raw = FoundFile { format: "raw", ..found(2, 10) };
         s.index_files(&sid, &[found(1, 10), raw], 1).unwrap();
         let read = |id: &str| MetaUpdate { id: id.into(), taken_at: 5, ..Default::default() };
-        let failed = ThumbUpdate { id: "id2-10".into(), ok: false, dhash: None, chat_confidence: 0 };
+        let failed = ThumbUpdate { id: "id2-10".into(), ok: false, dhash: None, chat_confidence: 0, text_score: None };
         s.apply_metadata(&[read("id1-10"), read("id2-10")]).unwrap();
         (0..MAX_THUMB_ATTEMPTS).for_each(|_| drop(s.apply_thumbs(std::slice::from_ref(&failed)).unwrap()));
         s.migrate_index_columns().unwrap();
@@ -522,7 +623,7 @@ mod tests {
         s.index_files(&sid, &[found(1, 10)], 1).unwrap();
         for _ in 0..MAX_THUMB_ATTEMPTS {
             assert_eq!(s.list_thumb_work(&sid, 10).unwrap().len(), 1);
-            s.apply_thumbs(&[ThumbUpdate { id: "id1-10".into(), ok: false, dhash: None, chat_confidence: 0 }])
+            s.apply_thumbs(&[ThumbUpdate { id: "id1-10".into(), ok: false, dhash: None, chat_confidence: 0, text_score: None }])
                 .unwrap();
         }
         assert!(s.list_thumb_work(&sid, 10).unwrap().is_empty());
@@ -591,9 +692,9 @@ mod tests {
 
         // Confidence 1 promotes only known screenshots, not chat_media or uncategorized.
         s.apply_thumbs(&[
-            ThumbUpdate { id: "id1-10".into(), ok: true, dhash: None, chat_confidence: 1 },
-            ThumbUpdate { id: "id2-10".into(), ok: true, dhash: None, chat_confidence: 1 },
-            ThumbUpdate { id: "id3-10".into(), ok: true, dhash: None, chat_confidence: 1 },
+            ThumbUpdate { id: "id1-10".into(), ok: true, dhash: None, chat_confidence: 1, text_score: Some(60) },
+            ThumbUpdate { id: "id2-10".into(), ok: true, dhash: None, chat_confidence: 1, text_score: Some(5) },
+            ThumbUpdate { id: "id3-10".into(), ok: true, dhash: None, chat_confidence: 1, text_score: Some(30) },
         ]).unwrap();
         let count_chat = || {
             let f = MediaFilter { category: Some(CATEGORY_CHAT_SCREENSHOT.into()), ..Default::default() };
@@ -603,16 +704,52 @@ mod tests {
 
         // Confidence 2 promotes chat_media + vertical non-camera images, never camera or landscape.
         s.apply_thumbs(&[
-            ThumbUpdate { id: "id2-10".into(), ok: true, dhash: None, chat_confidence: 2 },
-            ThumbUpdate { id: "id3-10".into(), ok: true, dhash: None, chat_confidence: 2 },
-            ThumbUpdate { id: "id4-10".into(), ok: true, dhash: None, chat_confidence: 2 },
-            ThumbUpdate { id: "id5-10".into(), ok: true, dhash: None, chat_confidence: 2 },
+            ThumbUpdate { id: "id2-10".into(), ok: true, dhash: None, chat_confidence: 2, text_score: Some(5) },
+            ThumbUpdate { id: "id3-10".into(), ok: true, dhash: None, chat_confidence: 2, text_score: Some(30) },
+            ThumbUpdate { id: "id4-10".into(), ok: true, dhash: None, chat_confidence: 2, text_score: Some(0) },
+            ThumbUpdate { id: "id5-10".into(), ok: true, dhash: None, chat_confidence: 2, text_score: Some(0) },
         ]).unwrap();
         assert_eq!(count_chat(), 3);
         assert_eq!(s.list_chat_candidates().unwrap().len(), 0);
         assert!(s.needs_category_upgrade());
         s.mark_category_version().unwrap();
         assert!(!s.needs_category_upgrade());
+
+        // Text-density filter & sort separate text-heavy screenshots from photo-like ones.
+        let text_heavy = s.list_media(&MediaFilter {
+            category: Some(CATEGORY_CHAT_SCREENSHOT.into()),
+            min_text_score: Some(42),
+            ..Default::default()
+        }).unwrap();
+        assert_eq!(text_heavy.len(), 1);
+        assert_eq!(text_heavy[0].id, "id1-10");
+
+        let no_text = s.list_media(&MediaFilter {
+            category: Some(CATEGORY_CHAT_SCREENSHOT.into()),
+            max_text_score: Some(12),
+            ..Default::default()
+        }).unwrap();
+        assert_eq!(no_text.len(), 1);
+        assert_eq!(no_text[0].id, "id2-10");
+
+        let sorted: Vec<Vec<serde_json::Value>> = serde_json::from_str(
+            &s.list_media_compact(&MediaFilter {
+                category: Some(CATEGORY_CHAT_SCREENSHOT.into()),
+                sort: Some("text_desc".into()),
+                ..Default::default()
+            }).unwrap(),
+        ).unwrap();
+        assert_eq!(
+            sorted.iter().map(|r| r[0].as_str().unwrap()).collect::<Vec<_>>(),
+            ["id1-10", "id3-10", "id2-10"]
+        );
+        assert_eq!(sorted[0][16], 60);
+
+        // Unified AI work returns items needing any enabled model in one query.
+        let unified = s.list_unified_ai_work(&sid, (i64::MAX, i64::MAX), 10, true, true, true).unwrap();
+        assert_eq!(unified.len(), 5);
+        assert!(unified.iter().any(|(_, w)| w.media_id == "id1-10" && w.need_faces && !w.need_pets && w.need_semantic));
+        assert!(unified.iter().any(|(_, w)| w.media_id == "id4-10" && w.need_faces && w.need_pets && w.need_semantic));
     }
 
     /// Not a benchmark, but guards against the grid query becoming quadratic or hugely wide.

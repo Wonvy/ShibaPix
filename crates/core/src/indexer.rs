@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use rayon::prelude::*;
 use shibapix_media::scanner::{classify_extension, discover_files, read_metadata};
 use shibapix_media::thumbs::{
-    ThumbSize, ensure_thumbnail, forget_thumbs, read_thumb_facts_with_tall_fallback, thumb_path,
+    ThumbSize, ensure_thumbnail_with_facts, forget_thumbs, read_thumb_facts_with_tall_fallback, thumb_path,
 };
 use shibapix_storage::R2Client;
 use shibapix_store::{
@@ -338,24 +338,23 @@ impl Core {
                     work.par_iter()
                         .map(|f| {
                             self.thumb_cache.yield_to_viewer();
-                            let made = ensure_thumbnail(
+                            let (ok, facts) = ensure_thumbnail_with_facts(
                                 &cache_dir,
                                 &f.id,
                                 Path::new(&f.abs_path),
                                 &f.media_type,
                                 &f.format,
-                                ThumbSize::Sm,
+                                f.width,
+                                f.height,
                                 ffmpeg.as_deref(),
                             );
-                            thumb_update_with_fallback(
-                                &cache_dir,
-                                &f.id,
-                                &f.media_type,
-                                made.ok().as_deref(),
-                                Some(Path::new(&f.abs_path)),
-                                &f.format,
-                                ffmpeg.as_deref(),
-                            )
+                            ThumbUpdate {
+                                id: f.id.clone(),
+                                ok,
+                                dhash: facts.dhash,
+                                chat_confidence: facts.chat_confidence.as_u8(),
+                                text_score: (f.media_type == "image" && ok).then_some(facts.text_score),
+                            }
                         })
                         .collect()
                 });
@@ -574,8 +573,9 @@ pub(crate) fn thumb_update_with_fallback(
     format: &str,
     custom_ffmpeg: Option<&str>,
 ) -> ThumbUpdate {
+    let is_image = media_type == "image";
     let facts = thumb
-        .filter(|_| media_type == "image")
+        .filter(|_| is_image)
         .map(|p| read_thumb_facts_with_tall_fallback(cache_dir, id, p, src_path, format, custom_ffmpeg))
         .unwrap_or_default();
     ThumbUpdate {
@@ -583,6 +583,7 @@ pub(crate) fn thumb_update_with_fallback(
         ok: thumb.is_some(),
         dhash: facts.dhash,
         chat_confidence: facts.chat_confidence.as_u8(),
+        text_score: (is_image && thumb.is_some()).then_some(facts.text_score),
     }
 }
 

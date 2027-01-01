@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { currentFilter, dayStart, dayValue, type FilterState } from "./filters.ts";
+import { currentFilter, dayStart, dayValue, type FilterState, TEXT_HAS_MIN, TEXT_HEAVY_MIN, TEXT_NONE_MAX, textPresetOf, textPresetPatch } from "./filters.ts";
 
 const base: FilterState = {
   activeView: "timeline",
@@ -35,4 +35,15 @@ test("dates survive the way there and back, across clock changes", () => {
   }
   assert.equal(dayStart(""), undefined);
   assert.equal(dayValue(undefined), "");
+});
+
+test("text-density filter presets round-trip cleanly", () => {
+  assert.equal(textPresetOf({}), "all");
+  assert.deepEqual(textPresetPatch("has_text"), { min_text_score: TEXT_HAS_MIN, max_text_score: undefined });
+  assert.equal(textPresetOf(textPresetPatch("has_text")), "has_text");
+  assert.deepEqual(textPresetPatch("text_heavy"), { min_text_score: TEXT_HEAVY_MIN, max_text_score: undefined });
+  assert.equal(textPresetOf(textPresetPatch("text_heavy")), "text_heavy");
+  assert.deepEqual(textPresetPatch("no_text"), { min_text_score: undefined, max_text_score: TEXT_NONE_MAX });
+  assert.equal(textPresetOf(textPresetPatch("no_text")), "no_text");
+  assert.equal(textPresetOf(textPresetPatch("all")), "all");
 });

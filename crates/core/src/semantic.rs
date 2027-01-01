@@ -75,7 +75,7 @@ impl Core {
         })
     }
 
-    fn semantic_vision_session(&self) -> Result<Arc<SemanticVisionSession>> {
+    pub(crate) fn semantic_vision_session(&self) -> Result<Arc<SemanticVisionSession>> {
         let mut guard = self.semantic_vision.lock().unwrap();
         if let Some(s) = guard.as_ref() {
             return Ok(Arc::clone(s));

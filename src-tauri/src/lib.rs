@@ -167,7 +167,10 @@ fn context() -> tauri::Context {
 /// Connects an AI assistant, which starts this program in the background, with the app. No window.
 pub fn run_mcp() -> i32 {
     let app_id = context().config().identifier.clone();
-    let Some(dir) = data_dir_override().or_else(|| shibapix_core::mcp::default_data_dir(&app_id)) else {
+    let Some(dir) = data_dir_override().or_else(|| {
+        shibapix_core::mcp::default_data_dir(&app_id)
+            .map(|base| shibapix_core::dirs::resolve_data_dir_readonly(&base))
+    }) else {
         eprintln!("no data folder");
         return 1;
     };
@@ -504,14 +507,27 @@ pub fn run() {
                 }
             }
 
-            let local_dir = match data_dir_override() {
-                Some(dir) => dir,
-                None => app.path().app_local_data_dir()?,
+            let default_dir = app.path().app_local_data_dir()?;
+            let (bootstrap_dir, local_dir, cache_dir, env_override) = match data_dir_override() {
+                Some(dir) => {
+                    let cache = dir.join("cache");
+                    (None, dir, cache, true)
+                }
+                None => {
+                    let (data, cache) = shibapix_core::dirs::resolve_startup_dirs(&default_dir);
+                    (Some(default_dir), data, cache, false)
+                }
             };
             shibapix_core::logs::init_logging(&local_dir);
-            tracing::info!(data_dir = %local_dir.display(), "ShibaPix starting");
+            tracing::info!(
+                data_dir = %local_dir.display(),
+                cache_dir = %cache_dir.display(),
+                "ShibaPix starting"
+            );
             // Enter Tauri's Tokio runtime so background task queue worker can spawn cleanly
-            let core = tauri::async_runtime::block_on(async { Core::open(local_dir) })
+            let core = tauri::async_runtime::block_on(async {
+                Core::open_with_dirs(bootstrap_dir, local_dir, cache_dir, env_override)
+            })
                 .map_err(|e| {
                     tracing::error!("ShibaPix core failed to initialize: {e}");
                     e.to_string()

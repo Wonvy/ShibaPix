@@ -26,7 +26,7 @@ export type GridMode = "justified" | "masonry" | "square";
 export type GridFit = "cover" | "contain";
 export type GridAspect = "1:1" | "4:3" | "3:2" | "3:4" | "16:9";
 export type GroupOverride = "auto" | "flat" | "day";
-export type MediaSort = "taken_desc" | "taken_asc" | "size_desc" | "name_asc";
+export type MediaSort = "taken_desc" | "taken_asc" | "size_desc" | "name_asc" | "text_desc";
 /** Where a picture came from, as guessed by the indexer. */
 export type CategoryFilter = "all" | "screenshot" | "chat_screenshot" | "chat_media";
 export type SettingsTab = "appearance" | "language" | "media" | "faces" | "ai" | "backup" | "cache" | "logs" | "about";
@@ -81,6 +81,8 @@ interface UiState {
   inspectorMediaId: string | null;
   lightboxMediaId: string | null;
   lightboxCompare: boolean;
+  /** Another full-window dark preview (e.g. Trash) is visible under WindowControls. */
+  darkOverlay: boolean;
   settingsOpen: boolean;
   settingsTab: SettingsTab;
   addStorageOpen: boolean;
@@ -134,6 +136,7 @@ interface UiState {
   clearSelection: () => void;
   setInspectorOpen: (open: boolean, mediaId?: string | null) => void;
   openLightbox: (mediaId: string | null, compare?: boolean) => void;
+  setDarkOverlay: (open: boolean) => void;
   openSettings: (open: boolean, tab?: SettingsTab) => void;
   setAddStorageOpen: (open: boolean) => void;
   setTaskDrawerOpen: (open: boolean) => void;
@@ -193,6 +196,7 @@ export const useUi = create<UiState>()(
       inspectorMediaId: null,
       lightboxMediaId: null,
       lightboxCompare: false,
+      darkOverlay: false,
       settingsOpen: false,
       settingsTab: "appearance",
       addStorageOpen: false,
@@ -294,6 +298,7 @@ export const useUi = create<UiState>()(
         })),
       openLightbox: (lightboxMediaId, compare = false) =>
         set({ lightboxMediaId, lightboxCompare: compare }),
+      setDarkOverlay: (darkOverlay) => set({ darkOverlay }),
       openSettings: (settingsOpen, tab) =>
         set((s) => ({ settingsOpen, settingsTab: tab ?? s.settingsTab })),
       setAddStorageOpen: (addStorageOpen) => set({ addStorageOpen }),

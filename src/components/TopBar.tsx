@@ -73,19 +73,29 @@ export const TopBar = memo(function TopBar({
   const petScan = useActivityStore((s) => s.petScan);
   const semanticScan = useActivityStore((s) => s.semanticScan);
   const scanning = scan !== null;
+  const activeAi = [
+    faceScan.active && faceScan.total > 0 ? { processed: faceScan.processed, total: faceScan.total } : null,
+    petScan && petScan.total > 0 ? { processed: petScan.processed, total: petScan.total } : null,
+    semanticScan && semanticScan.total > 0 ? { processed: semanticScan.processed, total: semanticScan.total } : null,
+  ].filter((x): x is { processed: number; total: number } => x !== null);
+  const unifiedAi = activeAi.length >= 2
+    ? activeAi.reduce((a, b) => (b.total > a.total ? b : a))
+    : null;
   const activity = scan
     ? scan.phase === "list"
       ? t("scan.listing", { n: scan.scanned })
       : t("scan.metadata", { n: scan.scanned, total: scan.total })
     : thumbs && thumbs.total > 0
       ? t("scan.thumbs", { n: thumbs.processed, total: thumbs.total })
-      : faceScan.active && faceScan.total > 0
-        ? t("scan.faces", { n: faceScan.processed, total: faceScan.total })
-        : petScan && petScan.total > 0
-          ? t("scan.pets", { n: petScan.processed, total: petScan.total })
-          : semanticScan && semanticScan.total > 0
-            ? t("scan.semantic", { n: semanticScan.processed, total: semanticScan.total })
-            : null;
+      : unifiedAi
+        ? t("scan.unified", { n: unifiedAi.processed, total: unifiedAi.total })
+        : faceScan.active && faceScan.total > 0
+          ? t("scan.faces", { n: faceScan.processed, total: faceScan.total })
+          : petScan && petScan.total > 0
+            ? t("scan.pets", { n: petScan.processed, total: petScan.total })
+            : semanticScan && semanticScan.total > 0
+              ? t("scan.semantic", { n: semanticScan.processed, total: semanticScan.total })
+              : null;
   const searchQuery = useUi((s) => s.searchQuery);
   const setSearchQuery = useUi((s) => s.setSearchQuery);
   const mediaTypeFilter = useUi((s) => s.mediaTypeFilter);
@@ -433,6 +443,7 @@ export const TopBar = memo(function TopBar({
                   ["taken_asc", t("topbar.sortOldest")],
                   ["size_desc", t("topbar.sortLargest")],
                   ["name_asc", t("topbar.sortName")],
+                  ["text_desc", t("topbar.sortText")],
                 ] as [MediaSort, string][]
               ).map(([val, label]) => (
                 <MenuItem key={val} onSelect={() => setSort(val)}>

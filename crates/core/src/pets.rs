@@ -60,7 +60,7 @@ impl Core {
         })
     }
 
-    fn pet_session(&self) -> Result<Arc<PetSession>> {
+    pub(crate) fn pet_session(&self) -> Result<Arc<PetSession>> {
         let mut guard = self.pet_session.lock().unwrap();
         if let Some(session) = guard.as_ref() {
             return Ok(Arc::clone(session));
@@ -269,6 +269,68 @@ impl Core {
         };
         Ok(suggest(all, &refused.into_iter().collect(), pet_id, limit))
     }
+}
+
+/// Run pet detection on an already-decoded in-memory image (shared by unified single-pass scan).
+pub(crate) fn detect_pets_on_image(
+    session: &PetSession,
+    cache: &Path,
+    img: &Arc<DynamicImage>,
+) -> std::result::Result<Vec<NewSighting>, String> {
+    let found = session.find(img, MIN_CONFIDENCE).map_err(|e| e.to_string())?;
+    Ok(found
+        .into_iter()
+        .map(|pet| {
+            let sighting = NewSighting {
+                id: Uuid::new_v4().to_string(),
+                species: pet.species.to_string(),
+                bbox: pet.bbox,
+                at_ms: None,
+                confidence: pet.confidence,
+                embedding: pet.embedding,
+            };
+            let _ = save_face_crop(cache, &sighting.id, img, sighting.bbox);
+            sighting
+        })
+        .collect())
+}
+
+/// Run pet detection on already-sampled video frames (shared by unified single-pass scan).
+pub(crate) fn detect_pets_on_frames(
+    session: &PetSession,
+    cache: &Path,
+    frames: &[(i64, Arc<DynamicImage>)],
+    stopped: &dyn Fn() -> bool,
+    yield_step: &dyn Fn(),
+) -> std::result::Result<Vec<NewSighting>, String> {
+    let mut kinds: HashMap<&str, Vec<Seen<(DetectedPet, Arc<DynamicImage>)>>> = HashMap::new();
+    for (at_ms, img) in frames {
+        if stopped() {
+            break;
+        }
+        yield_step();
+        for pet in session.find(img, MIN_CONFIDENCE).map_err(|e| e.to_string())? {
+            let quality = pet.confidence * (pet.bbox[2] * pet.bbox[3]).sqrt();
+            let seen = Seen { at_ms: *at_ms, quality, look: pet.embedding.clone(), what: (pet, Arc::clone(img)) };
+            kinds.entry(seen.what.0.species).or_default().push(seen);
+        }
+    }
+    let views = kinds.into_values().flat_map(|seen| keep_distinct(seen, SAME_IN_VIDEO));
+    Ok(views
+        .map(|s| {
+            let (pet, img) = s.what;
+            let sighting = NewSighting {
+                id: Uuid::new_v4().to_string(),
+                species: pet.species.to_string(),
+                bbox: pet.bbox,
+                at_ms: Some(s.at_ms),
+                confidence: pet.confidence,
+                embedding: pet.embedding,
+            };
+            let _ = save_face_crop(cache, &sighting.id, &img, sighting.bbox);
+            sighting
+        })
+        .collect())
 }
 
 /// One animal, when it was seen if in a video, and the picture it is in.

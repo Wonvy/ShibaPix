@@ -63,6 +63,33 @@ impl Store {
         Ok(())
     }
 
+    pub fn save_media_embeddings_batch(&self, items: &[(&str, Option<&[f32]>)], model: &str) -> Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let now = Utc::now().timestamp();
+        let tx = self.conn.unchecked_transaction()?;
+        {
+            let mut ins = tx.prepare_cached(
+                "INSERT INTO media_embeddings (media_id, model, embedding, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(media_id) DO UPDATE SET
+                    model = excluded.model,
+                    embedding = excluded.embedding,
+                    updated_at = excluded.updated_at",
+            )?;
+            let mut mark = tx.prepare_cached("UPDATE media_items SET semantic_scanned = 1 WHERE id = ?1")?;
+            for (media_id, emb) in items {
+                if let Some(vec) = emb {
+                    ins.execute(params![media_id, model, floats_to_bytes(vec), now])?;
+                }
+                mark.execute(params![media_id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn list_media_embeddings(&self) -> Result<Vec<(String, Vec<f32>)>> {
         let mut stmt = self.conn.prepare(
             "SELECT e.media_id, e.embedding FROM media_embeddings e

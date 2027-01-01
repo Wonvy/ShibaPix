@@ -1,4 +1,5 @@
 import {
+  ArrowLeft,
   ChevronLeft,
   ChevronRight,
   CircleDot,
@@ -10,7 +11,6 @@ import {
   Play,
   SlidersHorizontal,
   ScanFace,
-  X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
@@ -27,13 +27,13 @@ import {
 } from "../lib/api";
 import { formatDateTime } from "../lib/format";
 import { useLang, useT } from "../lib/i18n";
-import { formatDuration, formatSize, hasWindowControls, WINDOW_CONTROLS_WIDTH } from "../lib/platform";
+import { formatDuration, formatSize, hasInsetTitlebar, hasWindowControls, WINDOW_CONTROLS_WIDTH } from "../lib/platform";
 import { useUi } from "../lib/store";
 import { AudioFilmstripThumb, AudioPlayer } from "./AudioCard";
 import { LiveClip } from "./LivePhoto";
 import { PhotoInfoPanel } from "./PhotoInfoPanel";
 import { toast } from "./Toast";
-import { Button, cx, IconButton, isPageShortcut, Modal, Select, StarRating, TextInput } from "./ui";
+import { Button, cx, IconButton, isPageShortcut, Modal, Select, StarRating, TextInput, Tip } from "./ui";
 
 interface LightboxProps {
   items: GridItem[];
@@ -243,12 +243,30 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
     <div className="anim-fade fixed inset-0 z-50 flex flex-col bg-overlay-lightbox text-white backdrop-blur-md">
       {/* Top translucent HUD */}
       <div
-        className="flex h-12 shrink-0 items-center justify-between px-5"
-        style={{ paddingRight: hasWindowControls ? WINDOW_CONTROLS_WIDTH + 12 : undefined }}
+        data-tauri-drag-region
+        className={cx(
+          "flex h-12 shrink-0 items-center gap-3 px-4",
+          hasInsetTitlebar && "pl-[76px]",
+        )}
+        style={{ paddingRight: hasWindowControls ? WINDOW_CONTROLS_WIDTH + 16 : 20 }}
       >
-        <div className="flex min-w-0 items-center gap-3">
-          <span className="truncate text-[13.5px] font-medium text-white">{item.file_name}</span>
-          <span className="tabular hidden truncate text-[12px] text-white/60 lg:inline">
+        <div className="flex min-w-0 items-center gap-2.5" data-tauri-drag-region>
+          <Tip label={t("lightbox.close")} shortcut={item.media_type === "image" ? ["Esc", "Space"] : "Esc"}>
+            <button
+              type="button"
+              aria-label={t("lightbox.close")}
+              onClick={() => openLightbox(null)}
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-white/[0.08] px-2.5 text-[12.5px] font-medium text-white/90 transition-colors hover:bg-white/[0.16] hover:text-white active:bg-white/[0.22]"
+            >
+              <ArrowLeft size={15} />
+              <span>{t("lightbox.back")}</span>
+            </button>
+          </Tip>
+          <div className="h-4 w-px shrink-0 bg-white/15" aria-hidden />
+          <span className="truncate text-[13.5px] font-medium text-white" data-tauri-drag-region>
+            {item.file_name}
+          </span>
+          <span className="tabular hidden truncate text-[12px] text-white/60 xl:inline" data-tauri-drag-region>
             {formatDateTime(item.taken_at, lang)}
             {item.width > 0 && item.height > 0
               ? ` · ${item.width}×${item.height}`
@@ -259,7 +277,8 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
             {formatSize(item.size_bytes)}
           </span>
         </div>
-        <div className="flex items-center gap-1">
+        <div className="flex-1" data-tauri-drag-region />
+        <div className="flex shrink-0 items-center gap-1">
           {item.media_type === "image" && (
             <>
               <IconButton
@@ -387,17 +406,6 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
             className="text-white/80 hover:bg-white/10 hover:text-white"
           >
             <Info size={16} />
-          </IconButton>
-
-          <div className="w-2" />
-
-          <IconButton
-            label={t("lightbox.close")}
-            shortcut="Esc"
-            onClick={() => openLightbox(null)}
-            className="text-white/80 hover:bg-white/10 hover:text-white"
-          >
-            <X size={17} />
           </IconButton>
         </div>
       </div>

@@ -3,6 +3,7 @@ import {
   FolderOpen,
   FolderSync,
   HardDrive,
+  Pencil,
   Plus,
   RefreshCw,
   Server,
@@ -12,9 +13,10 @@ import {
 import { useState } from "react";
 import { api, type SpaceStats, type StorageLocation } from "../lib/api";
 import { useT } from "../lib/i18n";
-import { formatSize, pickDirectory, revealInDir } from "../lib/platform";
+import { formatSize, revealInDir } from "../lib/platform";
+import { RelocateStorageModal, RemoveStorageModal, RenameStorageModal } from "./StorageDialogs";
 import { toast } from "./Toast";
-import { Badge, Button, Modal, PageHeader } from "./ui";
+import { Badge, Button, PageHeader } from "./ui";
 
 interface StorageViewProps {
   stats: SpaceStats | null;
@@ -24,6 +26,8 @@ interface StorageViewProps {
 
 export function StorageView({ stats, onAddStorage, onRefresh }: StorageViewProps) {
   const t = useT();
+  const [relocating, setRelocating] = useState<StorageLocation | null>(null);
+  const [renaming, setRenaming] = useState<StorageLocation | null>(null);
   const [removing, setRemoving] = useState<StorageLocation | null>(null);
   const [testingId, setTestingId] = useState<string | null>(null);
   const [clearingCache, setClearingCache] = useState(false);
@@ -37,18 +41,6 @@ export function StorageView({ stats, onAddStorage, onRefresh }: StorageViewProps
       toast(String(err), "error");
     } finally {
       setTestingId(null);
-    }
-  };
-
-  const relocate = async (st: StorageLocation) => {
-    const path = await pickDirectory();
-    if (!path) return;
-    try {
-      const { ok } = await api.relocateStorage(st.id, path);
-      toast(t(ok ? "storage.moved" : "storage.notThere"), ok ? "normal" : "error");
-      onRefresh();
-    } catch (err) {
-      toast(String(err), "error");
     }
   };
 
@@ -160,20 +152,25 @@ export function StorageView({ stats, onAddStorage, onRefresh }: StorageViewProps
                     <Button
                       size="sm"
                       variant="ghost"
-                      onClick={async () => {
-                        await api.scanStorage(st.id);
-                        toast("Scanning started");
+                      onClick={() => {
+                        void api
+                          .scanStorage(st.id)
+                          .then(() => toast(t("storage.scanStarted", { name: st.name })))
+                          .catch((err) => toast(String(err), "error"));
                       }}
                     >
                       <RefreshCw size={12} /> {t("storage.scan")}
                     </Button>
                     {st.kind !== "r2" && (
-                      <Button size="sm" variant="ghost" title={t("storage.moveHint")} onClick={() => void relocate(st)}>
+                      <Button size="sm" variant="ghost" title={t("storage.moveHint")} onClick={() => setRelocating(st)}>
                         <FolderSync size={12} /> {t("storage.move")}
                       </Button>
                     )}
+                    <Button size="sm" variant="ghost" title={t("storage.rename")} onClick={() => setRenaming(st)}>
+                      <Pencil size={12} />
+                    </Button>
                     {st.kind !== "r2" && (
-                      <Button size="sm" variant="ghost" onClick={() => void revealInDir(st.root_path)}>
+                      <Button size="sm" variant="ghost" title={t("batch.reveal")} onClick={() => void revealInDir(st.root_path)}>
                         <FolderOpen size={12} />
                       </Button>
                     )}
@@ -219,33 +216,9 @@ export function StorageView({ stats, onAddStorage, onRefresh }: StorageViewProps
         </div>
       )}
 
-      {/* Confirm remove storage reference */}
-      <Modal
-        open={Boolean(removing)}
-        onClose={() => setRemoving(null)}
-        title={t("storage.remove")}
-        width="max-w-sm"
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setRemoving(null)}>
-              {t("common.cancel")}
-            </Button>
-            <Button
-              variant="danger"
-              onClick={async () => {
-                if (!removing) return;
-                await api.removeStorage(removing.id);
-                setRemoving(null);
-                onRefresh();
-              }}
-            >
-              {t("common.confirm")}
-            </Button>
-          </>
-        }
-      >
-        <p className="text-[13px] leading-relaxed text-fg-2">{t("storage.removeConfirm")}</p>
-      </Modal>
+      <RelocateStorageModal storage={relocating} onClose={() => setRelocating(null)} onDone={onRefresh} />
+      <RenameStorageModal storage={renaming} onClose={() => setRenaming(null)} onDone={onRefresh} />
+      <RemoveStorageModal storage={removing} onClose={() => setRemoving(null)} onRemoved={() => onRefresh()} />
     </div>
   );
 }

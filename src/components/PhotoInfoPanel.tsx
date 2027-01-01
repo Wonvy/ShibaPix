@@ -295,7 +295,7 @@ export function PhotoInfoPanel({ item }: { item: GridItem }) {
         {advanced && detail && (
           <section>
             <div className="text-[10.5px] text-white/50">{t("info.path")}</div>
-            <div className="mt-1 select-text break-all text-[11.5px] leading-relaxed text-white/75">{detail.abs_path}</div>
+            <div className="mt-1 break-all text-[11.5px] leading-relaxed text-white/75">{detail.abs_path}</div>
           </section>
         )}
 
@@ -304,7 +304,7 @@ export function PhotoInfoPanel({ item }: { item: GridItem }) {
             <summary className="cursor-pointer text-[12px] text-white/70 hover:text-white">
               {t("info.allTags", { n: info.tags.length })}
             </summary>
-            <div className="mt-2 select-text">
+            <div className="mt-2">
               {info.tags.map((tag, i) => (
                 <Row key={`${tag.name}${i}`} label={tag.name} value={tag.value} />
               ))}
