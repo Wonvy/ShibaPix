@@ -15,6 +15,7 @@ import {
   FolderMinus,
   FolderOpen,
   FolderPlus,
+  GripVertical,
   Heart,
   HardDrive,
   Image as ImageIcon,
@@ -48,8 +49,11 @@ import {
 import { type MessageKey, useLang, useT } from "../lib/i18n";
 import { dayStart, dayValue, type TextDensityPreset, textPresetOf, textPresetPatch } from "../lib/filters";
 import { type Memory, onThisDay } from "../lib/memories";
-import { dragOut, formatDuration, formatSize, revealInDir } from "../lib/platform";
+import { resolveDragOutIds, resolvePointerDragAction } from "../lib/marqueeSelect";
+import { formatDuration, formatSize } from "../lib/platform";
+import { revealMediaWithFeedback } from "../lib/reveal";
 import { formatYearMonth, type MonthAnchor } from "../lib/timelineScrubber";
+import { beginPointerFileDrag } from "../lib/useNativeDrag";
 import { ColorSwatchPicker } from "./ColorSwatches";
 import { MarqueeOverlay, useMarqueeSelect } from "./MarqueeOverlay";
 import { toast } from "./Toast";
@@ -209,14 +213,53 @@ export const TimelineView = memo(function TimelineView({
       if (!target) return false;
       if (target.closest("button, a, [data-marquee-ignore]")) return false;
       const tileEl = target.closest<HTMLElement>("[data-media-id]");
-      if (!tileEl) return true;
-      if (quickSelect || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
-      // Allow native OS file drag-out from already-selected tiles when no modifier is held;
-      // dragging from any unselected tile starts a marquee selection box immediately.
-      const id = tileEl.dataset.mediaId;
-      return !id || !useUi.getState().selectedIds.includes(id);
+      return (
+        resolvePointerDragAction({
+          onTile: Boolean(tileEl),
+          quickSelect,
+          keys: {
+            shiftKey: e.shiftKey,
+            ctrlKey: e.ctrlKey,
+            metaKey: e.metaKey,
+            altKey: e.altKey,
+          },
+        }) === "marquee"
+      );
     },
   });
+
+  // Unified conflict-free pointer dispatcher: empty space / Quick-Select / modifiers -> Marquee;
+  // plain drag on any photo tile -> instant native OS file drag-out (drags full selection if selected, or that file alone).
+  const onGridPointerDown = useCallback(
+    (e: React.PointerEvent) => {
+      if (e.button !== 0) return;
+      const target = e.target as HTMLElement | null;
+      if (!target || target.closest("button, a, [data-marquee-ignore], input, textarea, select")) return;
+      const tileEl = target.closest<HTMLElement>("[data-media-id]");
+      const action = resolvePointerDragAction({
+        onTile: Boolean(tileEl),
+        quickSelect,
+        keys: {
+          shiftKey: e.shiftKey,
+          ctrlKey: e.ctrlKey,
+          metaKey: e.metaKey,
+          altKey: e.altKey,
+        },
+      });
+      if (action === "marquee") {
+        onMarqueeDown(e);
+        return;
+      }
+      const tileId = tileEl?.dataset.mediaId;
+      if (!tileId) return;
+      beginPointerFileDrag(
+        e,
+        () => resolveDragOutIds(tileId, useUi.getState().selectedIds),
+        { t, suppressClickRef },
+      );
+    },
+    [onMarqueeDown, quickSelect, suppressClickRef, t],
+  );
 
   const gap = gridGapForSize(gridSize);
   const masonryOverscan = gridSize < 96 ? 320 : 640;
@@ -616,6 +659,9 @@ export const TimelineView = memo(function TimelineView({
       <ContextItem onSelect={() => openLightbox(menuItem.id)}>
         <Play size={14} /> {t("lightbox.fit")}
       </ContextItem>
+      <ContextItem onSelect={() => void revealMediaWithFeedback(menuItem.id, t)}>
+        <FolderOpen size={14} /> {t("batch.reveal")}
+      </ContextItem>
       <ContextItem onSelect={() => onToggleFavorite(targetIds, !menuItem.is_favorite)}>
         <Heart size={14} />
         {menuItem.is_favorite ? t("batch.unfavorite") : t("batch.favorite")}
@@ -684,9 +730,6 @@ export const TimelineView = memo(function TimelineView({
       </ContextItem>
       <ContextItem onSelect={() => onBatchAction("copy", targetIds)}>
         <Copy size={14} /> {t("batch.copy")}
-      </ContextItem>
-      <ContextItem onSelect={() => void api.getMediaDetail(menuItem.id).then((d) => revealInDir(d.item.abs_path))}>
-        <FolderOpen size={14} /> {t("batch.reveal")}
       </ContextItem>
       <ContextSeparator />
       <ContextItem danger onSelect={() => onBatchAction("delete", targetIds)}>
@@ -900,9 +943,9 @@ export const TimelineView = memo(function TimelineView({
         className={cx(
           "relative min-h-0 flex-1 overflow-y-auto pb-24",
           showScrubber ? "no-scrollbar pl-6 pr-16" : "px-6",
-          quickSelect && "select-none",
+          (quickSelect || modifierHeld) && "select-none cursor-crosshair",
         )}
-        onPointerDown={onMarqueeDown}
+        onPointerDown={onGridPointerDown}
         onContextMenu={(e) => {
           // One menu for the whole grid; a menu per photo makes scrolling through thousands heavy.
           const id = (e.target as HTMLElement).closest<HTMLElement>("[data-media-id]")?.dataset.mediaId;
@@ -911,16 +954,8 @@ export const TimelineView = memo(function TimelineView({
           else e.preventDefault();
         }}
         onDragStart={(e) => {
-          if (quickSelect || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) {
-            e.preventDefault();
-            return;
-          }
-          // The browser would drag the thumbnail; the system gets the original files instead.
+          // Native OS drag-out is handled cleanly via pointer gestures to eliminate marquee conflicts.
           e.preventDefault();
-          const id = (e.target as HTMLElement).closest<HTMLElement>("[data-media-id]")?.dataset.mediaId;
-          if (!id) return;
-          const ids = selectedSet.has(id) ? [id, ...selectedIds.filter((s) => s !== id)] : [id];
-          dragOut(ids).catch((err) => toast(String(err), "error"));
         }}
       >
         <div style={{ height: virtualizer.getTotalSize(), position: "relative", width: "100%" }}>
@@ -1009,7 +1044,6 @@ export const TimelineView = memo(function TimelineView({
                       y={c.y}
                       selected={selectedSet.has(c.item.id)}
                       showCheckbox={inQuickSelect}
-                      canDragOut={!quickSelect && !modifierHeld && selectedSet.has(c.item.id)}
                       sharp={gridSize > 250 && !virtualizer.isScrolling}
                       fit={gridFit}
                       showTextBadge={showTextTools || sort === "text_desc"}
@@ -1042,7 +1076,6 @@ export const TimelineView = memo(function TimelineView({
                     height={height}
                     selected={selectedSet.has(item.id)}
                     showCheckbox={inQuickSelect}
-                    canDragOut={!quickSelect && !modifierHeld && selectedSet.has(item.id)}
                     sharp={gridSize > 250 && !virtualizer.isScrolling}
                     fit={gridFit}
                     showTextBadge={showTextTools || sort === "text_desc"}
@@ -1079,10 +1112,29 @@ export const TimelineView = memo(function TimelineView({
 
       {/* Contextual Floating Selection Action Dock */}
       {selectedIds.length > 0 && (
-        <div className="anim-pop glass-bar fixed bottom-5 left-1/2 z-40 flex -translate-x-1/2 items-center gap-1.5 rounded-full px-3 py-1.5 shadow-pop">
-          <span className="tabular whitespace-nowrap pl-1 pr-1.5 text-[12.5px] font-semibold text-fg">
+        <div
+          data-marquee-ignore
+          className="anim-pop glass-bar fixed bottom-5 left-1/2 z-40 flex -translate-x-1/2 items-center gap-1.5 rounded-full px-3 py-1.5 shadow-pop"
+        >
+          <span className="tabular whitespace-nowrap pl-1 pr-1 text-[12.5px] font-semibold text-fg">
             {t("topbar.selectedCount", { n: selectedIds.length })}
           </span>
+          {/* Dedicated OS Drag-Out Handle: drag all selected files to Desktop / WeChat / Editors even in Quick-Select mode */}
+          <div
+            role="button"
+            tabIndex={0}
+            title={t("batch.dragOutHint", { n: selectedIds.length })}
+            aria-label={t("batch.dragOutHint", { n: selectedIds.length })}
+            draggable={false}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              beginPointerFileDrag(e, () => useUi.getState().selectedIds, { t });
+            }}
+            className="flex h-7 cursor-grab select-none items-center gap-1 rounded-full bg-accent-soft px-2.5 text-[11.5px] font-medium text-accent transition-colors hover:bg-accent/20 active:cursor-grabbing"
+          >
+            <GripVertical size={13} className="-ml-0.5 shrink-0" />
+            <span className="whitespace-nowrap">{t("batch.dragOut")}</span>
+          </div>
           <div className="h-4 w-px bg-line-strong" />
           <IconButton label={t("batch.favorite")} shortcut="F" onClick={() => onToggleFavorite(selectedIds, true)}>
             <Heart size={15} />
@@ -1176,7 +1228,6 @@ const Tile = memo(function Tile({
   y,
   selected,
   showCheckbox,
-  canDragOut,
   sharp,
   fit,
   showTextBadge,
@@ -1189,7 +1240,6 @@ const Tile = memo(function Tile({
   y?: number;
   selected: boolean;
   showCheckbox: boolean;
-  canDragOut: boolean;
   sharp: boolean;
   fit: GridFit;
   showTextBadge: boolean;
@@ -1203,7 +1253,7 @@ const Tile = memo(function Tile({
   return (
     <div
       data-media-id={item.id}
-      draggable={canDragOut}
+      draggable={false}
       style={x !== undefined && y !== undefined ? { width, height, left: x, top: y } : { width, height }}
       onClick={(e) => actions.click(e, item)}
       onDoubleClick={() => actions.open(item.id)}
@@ -1425,6 +1475,7 @@ function Thumb({
         src={thumbUrl(item.id)}
         alt={item.file_name}
         decoding="async"
+        draggable={false}
         className={cx("size-full", fitClass, sharpLoaded && "opacity-0")}
       />
       {wantSharp && (
@@ -1432,6 +1483,7 @@ function Thumb({
           src={thumbUrl(item.id, "md")}
           alt=""
           decoding="async"
+          draggable={false}
           onLoad={() => setSharpLoaded(true)}
           className={cx("absolute inset-0 size-full", fitClass)}
         />

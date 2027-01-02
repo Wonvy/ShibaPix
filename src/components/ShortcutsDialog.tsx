@@ -40,6 +40,7 @@ const GROUPS: { title: MessageKey; rows: [string[], MessageKey][] }[] = [
       [["S"], "studio.open"],
       [["E"], "edit.title"],
       [["L"], "live.play"],
+      [["O"], "batch.reveal"],
       [["Delete"], "batch.delete"],
       [["Esc"], "lightbox.close"],
     ],

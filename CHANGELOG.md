@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.6.9 - 2027-01-02
+
+### English
+- **Rolling Year + Date clock & cinematic camera motion (`运镜`) for Map Route Trail**: added a fixed top-left editorial rolling clock (large bold Year + smaller Month/Day with smooth per-digit vertical reel transitions) shared identically between live playback and exported MP4 videos; added a deterministic cinematic gimbal camera (`sampleCinematicCamera`) with stop close-ups, distance-scaled mid-flight arc pull-back, 5-tap Gaussian temporal smoothing, finale overview pull-back, and multi-zoom tile pyramid rendering for crisp zoomed MP4 export.
+- **WYSIWYG aspect-ratio preview stage & 6 video ratios**: switch directly between Full Map and `16:9`, `9:16` (iPhone/Reels), `3:4`, `4:3`, `1:1`, and `21:9` right inside Map View with cinema matte framing and a one-click Cinematic toggle so you can preview the exact video composition before exporting; the Export modal (`720P` / `1080P` H.264) automatically inherits your active preview ratio and cinematic setting.
+- **Ending Footprint Summary Page**: added a cinematic travel recap shown automatically at the end of live playback (or anytime via toolbar) and rendered as an animated video outro summarizing total photos & videos, cities/places visited, countries/regions, total distance, most-repeated route, top visited cities, and a highlight photo filmstrip (adapting responsively to portrait and landscape frames).
+- **"Reveal in File Manager" everywhere & conflict-free OS file drag-out**: added native Rust `reveal_in_dir` with Windows separator normalization and Explorer `/select` fallback, plus "Reveal in File Manager" (`O` shortcut, toolbar button, Info panel button, and right-click menus) across Lightbox, Bottom Filmstrip thumbnails, Timeline, Map strip, Duplicates, and Pets; replaced HTML5 drag with a unified pointer gesture controller that cleanly separates empty-space / Quick-Select / modifier marquee box-selection from direct drag-to-OS file copy, added a dedicated Selection Dock **Drag Files** handle, and hardened Rust `drag_media` path handling and fallback drag icon.
+- **First-run storage location setup modal**: on brand-new installs, detects local fixed drives with free space and recommends a spacious non-system drive (e.g. `D:\ShibaPixData`) with optional separate cache directory before index, thumbnails, and offline AI models accumulate on the OS drive (never interrupts existing users).
+
+### 中文
+- **地图轨迹固定「大年份 + 小日期」滚动时钟与电影感运镜**：在地图左上角与导出视频中同步新增固定位置滚动时钟（大字号年份 + 小字号月/日，每位数字独立纵向滚轮翻转）；新增电影感运镜引擎（`sampleCinematicCamera`），支持起点推进、飞行弧线自动拉远、抵达聚焦推进、5 点高斯防抖平滑与终幕拉远全景，并配备多级瓦片金字塔渲染以确保运镜导出 MP4 清晰无糊图。
+- **界面内多画幅比例所见即所得预览与 6 种导出比例**：地图轨迹顶栏新增导演预览条，一键切换 **全屏 / `16:9` / `9:16`（iPhone 竖屏） / `3:4` / `4:3` / `1:1` / `21:9`** 与 **`运镜`** 开关，直接在带暗边遮罩的精确画框内播放预演；点击导出视频时自动继承当前比例与运镜设置（支持 `720P` / `1080P` H.264）。
+- **片尾足迹汇总页（实时回放 + 导出视频片尾）**：轨迹播完自动弹出（亦可随时点击工具栏查看），导出视频同步带动画过渡片尾，完整汇总照片与视频总数、去过的城市/地点与国家地区数、累计里程、最常往返路线、常去城市榜与精选回忆缩略图（自动适配横屏与竖屏排版）。
+- **全站「打开所在位置」与零冲突跨应用原文件拖放**：新增原生 Rust `reveal_in_dir` 命令（自动规范 Windows 路径并内置 `explorer.exe /select` 兜底），在空格预览灯箱顶栏（快捷键 `O`）、灯箱主图与**底部胶片条右键菜单**、信息面板、时间轴、地图照片条、重复检测与宠物页全面支持「打开所在位置」；重构为指针级无冲突手势调度，空白区 / 批量勾选 / 按住修饰键流畅框选，普通模式下按住任意照片或底部 **「拖出文件」** 把手即可将原文件直接拖放到桌面、微信或剪辑软件。
+- **首次安装启动「设置数据位置」引导弹窗**：全新安装首次打开时自动扫描本机磁盘剩余空间，一键推荐空间充足的非系统盘（如 `D:\ShibaPixData`）并可选独立缓存目录，安全迁移重启后释放并保护 C 盘空间（老用户升级静默跳过，绝不打扰）。
+
 ## 0.6.8 - 2027-01-02
 
 ### English

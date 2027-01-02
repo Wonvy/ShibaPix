@@ -4,6 +4,7 @@ import {
   ChevronRight,
   CircleDot,
   Columns2,
+  FolderOpen,
   Heart,
   ImagePlus,
   Info,
@@ -11,6 +12,7 @@ import {
   Play,
   SlidersHorizontal,
   ScanFace,
+  Trash2,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
@@ -28,12 +30,27 @@ import {
 import { formatDateTime } from "../lib/format";
 import { useLang, useT } from "../lib/i18n";
 import { formatDuration, formatSize, hasInsetTitlebar, hasWindowControls, WINDOW_CONTROLS_WIDTH } from "../lib/platform";
+import { revealMediaWithFeedback } from "../lib/reveal";
+import { beginPointerFileDrag } from "../lib/useNativeDrag";
 import { useUi } from "../lib/store";
 import { AudioFilmstripThumb, AudioPlayer } from "./AudioCard";
 import { LiveClip } from "./LivePhoto";
 import { PhotoInfoPanel } from "./PhotoInfoPanel";
 import { toast } from "./Toast";
-import { Button, cx, IconButton, isPageShortcut, Modal, Select, StarRating, TextInput, Tip } from "./ui";
+import {
+  Button,
+  ContextItem,
+  ContextMenu,
+  ContextSeparator,
+  cx,
+  IconButton,
+  isPageShortcut,
+  Modal,
+  Select,
+  StarRating,
+  TextInput,
+  Tip,
+} from "./ui";
 
 interface LightboxProps {
   items: GridItem[];
@@ -96,6 +113,8 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
   const [splitPct, setSplitPct] = useState(50);
   const [faces, setFaces] = useState<FaceDetection[]>([]);
   const [detail, setDetail] = useState<MediaItem | null>(null);
+  const [contextTarget, setContextTarget] = useState<GridItem | null>(null);
+  const suppressFilmstripClickRef = useRef(false);
   const [editingFace, setEditingFace] = useState<FaceDetection | null>(null);
   const [personNameInput, setPersonNameInput] = useState("");
   const [selectedPersonId, setSelectedPersonId] = useState<string>("");
@@ -189,6 +208,9 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
         openEditor(item.id);
       } else if (e.key.toLowerCase() === "l" && live) {
         setLivePlaying((v) => !v);
+      } else if (e.key.toLowerCase() === "o") {
+        e.preventDefault();
+        void revealMediaWithFeedback(item.id, t, detail?.abs_path);
       } else if (e.key === "Delete") {
         onDelete([item.id]);
       }
@@ -210,6 +232,8 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
     live,
     setInfoOpen,
     startSlideshow,
+    detail?.abs_path,
+    t,
   ]);
 
   if (!item) return null;
@@ -399,6 +423,15 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
           </IconButton>
 
           <IconButton
+            label={t("batch.reveal")}
+            shortcut="O"
+            onClick={() => void revealMediaWithFeedback(item.id, t, detail?.abs_path)}
+            className="text-white/80 hover:bg-white/10 hover:text-white"
+          >
+            <FolderOpen size={16} />
+          </IconButton>
+
+          <IconButton
             label={t("info.title")}
             shortcut="I"
             active={infoOpen}
@@ -411,7 +444,62 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
       </div>
 
       <div className="flex min-h-0 flex-1">
-      <div className="flex min-w-0 flex-1 flex-col">
+      {(() => {
+        const menuTarget = contextTarget ?? item;
+        const isOtherFilmstrip = menuTarget.id !== item.id;
+        return (
+      <ContextMenu
+        items={
+          <>
+            {isOtherFilmstrip && (
+              <ContextItem onSelect={() => openLightbox(menuTarget.id)}>
+                <Maximize2 size={14} /> {t("lightbox.switchToPhoto")}
+              </ContextItem>
+            )}
+            <ContextItem
+              onSelect={() =>
+                void revealMediaWithFeedback(
+                  menuTarget.id,
+                  t,
+                  menuTarget.id === item.id ? detail?.abs_path : undefined,
+                )
+              }
+            >
+              <FolderOpen size={14} /> {t("batch.reveal")}
+            </ContextItem>
+            <ContextItem onSelect={() => onToggleFavorite([menuTarget.id], !menuTarget.is_favorite)}>
+              <Heart size={14} />
+              {menuTarget.is_favorite ? t("batch.unfavorite") : t("batch.favorite")}
+            </ContextItem>
+            <ContextItem onSelect={() => setInfoOpen(!infoOpen)}>
+              <Info size={14} /> {t("info.title")}
+            </ContextItem>
+            {menuTarget.media_type === "image" && (
+              <>
+                <ContextSeparator />
+                <ContextItem onSelect={() => openEditor(menuTarget.id)}>
+                  <SlidersHorizontal size={14} /> {t("edit.title")}
+                </ContextItem>
+                <ContextItem onSelect={() => openStudio([menuTarget.id])}>
+                  <ImagePlus size={14} /> {t("studio.open")}
+                </ContextItem>
+              </>
+            )}
+            <ContextSeparator />
+            <ContextItem danger onSelect={() => onDelete([menuTarget.id])}>
+              <Trash2 size={14} /> {t("batch.delete")}
+            </ContextItem>
+          </>
+        }
+      >
+      <div
+        className="flex min-w-0 flex-1 flex-col"
+        onContextMenu={(e) => {
+          const thumbId = (e.target as HTMLElement).closest<HTMLElement>("[data-filmstrip-id]")?.dataset.filmstripId;
+          const hit = thumbId ? items.find((x) => x.id === thumbId) : undefined;
+          setContextTarget(hit ?? item);
+        }}
+      >
       {/* Center Stage */}
       <div
         className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-4"
@@ -422,8 +510,14 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
           if (next === 1) setPan({ x: 0, y: 0 });
         }}
         onPointerDown={(e) => {
-          if (zoom <= 1 || compareMode) return;
-          dragRef.current = { x: e.clientX, y: e.clientY, px: pan.x, py: pan.y };
+          if (compareMode) return;
+          if (zoom > 1) {
+            dragRef.current = { x: e.clientX, y: e.clientY, px: pan.x, py: pan.y };
+            return;
+          }
+          // When viewing at 100%, dragging the photo/media hands the original file directly to the OS / other apps.
+          if ((e.target as HTMLElement).closest("button, video, audio, input")) return;
+          beginPointerFileDrag(e, () => [item.id], { t });
         }}
         onPointerMove={(e) => {
           if (!dragRef.current) return;
@@ -584,7 +678,7 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
         )}
       </div>
 
-      {/* Bottom Filmstrip */}
+      {/* Bottom Filmstrip (supports right-click on any thumbnail + drag-out to OS/apps) */}
       {items.length > 1 && (
         <div className="no-scrollbar flex h-[68px] shrink-0 items-center justify-center gap-1.5 overflow-x-auto px-4">
           {items.slice(Math.max(0, index - 14), Math.min(items.length, index + 15)).map((thumb) => {
@@ -593,7 +687,21 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
               <button
                 key={thumb.id}
                 type="button"
-                onClick={() => openLightbox(thumb.id)}
+                data-filmstrip-id={thumb.id}
+                draggable={false}
+                onPointerDown={(e) =>
+                  beginPointerFileDrag(e, () => [thumb.id], {
+                    t,
+                    suppressClickRef: suppressFilmstripClickRef,
+                  })
+                }
+                onClick={() => {
+                  if (suppressFilmstripClickRef.current) {
+                    suppressFilmstripClickRef.current = false;
+                    return;
+                  }
+                  openLightbox(thumb.id);
+                }}
                 className={cx(
                   "h-11 w-14 shrink-0 overflow-hidden rounded transition",
                   active
@@ -607,6 +715,7 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
                   <img
                     src={thumbUrl(thumb.id, "sm")}
                     alt={thumb.file_name}
+                    draggable={false}
                     className="size-full object-cover"
                   />
                 )}
@@ -617,6 +726,9 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
       )}
 
       </div>
+      </ContextMenu>
+        );
+      })()}
       {infoOpen && <PhotoInfoPanel item={item} />}
       </div>
 

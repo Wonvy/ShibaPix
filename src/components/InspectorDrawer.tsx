@@ -19,7 +19,8 @@ import {
 import { toggleColorFilter } from "../lib/colors";
 import { formatDateTime, formatLocation } from "../lib/format";
 import { useLang, useT } from "../lib/i18n";
-import { formatDuration, formatSize, revealInDir } from "../lib/platform";
+import { formatDuration, formatSize } from "../lib/platform";
+import { revealPathWithFeedback } from "../lib/reveal";
 import { useUi } from "../lib/store";
 import { PhotoColorCard } from "./ColorSwatches";
 import { TagEditor } from "./TagEditor";
@@ -334,7 +335,7 @@ export function InspectorDrawer({
               <Button
                 size="sm"
                 className="mt-2.5 w-full"
-                onClick={() => void revealInDir(item.abs_path)}
+                onClick={() => void revealPathWithFeedback(item.abs_path, t)}
               >
                 <FolderOpen size={13} /> {t("batch.reveal")}
               </Button>

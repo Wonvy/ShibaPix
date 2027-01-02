@@ -5,6 +5,12 @@ import { AddStorageDialog } from "./components/AddStorageDialog";
 import { AlbumsView } from "./components/AlbumsView";
 import { BatchDialogs, type BatchModalState } from "./components/BatchDialogs";
 import { CloseConfirmDialog } from "./components/CloseConfirmDialog";
+import {
+  FirstRunStorageModal,
+  shouldPromptFirstRunStorage,
+  STORAGE_ONBOARDING_KEY,
+  STORAGE_ONBOARDING_SETTING,
+} from "./components/FirstRunStorageModal";
 import { ImportDialog } from "./components/ImportDialog";
 import { InspectorDrawer } from "./components/InspectorDrawer";
 import { Lightbox } from "./components/Lightbox";
@@ -49,6 +55,7 @@ import {
   api,
   type AppStatus,
   type CategoryCounts,
+  type DirsInfo,
   type GeoMediaPoint,
   type GridItem,
   type Job,
@@ -146,6 +153,7 @@ export function App() {
   const [vlogIds, setVlogIds] = useState<string[] | null>(null);
   const [batchModal, setBatchModal] = useState<BatchModalState>(null);
   const [reassignIds, setReassignIds] = useState<string[] | null>(null);
+  const [firstRunDirs, setFirstRunDirs] = useState<DirsInfo | null>(null);
 
   // Sync ShibaPost theme, paper grain, and contrast-safe accent tokens to <html>
   useEffect(() => {
@@ -184,6 +192,44 @@ export function App() {
     return listenCloseRequested(() => {
       useUi.getState().setClosePromptOpen(true);
     });
+  }, []);
+
+  // First-run data storage location setup: prompt brand-new installs to pick a spacious (non-C) drive
+  // before thumbnails, SQLite index, and offline AI models accumulate on the OS drive.
+  useEffect(() => {
+    const forcePreview =
+      typeof window !== "undefined" && new URLSearchParams(window.location.search).has("setup");
+    const localDone = !forcePreview && localStorage.getItem(STORAGE_ONBOARDING_KEY) === "1";
+    if (localDone) return;
+
+    let alive = true;
+    void Promise.all([api.dirsInfo(), api.getSettings(), api.listStorages(), api.spaceStats()])
+      .then(([dirsInfo, settings, sts, sp]) => {
+        if (!alive) return;
+        if (forcePreview) {
+          setFirstRunDirs(dirsInfo);
+          return;
+        }
+        const settingDone = String(settings?.[STORAGE_ONBOARDING_SETTING] ?? "") === "1";
+        if (
+          shouldPromptFirstRunStorage({
+            localDone,
+            settingDone,
+            storageCount: sts.length,
+            itemCount: sp?.total_items ?? 0,
+            dirsInfo,
+          })
+        ) {
+          setFirstRunDirs(dirsInfo);
+        } else {
+          // Existing user or already customized: mark locally so future launches skip this check.
+          localStorage.setItem(STORAGE_ONBOARDING_KEY, "1");
+        }
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
   }, []);
 
   // Looks for ffmpeg & co. on every call, so only on start and when settings or the queue change.
@@ -965,6 +1011,14 @@ export function App() {
         <UpdateNotice currentVersion={appVersion} />
         <UpdateDialog currentVersion={appVersion} />
         <CloseConfirmDialog />
+        <FirstRunStorageModal
+          open={firstRunDirs !== null}
+          dirsInfo={firstRunDirs}
+          onDone={() => {
+            setFirstRunDirs(null);
+            refreshStatus();
+          }}
+        />
         <ToastHost />
       </div>
     </Tooltip.Provider>

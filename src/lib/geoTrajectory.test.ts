@@ -4,18 +4,28 @@ import type { GeoMediaPoint } from "./api.ts";
 import {
   buildGeoTrajectory,
   computeCanonicalArc,
+  computeOverviewCamera,
   computeOverlapStrokeStyle,
+  computeTrajectorySummary,
+  createRollingClockState,
   distanceToQuadBezier,
   evalQuadBezier,
+  EXPORT_ASPECT_SPECS,
   exportFrameTimeline,
   formatTrailSpeed,
   haversineKm,
+  latLonToMercator0,
   MAX_TRAIL_SPEED,
+  mercator0ToLatLon,
   MIN_TRAIL_SPEED,
+  resolveExportDimensions,
+  sampleCinematicCamera,
   sampleTrajectoryAt,
+  sampleTrajectoryTimestamp,
   sliceQuadBezier,
   sliderFromSpeed,
   speedFromSlider,
+  stepRollingClock,
   timeMsForStop,
 } from "./geoTrajectory.ts";
 
@@ -228,6 +238,149 @@ test("exportFrameTimeline scales trajectory cleanly to custom video duration wit
 
   const last = exportFrameTimeline(traj, totalFrames - 1, totalFrames, fps, 1.5);
   assert.equal(last.isHoldTail, true);
+  assert.equal(last.isOutro, false);
   assert.equal(last.snap.finished, true);
   assert.ok(last.arrivalElapsedMs > 1000);
+});
+
+test("exportFrameTimeline sequences animation, hold tail, and ending summary outro cleanly", () => {
+  const pts = [
+    makePt("s0", Date.UTC(2024, 2, 10) / 1000, 31.23, 121.47, "中国 · 上海市 | Shanghai, China"),
+    makePt("s1", Date.UTC(2025, 7, 18) / 1000, 35.67, 139.65, "日本 · 东京 | Tokyo, Japan"),
+    makePt("s2", Date.UTC(2026, 0, 5) / 1000, 39.90, 116.40, "中国 · 北京市 | Beijing, China"),
+  ];
+  const traj = buildGeoTrajectory(pts);
+  const fps = 30;
+  const totalFrames = 300; // 10s total: ~6.0s anim + 0.8s hold + 3.2s outro
+
+  const start = exportFrameTimeline(traj, 0, totalFrames, fps, 0.8, 3.2);
+  assert.equal(start.isOutro, false);
+  assert.equal(start.outroProgress, 0);
+  assert.equal(start.currentTimestamp, pts[0]!.taken_at);
+
+  // Mid-animation timestamp interpolates smoothly between start and end years
+  const mid = exportFrameTimeline(traj, 90, totalFrames, fps, 0.8, 3.2);
+  assert.equal(mid.isOutro, false);
+  assert.ok(mid.currentTimestamp > pts[0]!.taken_at && mid.currentTimestamp < pts[2]!.taken_at);
+
+  // Hold tail sits cleanly between animation and outro
+  const hold = exportFrameTimeline(traj, 190, totalFrames, fps, 0.8, 3.2);
+  assert.equal(hold.isHoldTail, true);
+  assert.equal(hold.isOutro, false);
+  assert.equal(hold.snap.finished, true);
+
+  // Outro ramps smoothly from 0 to 1
+  const outroStart = exportFrameTimeline(traj, 204, totalFrames, fps, 0.8, 3.2);
+  assert.equal(outroStart.isOutro, true);
+  assert.equal(outroStart.isHoldTail, false);
+  assert.equal(outroStart.outroProgress, 0);
+
+  const outroEnd = exportFrameTimeline(traj, totalFrames - 1, totalFrames, fps, 0.8, 3.2);
+  assert.equal(outroEnd.isOutro, true);
+  assert.equal(outroEnd.outroProgress, 1);
+});
+
+test("rolling clock tracker smoothly rolls changed digits and settles cleanly", () => {
+  const t1 = Date.UTC(2024, 11, 31, 12, 0) / 1000;
+  const t2 = Date.UTC(2025, 0, 1, 12, 0) / 1000;
+  const clock = createRollingClockState(t1);
+  assert.equal(clock.parts.year, 2024);
+  assert.equal(clock.reels[3]!.toDigit, 4);
+  assert.equal(clock.reels[3]!.progress, 1);
+
+  // Step forward across new year boundary (2024-12-31 -> 2025-01-01)
+  stepRollingClock(clock, t2, 0.05);
+  assert.equal(clock.parts.year, 2025);
+  assert.equal(clock.reels[3]!.fromDigit, 4);
+  assert.equal(clock.reels[3]!.toDigit, 5);
+  assert.equal(clock.reels[3]!.direction, 1);
+  assert.ok(clock.reels[3]!.progress > 0 && clock.reels[3]!.progress < 1);
+
+  // Unchanged year digits ("2", "0", "2") stay settled at progress 1
+  assert.equal(clock.reels[0]!.progress, 1);
+  assert.equal(clock.reels[1]!.progress, 1);
+  assert.equal(clock.reels[2]!.progress, 1);
+
+  // After sufficient elapsed time, every reel settles at progress 1
+  stepRollingClock(clock, t2, 1.0);
+  assert.ok(clock.reels.every((r) => r.progress === 1));
+});
+
+test("computeTrajectorySummary aggregates photos, cities, countries, span, and top corridor", () => {
+  const pts: GeoMediaPoint[] = [
+    { ...makePt("a1", Date.UTC(2024, 2, 10) / 1000, 31.2304, 121.4737, "中国 · 上海市 | Shanghai, China"), is_favorite: true },
+    { ...makePt("a2", Date.UTC(2024, 2, 10) / 1000 + 60, 31.2306, 121.4739, "中国 · 上海市 | Shanghai, China") },
+    { ...makePt("b1", Date.UTC(2024, 6, 15) / 1000, 39.9042, 116.4074, "中国 · 北京市 | Beijing, China"), media_type: "video" },
+    { ...makePt("a3", Date.UTC(2025, 0, 20) / 1000, 31.2302, 121.4735, "中国 · 上海市 | Shanghai, China") },
+    { ...makePt("c1", Date.UTC(2026, 3, 2) / 1000, 35.6762, 139.6503, "日本 · 东京 | Tokyo, Japan"), is_favorite: true },
+  ];
+  const traj = buildGeoTrajectory(pts);
+  const summaryZh = computeTrajectorySummary(traj, "zh");
+  const summaryEn = computeTrajectorySummary(traj, "en");
+
+  assert.equal(summaryZh.totalItems, 5);
+  assert.equal(summaryZh.photoCount, 4);
+  assert.equal(summaryZh.videoCount, 1);
+  assert.equal(summaryZh.cityCount, 3);
+  assert.equal(summaryZh.hasNamedCities, true);
+  assert.equal(summaryZh.countryCount, 2);
+  assert.equal(summaryZh.yearCount, 3);
+  assert.ok(summaryZh.spanDays > 700);
+  assert.equal(summaryZh.topCities[0]!.label, "上海市");
+  assert.equal(summaryZh.topCities[0]!.count, 3);
+  assert.equal(summaryEn.topCities[0]!.label, "Shanghai");
+  assert.equal(summaryZh.topCorridor?.passes, 2);
+  assert.ok(summaryZh.highlightMediaIds.length >= 3);
+
+  // Interpolated timestamp helper sanity check
+  const midSnap = sampleTrajectoryAt(traj, traj.totalDurationMs * 0.5);
+  const ts = sampleTrajectoryTimestamp(traj, midSnap);
+  assert.ok(ts >= traj.startTime && ts <= traj.endTime);
+});
+
+test("all video export aspect ratios resolve to H.264-friendly dimensions divisible by 8", () => {
+  for (const spec of EXPORT_ASPECT_SPECS) {
+    for (const q of ["720p", "1080p"] as const) {
+      const { width, height } = resolveExportDimensions(spec.id, q);
+      assert.equal(width % 8, 0, `${spec.id} ${q} width ${width} must be divisible by 8`);
+      assert.equal(height % 8, 0, `${spec.id} ${q} height ${height} must be divisible by 8`);
+      assert.ok(width <= 2560 && height <= 1920);
+    }
+  }
+});
+
+test("cinematic camera zooms in on stops, pulls back mid-flight, and sweeps to overview at finale", () => {
+  // Mercator round-trip precision
+  const m = latLonToMercator0(35.0116, 135.7681);
+  const back = mercator0ToLatLon(m.x, m.y);
+  assert.ok(Math.abs(back.lat - 35.0116) < 1e-6);
+  assert.ok(Math.abs(back.lon - 135.7681) < 1e-6);
+
+  const pts = [
+    makePt("c0", 1000, 31.2304, 121.4737, "上海"),
+    makePt("c1", 2000, 39.9042, 116.4074, "北京"),
+    makePt("c2", 3000, 35.6762, 139.6503, "东京"),
+  ];
+  const traj = buildGeoTrajectory(pts);
+  // Test on a 9:16 portrait iPhone viewport (1080x1920)
+  const overview = computeOverviewCamera(traj.stops, 1080, 1920, 18);
+  const atStop1 = sampleCinematicCamera(traj, timeMsForStop(traj, 1) + 120, 0, 1080, 1920, 18);
+  const midLeg0 = sampleCinematicCamera(
+    traj,
+    timeMsForStop(traj, 1) - traj.legs[0]!.travelDurationMs * 0.5,
+    0,
+    1080,
+    1920,
+    18,
+  );
+  const atFinale = sampleCinematicCamera(traj, traj.totalDurationMs, 1, 1080, 1920, 18);
+
+  // Stop close-up zooms significantly closer than overview for dramatic portrait framing
+  assert.ok(atStop1.zoom > overview.zoom + 1.0);
+  // Mid-flight arc pulls back relative to stop close-up
+  assert.ok(midLeg0.zoom < atStop1.zoom);
+  // Finale pullback converges cleanly to full overview
+  assert.ok(Math.abs(atFinale.zoom - overview.zoom) < 1e-6);
+  assert.ok(Math.abs(atFinale.lat - overview.lat) < 1e-4);
+  assert.ok(Math.abs(atFinale.lon - overview.lon) < 1e-4);
 });

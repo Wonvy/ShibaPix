@@ -1,12 +1,14 @@
-import { AudioLines, Check, ChevronLeft, ChevronRight, CopyCheck, Maximize2, ScanSearch, Sparkles, Trash2 } from "lucide-react";
+import { AudioLines, Check, ChevronLeft, ChevronRight, CopyCheck, FolderOpen, Maximize2, ScanSearch, Sparkles, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type DuplicateGroup, mediaUrl, thumbUrl } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { formatDuration, formatSize } from "../lib/platform";
+import { revealMediaWithFeedback } from "../lib/reveal";
+import { beginPointerFileDrag } from "../lib/useNativeDrag";
 import { useUi } from "../lib/store";
 import { AudioTile } from "./AudioCard";
 import { toast } from "./Toast";
-import { Badge, Button, cx, EmptyState, IconButton, isPageShortcut, Modal, PageHeader, Select } from "./ui";
+import { Badge, Button, ContextItem, ContextMenu, ContextSeparator, cx, EmptyState, IconButton, isPageShortcut, Modal, PageHeader, Select } from "./ui";
 
 interface DuplicatesViewProps {
   onRefreshLibrary: () => void;
@@ -15,6 +17,7 @@ interface DuplicatesViewProps {
 export function DuplicatesView({ onRefreshLibrary }: DuplicatesViewProps) {
   const t = useT();
   const rootRef = useRef<HTMLDivElement>(null);
+  const suppressCardClickRef = useRef(false);
   const [groups, setGroups] = useState<DuplicateGroup[]>([]);
   const [scanning, setScanning] = useState(false);
   const [scannedOnce, setScannedOnce] = useState(false);
@@ -51,6 +54,9 @@ export function DuplicatesView({ onRefreshLibrary }: DuplicatesViewProps) {
         } else if (e.key === " " && preview.media_type === "image") {
           e.preventDefault();
           setPreview(null);
+        } else if (e.key.toLowerCase() === "o") {
+          e.preventDefault();
+          void revealMediaWithFeedback(preview.id, t);
         }
         return;
       }
@@ -72,7 +78,7 @@ export function DuplicatesView({ onRefreshLibrary }: DuplicatesViewProps) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [preview, allItems, selected, stepPreview]);
+  }, [preview, allItems, selected, stepPreview, t]);
 
   const runScan = async () => {
     setScanning(true);
@@ -178,16 +184,52 @@ export function DuplicatesView({ onRefreshLibrary }: DuplicatesViewProps) {
                 {g.items.map((item, idx) => {
                   const checked = selected.includes(item.id);
                   return (
-                    <div
+                    <ContextMenu
                       key={item.id}
+                      items={
+                        <>
+                          <ContextItem onSelect={() => setPreview(item)}>
+                            <Maximize2 size={14} /> {t("keys.open")}
+                          </ContextItem>
+                          <ContextItem onSelect={() => void revealMediaWithFeedback(item.id, t)}>
+                            <FolderOpen size={14} /> {t("batch.reveal")}
+                          </ContextItem>
+                          <ContextSeparator />
+                          <ContextItem
+                            onSelect={() =>
+                              setSelected((prev) =>
+                                prev.includes(item.id)
+                                  ? prev.filter((x) => x !== item.id)
+                                  : [...prev, item.id],
+                              )
+                            }
+                          >
+                            <Check size={14} /> {checked ? t("topbar.clearSelection") : t("timeline.quickSelect")}
+                          </ContextItem>
+                        </>
+                      }
+                    >
+                    <div
                       data-dup-id={item.id}
-                      onClick={() =>
+                      draggable={false}
+                      onPointerDown={(e) => {
+                        if ((e.target as HTMLElement).closest("button")) return;
+                        beginPointerFileDrag(e, () => [item.id], {
+                          t,
+                          suppressClickRef: suppressCardClickRef,
+                        });
+                      }}
+                      onClick={() => {
+                        if (suppressCardClickRef.current) {
+                          suppressCardClickRef.current = false;
+                          return;
+                        }
                         setSelected((prev) =>
                           prev.includes(item.id)
                             ? prev.filter((x) => x !== item.id)
                             : [...prev, item.id],
-                        )
-                      }
+                        );
+                      }}
                       onDoubleClick={() => setPreview(item)}
                       className={cx(
                         "group cursor-pointer overflow-hidden rounded-xl transition",
@@ -201,6 +243,7 @@ export function DuplicatesView({ onRefreshLibrary }: DuplicatesViewProps) {
                           <img
                             src={thumbUrl(item.id, "sm")}
                             alt={item.file_name}
+                            draggable={false}
                             className="size-full object-cover"
                           />
                         )}
@@ -247,6 +290,7 @@ export function DuplicatesView({ onRefreshLibrary }: DuplicatesViewProps) {
                         </div>
                       </div>
                     </div>
+                    </ContextMenu>
                   );
                 })}
               </div>
@@ -318,7 +362,12 @@ export function DuplicatesView({ onRefreshLibrary }: DuplicatesViewProps) {
                 </IconButton>
               )}
             </div>
-            <div className="truncate text-center font-mono text-[11px] text-fg-3">{preview.rel_path}</div>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <div className="min-w-0 flex-1 truncate font-mono text-[11px] text-fg-3">{preview.rel_path}</div>
+              <Button size="sm" variant="secondary" onClick={() => void revealMediaWithFeedback(preview.id, t)}>
+                <FolderOpen size={13} /> {t("batch.reveal")}
+              </Button>
+            </div>
           </div>
         )}
       </Modal>

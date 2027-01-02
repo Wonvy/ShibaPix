@@ -281,6 +281,14 @@ export interface CacheStats {
   unthumbed_count: number;
 }
 
+export interface DiskVolume {
+  root: string;
+  suggested_dir: string;
+  free_bytes: number;
+  total_bytes: number;
+  is_system: boolean;
+}
+
 export interface DirsInfo {
   data_dir: string;
   default_data_dir: string;
@@ -291,6 +299,7 @@ export interface DirsInfo {
   custom_data_dir: boolean;
   custom_cache_dir: boolean;
   env_override: boolean;
+  volumes?: DiskVolume[];
 }
 
 export interface TargetPreview {
@@ -1071,19 +1080,52 @@ function browserMockRpc(method: string, _params?: Record<string, unknown>): unkn
   }
   if (method === "dirs.info") {
     return {
-      data_dir: "Browser Preview Mode",
-      default_data_dir: "Browser Preview Mode",
+      data_dir: "C:\\Users\\Demo\\AppData\\Local\\app.shibapix.desktop",
+      default_data_dir: "C:\\Users\\Demo\\AppData\\Local\\app.shibapix.desktop",
       data_bytes: 0,
-      cache_dir: "Browser Cache",
-      default_cache_dir: "Browser Cache",
+      cache_dir: "C:\\Users\\Demo\\AppData\\Local\\app.shibapix.desktop\\cache",
+      default_cache_dir: "C:\\Users\\Demo\\AppData\\Local\\app.shibapix.desktop\\cache",
       cache_bytes: 0,
       custom_data_dir: false,
       custom_cache_dir: false,
       env_override: false,
+      volumes: [
+        {
+          root: "D:\\",
+          suggested_dir: "D:\\ShibaPixData",
+          free_bytes: 486_000_000_000,
+          total_bytes: 1_000_000_000_000,
+          is_system: false,
+        },
+        {
+          root: "E:\\",
+          suggested_dir: "E:\\ShibaPixData",
+          free_bytes: 1_180_000_000_000,
+          total_bytes: 2_000_000_000_000,
+          is_system: false,
+        },
+        {
+          root: "C:\\",
+          suggested_dir: "C:\\ShibaPixData",
+          free_bytes: 42_000_000_000,
+          total_bytes: 256_000_000_000,
+          is_system: true,
+        },
+      ],
     };
   }
   if (method === "dirs.preview_target") {
-    return { resolved_path: String(_params?.path ?? ""), appended_subfolder: false, valid: true, error: null };
+    const raw = String(_params?.path ?? "").trim();
+    const kind = String(_params?.kind ?? "data");
+    const sub = kind === "cache" ? "ShibaPixCache" : "ShibaPixData";
+    const isRoot = /^[A-Za-z]:\\?$/.test(raw);
+    const resolved = isRoot ? `${raw.replace(/\\?$/, "\\")}${sub}` : raw;
+    return {
+      resolved_path: resolved,
+      appended_subfolder: isRoot,
+      valid: raw.length > 0,
+      error: raw.length > 0 ? null : "Path cannot be empty",
+    };
   }
   if (method === "dirs.migrate_cache" || method === "dirs.migrate_data") {
     return {
@@ -1099,7 +1141,80 @@ function browserMockRpc(method: string, _params?: Record<string, unknown>): unkn
     return { dir: "Browser Preview Mode", current_file: "", crash_file: null, has_crash: false, total_bytes: 0, lines: [] };
   }
   if (method === "logs.clear") return { freed_bytes: 0 };
-  if (method === "media.list_compact") return "[]";
+  if (method === "media.list_compact") {
+    const rows = BROWSER_MOCK_GEO.map((m) => [
+      m.id,
+      m.file_name,
+      m.media_type === "video" ? 1 : m.media_type === "audio" ? 2 : 0,
+      m.media_type === "video" ? "mp4" : "jpeg",
+      m.width ?? 4000,
+      m.height ?? 3000,
+      m.media_type === "video" ? 18000 : null,
+      m.taken_at,
+      m.media_type === "video" ? 42_000_000 : 4_800_000,
+      m.is_favorite ? 1 : 0,
+      0,
+      null,
+      0,
+      "",
+      m.is_favorite ? 5 : 4,
+      0,
+      4,
+    ]);
+    return JSON.stringify(rows);
+  }
+  if (method === "media.get") {
+    const id = String(_params?.id ?? BROWSER_MOCK_GEO[0]!.id);
+    const m = BROWSER_MOCK_GEO.find((x) => x.id === id) ?? BROWSER_MOCK_GEO[0]!;
+    return {
+      item: {
+        id: m.id,
+        storage_id: "mock-local",
+        rel_path: `2026/${m.file_name}`,
+        abs_path: `D:/Photos/${m.file_name}`,
+        file_name: m.file_name,
+        media_type: m.media_type,
+        format: m.media_type === "video" ? "mp4" : "jpeg",
+        mime_type: m.media_type === "video" ? "video/mp4" : "image/jpeg",
+        size_bytes: m.media_type === "video" ? 42_000_000 : 4_800_000,
+        width: m.width,
+        height: m.height,
+        duration_ms: m.media_type === "video" ? 18000 : null,
+        taken_at: m.taken_at,
+        modified_at: m.taken_at,
+        created_at: m.taken_at,
+        camera_make: "FUJIFILM",
+        camera_model: "X-T5",
+        lens_model: "XF35mmF2 R WR",
+        iso: 200,
+        aperture: "f/2.0",
+        shutter_speed: "1/500s",
+        focal_length: "35mm",
+        gps_lat: m.gps_lat,
+        gps_lon: m.gps_lon,
+        location_name: m.location_name,
+        video_codec: m.media_type === "video" ? "h264" : null,
+        audio_codec: m.media_type === "video" ? "aac" : null,
+        bitrate: null,
+        sha256: null,
+        dhash: null,
+        is_favorite: m.is_favorite,
+        rating: m.is_favorite ? 5 : 4,
+        thumb_ready: true,
+        faces_scanned: true,
+        compressed_path: null,
+        compressed_size: null,
+        original_cleaned: false,
+        color_palette: "#c63928,#e67e22,#2d4a31,#eab974,#1c1f22",
+        color_buckets: (1 << 0) | (1 << 1) | (1 << 3),
+      },
+      albums: [],
+      faces: [],
+    };
+  }
+  if (method === "media.geo_points") {
+    return BROWSER_MOCK_GEO;
+  }
   if (method === "media.facets") return { tags: [], cameras: [], lenses: [] };
   if (method === "tags.of") return [];
   if (method === "media.live") return { live: false };
@@ -1140,10 +1255,41 @@ function browserMockRpc(method: string, _params?: Record<string, unknown>): unkn
     method === "faces.persons" ||
     method === "faces.groups" ||
     method === "duplicates.scan" ||
-    method === "media.timeline_buckets" ||
-    method === "media.geo_points"
+    method === "media.timeline_buckets"
   ) {
     return [];
   }
   return { ok: true };
 }
+
+/** Built-in multi-year geotagged test fixtures used strictly in non-Tauri browser preview mode. */
+const BROWSER_MOCK_GEO: GeoMediaPoint[] = [
+  { id: "geo-01", file_name: "Shanghai_Bund_Spring.JPG", media_type: "image", taken_at: Date.UTC(2024, 2, 12, 9, 30) / 1000, gps_lat: 31.2397, gps_lon: 121.4908, location_name: "中国 · 上海市 | Shanghai, China", width: 4000, height: 3000, is_favorite: true },
+  { id: "geo-02", file_name: "Shanghai_Coffee.JPG", media_type: "image", taken_at: Date.UTC(2024, 2, 12, 11, 15) / 1000, gps_lat: 31.2401, gps_lon: 121.4912, location_name: "中国 · 上海市 | Shanghai, China", width: 4000, height: 3000, is_favorite: false },
+  { id: "geo-03", file_name: "Beijing_ForbiddenCity.JPG", media_type: "image", taken_at: Date.UTC(2024, 4, 3, 14, 20) / 1000, gps_lat: 39.9163, gps_lon: 116.3972, location_name: "中国 · 北京市 | Beijing, China", width: 4000, height: 3000, is_favorite: true },
+  { id: "geo-04", file_name: "Beijing_Hutong.MP4", media_type: "video", taken_at: Date.UTC(2024, 4, 4, 17, 10) / 1000, gps_lat: 39.9171, gps_lon: 116.3979, location_name: "中国 · 北京市 | Beijing, China", width: 3840, height: 2160, is_favorite: false },
+  { id: "geo-05", file_name: "Shanghai_Return_May.JPG", media_type: "image", taken_at: Date.UTC(2024, 4, 18, 18, 40) / 1000, gps_lat: 31.2304, gps_lon: 121.4737, location_name: "中国 · 上海市 | Shanghai, China", width: 4000, height: 3000, is_favorite: false },
+  { id: "geo-06", file_name: "Hangzhou_WestLake.JPG", media_type: "image", taken_at: Date.UTC(2024, 6, 8, 8, 50) / 1000, gps_lat: 30.2590, gps_lon: 120.1489, location_name: "中国 · 浙江省 · 杭州市 | Hangzhou, China", width: 4000, height: 3000, is_favorite: true },
+  { id: "geo-07", file_name: "Hangzhou_TeaHills.JPG", media_type: "image", taken_at: Date.UTC(2024, 6, 9, 15, 20) / 1000, gps_lat: 30.2595, gps_lon: 120.1494, location_name: "中国 · 浙江省 · 杭州市 | Hangzhou, China", width: 3000, height: 4000, is_favorite: false },
+  { id: "geo-08", file_name: "Shanghai_SummerEvening.JPG", media_type: "image", taken_at: Date.UTC(2024, 6, 22, 19, 30) / 1000, gps_lat: 31.2312, gps_lon: 121.4745, location_name: "中国 · 上海市 | Shanghai, China", width: 4000, height: 3000, is_favorite: false },
+  { id: "geo-09", file_name: "Beijing_AutumnGinkgo.JPG", media_type: "image", taken_at: Date.UTC(2024, 9, 26, 15, 10) / 1000, gps_lat: 39.9087, gps_lon: 116.3975, location_name: "中国 · 北京市 | Beijing, China", width: 4000, height: 3000, is_favorite: true },
+  { id: "geo-10", file_name: "Shanghai_WinterLights.JPG", media_type: "image", taken_at: Date.UTC(2024, 11, 21, 20, 15) / 1000, gps_lat: 31.2308, gps_lon: 121.4741, location_name: "中国 · 上海市 | Shanghai, China", width: 4000, height: 3000, is_favorite: false },
+  { id: "geo-11", file_name: "Xiamen_Gulangyu.JPG", media_type: "image", taken_at: Date.UTC(2025, 0, 19, 16, 45) / 1000, gps_lat: 24.4468, gps_lon: 118.0672, location_name: "中国 · 福建省 · 厦门市 | Xiamen, China", width: 4800, height: 2700, is_favorite: true },
+  { id: "geo-12", file_name: "Xiamen_Coastline.MP4", media_type: "video", taken_at: Date.UTC(2025, 0, 20, 17, 30) / 1000, gps_lat: 24.4472, gps_lon: 118.0678, location_name: "中国 · 福建省 · 厦门市 | Xiamen, China", width: 3840, height: 2160, is_favorite: false },
+  { id: "geo-13", file_name: "Sanya_BlueBay.JPG", media_type: "image", taken_at: Date.UTC(2025, 1, 4, 11, 20) / 1000, gps_lat: 18.2528, gps_lon: 109.5119, location_name: "中国 · 海南省 · 三亚市 | Sanya, China", width: 4000, height: 3000, is_favorite: true },
+  { id: "geo-14", file_name: "Sanya_Sunset.JPG", media_type: "image", taken_at: Date.UTC(2025, 1, 5, 18, 10) / 1000, gps_lat: 18.2531, gps_lon: 109.5124, location_name: "中国 · 海南省 · 三亚市 | Sanya, China", width: 4000, height: 3000, is_favorite: false },
+  { id: "geo-15", file_name: "Chengdu_PandaValley.JPG", media_type: "image", taken_at: Date.UTC(2025, 3, 14, 10, 0) / 1000, gps_lat: 30.6586, gps_lon: 104.0647, location_name: "中国 · 四川省 · 成都市 | Chengdu, China", width: 4000, height: 3000, is_favorite: true },
+  { id: "geo-16", file_name: "Chengdu_Teahouse.JPG", media_type: "image", taken_at: Date.UTC(2025, 3, 15, 14, 45) / 1000, gps_lat: 30.6591, gps_lon: 104.0652, location_name: "中国 · 四川省 · 成都市 | Chengdu, China", width: 3000, height: 4000, is_favorite: false },
+  { id: "geo-17", file_name: "Shanghai_SpringBack.JPG", media_type: "image", taken_at: Date.UTC(2025, 4, 2, 13, 30) / 1000, gps_lat: 31.2304, gps_lon: 121.4737, location_name: "中国 · 上海市 | Shanghai, China", width: 4000, height: 3000, is_favorite: false },
+  { id: "geo-18", file_name: "Hangzhou_BambooMist.JPG", media_type: "image", taken_at: Date.UTC(2025, 5, 11, 7, 45) / 1000, gps_lat: 30.2610, gps_lon: 120.1510, location_name: "中国 · 浙江省 · 杭州市 | Hangzhou, China", width: 3000, height: 4000, is_favorite: true },
+  { id: "geo-19", file_name: "Shanghai_Midsummer.JPG", media_type: "image", taken_at: Date.UTC(2025, 6, 28, 19, 10) / 1000, gps_lat: 31.2300, gps_lon: 121.4732, location_name: "中国 · 上海市 | Shanghai, China", width: 4000, height: 3000, is_favorite: false },
+  { id: "geo-20", file_name: "Beijing_SummerPalace.JPG", media_type: "image", taken_at: Date.UTC(2025, 8, 9, 16, 20) / 1000, gps_lat: 39.9042, gps_lon: 116.4074, location_name: "中国 · 北京市 | Beijing, China", width: 4000, height: 3000, is_favorite: false },
+  { id: "geo-21", file_name: "Shanghai_October.JPG", media_type: "image", taken_at: Date.UTC(2025, 9, 20, 11, 5) / 1000, gps_lat: 31.2304, gps_lon: 121.4737, location_name: "中国 · 上海市 | Shanghai, China", width: 4000, height: 3000, is_favorite: false },
+  { id: "geo-22", file_name: "Tokyo_ShibuyaNeon.JPG", media_type: "image", taken_at: Date.UTC(2025, 10, 16, 20, 40) / 1000, gps_lat: 35.6595, gps_lon: 139.7004, location_name: "日本 · 东京 | Tokyo, Japan", width: 4000, height: 3000, is_favorite: true },
+  { id: "geo-23", file_name: "Tokyo_NightWalk.MP4", media_type: "video", taken_at: Date.UTC(2025, 10, 17, 21, 15) / 1000, gps_lat: 35.6601, gps_lon: 139.7010, location_name: "日本 · 东京 | Tokyo, Japan", width: 3840, height: 2160, is_favorite: false },
+  { id: "geo-24", file_name: "Kyoto_ToriiAutumn.JPG", media_type: "image", taken_at: Date.UTC(2025, 10, 22, 15, 30) / 1000, gps_lat: 35.0116, gps_lon: 135.7681, location_name: "日本 · 京都市 | Kyoto, Japan", width: 4000, height: 3000, is_favorite: true },
+  { id: "geo-25", file_name: "Kyoto_Arashiyama.JPG", media_type: "image", taken_at: Date.UTC(2025, 10, 23, 9, 45) / 1000, gps_lat: 35.0121, gps_lon: 135.7685, location_name: "日本 · 京都市 | Kyoto, Japan", width: 4000, height: 3000, is_favorite: false },
+  { id: "geo-26", file_name: "Shanghai_NewYear2026.JPG", media_type: "image", taken_at: Date.UTC(2026, 0, 15, 18, 25) / 1000, gps_lat: 31.2304, gps_lon: 121.4737, location_name: "中国 · 上海市 | Shanghai, China", width: 4000, height: 3000, is_favorite: true },
+  { id: "geo-27", file_name: "Beijing_Spring2026.MP4", media_type: "video", taken_at: Date.UTC(2026, 2, 24, 14, 10) / 1000, gps_lat: 39.9042, gps_lon: 116.4074, location_name: "中国 · 北京市 | Beijing, China", width: 3840, height: 2160, is_favorite: false },
+  { id: "geo-28", file_name: "Shanghai_CherryBlossom.JPG", media_type: "image", taken_at: Date.UTC(2026, 3, 18, 16, 0) / 1000, gps_lat: 31.2304, gps_lon: 121.4737, location_name: "中国 · 上海市 | Shanghai, China", width: 4000, height: 3000, is_favorite: true },
+];

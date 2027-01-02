@@ -1,3 +1,4 @@
+import { FolderOpen } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { api, type GridItem, type MediaItem, mediaUrl, type PhotoInfo } from "../lib/api";
 import { loadPicture } from "../lib/compose";
@@ -5,6 +6,7 @@ import { formatDateTime } from "../lib/format";
 import { computeHistogram, type Histogram, histogramHeights } from "../lib/histogram";
 import { type MessageKey, useLang, useT } from "../lib/i18n";
 import { formatDuration, formatSize } from "../lib/platform";
+import { revealMediaWithFeedback } from "../lib/reveal";
 import { useUi } from "../lib/store";
 import { PhotoColorCard } from "./ColorSwatches";
 import { cx } from "./ui";
@@ -304,10 +306,22 @@ export function PhotoInfoPanel({ item }: { item: GridItem }) {
           )}
         </section>
 
-        {advanced && detail && (
-          <section>
-            <div className="text-[10.5px] text-white/50">{t("info.path")}</div>
-            <div className="mt-1 break-all text-[11.5px] leading-relaxed text-white/75">{detail.abs_path}</div>
+        {detail && (
+          <section className="space-y-2">
+            {advanced && (
+              <div>
+                <div className="text-[10.5px] text-white/50">{t("info.path")}</div>
+                <div className="mt-1 break-all text-[11.5px] leading-relaxed text-white/75">{detail.abs_path}</div>
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={() => void revealMediaWithFeedback(item.id, t, detail.abs_path)}
+              className="flex h-8 w-full items-center justify-center gap-1.5 rounded-lg bg-white/[0.08] px-3 text-[12px] font-medium text-white/90 transition-colors hover:bg-white/[0.15] hover:text-white active:bg-white/[0.2]"
+            >
+              <FolderOpen size={13} />
+              <span>{t("batch.reveal")}</span>
+            </button>
           </section>
         )}
 

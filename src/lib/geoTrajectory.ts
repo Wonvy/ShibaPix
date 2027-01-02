@@ -1,5 +1,7 @@
 import type { GeoMediaPoint } from "./api.ts";
+import { formatLocation, shortCityName } from "./format.ts";
 import { projectDisplayCoord } from "./geoCoord.ts";
+import type { BaseLang } from "./langPack.ts";
 
 export type TrajectoryOverlapMode = "both" | "depth" | "width";
 
@@ -176,20 +178,348 @@ export function formatTrailSpeed(speed: number): string {
   return `${Number.isInteger(rounded) ? rounded.toFixed(0) : rounded.toFixed(1)}×`;
 }
 
+export type ExportAspectId = "16:9" | "9:16" | "3:4" | "4:3" | "1:1" | "21:9";
+export type ExportQualityId = "720p" | "1080p";
+
+export interface ExportAspectSpec {
+  id: ExportAspectId;
+  wRatio: number;
+  hRatio: number;
+  /** Dimensions `[width, height]` per quality tier — all divisible by 8 for H.264 NV12 compatibility. */
+  dims: Record<ExportQualityId, [number, number]>;
+}
+
+export const EXPORT_ASPECT_SPECS: readonly ExportAspectSpec[] = [
+  { id: "16:9", wRatio: 16, hRatio: 9, dims: { "720p": [1280, 720], "1080p": [1920, 1080] } },
+  { id: "9:16", wRatio: 9, hRatio: 16, dims: { "720p": [720, 1280], "1080p": [1080, 1920] } },
+  { id: "3:4", wRatio: 3, hRatio: 4, dims: { "720p": [720, 960], "1080p": [1080, 1440] } },
+  { id: "4:3", wRatio: 4, hRatio: 3, dims: { "720p": [960, 720], "1080p": [1440, 1080] } },
+  { id: "1:1", wRatio: 1, hRatio: 1, dims: { "720p": [720, 720], "1080p": [1080, 1080] } },
+  { id: "21:9", wRatio: 21, hRatio: 9, dims: { "720p": [1680, 720], "1080p": [2520, 1080] } },
+] as const;
+
+export function resolveExportDimensions(
+  aspect: ExportAspectId,
+  quality: ExportQualityId,
+): { width: number; height: number } {
+  const spec = EXPORT_ASPECT_SPECS.find((s) => s.id === aspect) ?? EXPORT_ASPECT_SPECS[0]!;
+  const [width, height] = spec.dims[quality];
+  return { width, height };
+}
+
+export interface CalendarParts {
+  year: number;
+  month: number;
+  day: number;
+  /** Compact integer YYYYMMDD for zero-allocation change detection. */
+  dayKey: number;
+}
+
+export function timestampToCalendarParts(tsSec: number): CalendarParts {
+  const d = new Date(tsSec * 1000);
+  const year = d.getFullYear();
+  const month = d.getMonth() + 1;
+  const day = d.getDate();
+  return { year, month, day, dayKey: year * 10000 + month * 100 + day };
+}
+
+/**
+ * Sample the continuous interpolated Unix timestamp (seconds) along the playback snapshot.
+ * Smoothly interpolates during travel legs and multi-day stop dwells so the rolling date clock
+ * visibly ticks forward through months and years as routes animate.
+ */
+export function sampleTrajectoryTimestamp(
+  trajectory: GeoTrajectory,
+  snap: TrajectoryPlaybackSnapshot,
+): number {
+  const { stops, legs, startTime, endTime } = trajectory;
+  if (stops.length === 0) return 0;
+  if (snap.finished) return endTime;
+
+  if (snap.activeLegIndex !== null) {
+    const leg = legs[snap.activeLegIndex];
+    if (leg) {
+      const a = leg.departedAt;
+      const b = Math.max(a, leg.arrivedAt);
+      return a + (b - a) * Math.max(0, Math.min(1, snap.activeLegProgress));
+    }
+  }
+
+  const stop = stops[Math.max(0, Math.min(stops.length - 1, snap.currentStopIndex))];
+  if (!stop) return startTime;
+  const a = stop.firstTakenAt;
+  const b = Math.max(a, stop.lastTakenAt);
+  const t = snap.arrivalProgress ?? 0;
+  return a + (b - a) * Math.max(0, Math.min(1, t));
+}
+
+export interface RollingDigitReel {
+  fromDigit: number;
+  toDigit: number;
+  /** Normalized animation progress `0..1` (`1` = settled at `toDigit`). */
+  progress: number;
+  /** `+1` rolls upward (time moving forward), `-1` rolls downward (scrubbing backward). */
+  direction: 1 | -1;
+  durationSec: number;
+}
+
+export interface RollingClockState {
+  /** 8 reels: `[Y0, Y1, Y2, Y3, M0, M1, D0, D1]`. */
+  reels: RollingDigitReel[];
+  lastTsSec: number;
+  parts: CalendarParts;
+}
+
+function digitsForParts(p: CalendarParts): number[] {
+  const y = Math.max(0, Math.min(9999, p.year));
+  const m = Math.max(1, Math.min(12, p.month));
+  const d = Math.max(1, Math.min(31, p.day));
+  return [
+    Math.floor(y / 1000) % 10,
+    Math.floor(y / 100) % 10,
+    Math.floor(y / 10) % 10,
+    y % 10,
+    Math.floor(m / 10) % 10,
+    m % 10,
+    Math.floor(d / 10) % 10,
+    d % 10,
+  ];
+}
+
+const REEL_BASE_DURATIONS_SEC = [0.38, 0.36, 0.34, 0.32, 0.24, 0.22, 0.18, 0.15] as const;
+
+export function createRollingClockState(initialTsSec: number): RollingClockState {
+  const parts = timestampToCalendarParts(initialTsSec);
+  const digits = digitsForParts(parts);
+  return {
+    reels: digits.map((digit, i) => ({
+      fromDigit: digit,
+      toDigit: digit,
+      progress: 1,
+      direction: 1,
+      durationSec: REEL_BASE_DURATIONS_SEC[i] ?? 0.2,
+    })),
+    lastTsSec: initialTsSec,
+    parts,
+  };
+}
+
+/**
+ * Advance the per-digit vertical rolling odometer clock deterministically by `dtSec`.
+ * Used frame-by-frame during offline MP4 video export so every digit glides smoothly.
+ */
+export function stepRollingClock(
+  state: RollingClockState,
+  targetTsSec: number,
+  dtSec: number,
+): RollingClockState {
+  const safeDt = Math.max(0, dtSec);
+  const parts = timestampToCalendarParts(targetTsSec);
+  const targetDigits = digitsForParts(parts);
+  const dir: 1 | -1 = targetTsSec >= state.lastTsSec ? 1 : -1;
+
+  for (let i = 0; i < state.reels.length; i++) {
+    const reel = state.reels[i]!;
+    const nextDigit = targetDigits[i]!;
+    if (nextDigit !== reel.toDigit) {
+      reel.fromDigit = reel.toDigit;
+      reel.toDigit = nextDigit;
+      reel.direction = dir;
+      reel.progress = 0;
+      reel.durationSec = REEL_BASE_DURATIONS_SEC[i] ?? 0.2;
+    }
+    if (reel.progress < 1) {
+      reel.progress = Math.min(1, reel.progress + safeDt / Math.max(0.04, reel.durationSec));
+    }
+  }
+
+  state.lastTsSec = targetTsSec;
+  state.parts = parts;
+  return state;
+}
+
+export interface TrajectoryTopCity {
+  label: string;
+  count: number;
+  coverId: string;
+}
+
+export interface TrajectorySummary {
+  totalItems: number;
+  photoCount: number;
+  videoCount: number;
+  stopCount: number;
+  placeCount: number;
+  cityCount: number;
+  hasNamedCities: boolean;
+  countryCount: number;
+  totalDistanceKm: number;
+  maxCorridorPasses: number;
+  startTime: number;
+  endTime: number;
+  spanDays: number;
+  yearCount: number;
+  topCities: TrajectoryTopCity[];
+  topCorridor: {
+    labelA: string | null;
+    labelB: string | null;
+    passes: number;
+    distanceKm: number;
+  } | null;
+  highlightMediaIds: string[];
+}
+
+function extractCountryName(raw: string | null | undefined, lang: BaseLang): string | null {
+  const full = formatLocation(raw, lang);
+  if (!full) return null;
+  if (lang === "zh") {
+    const parts = full.split(" · ").map((s) => s.trim()).filter(Boolean);
+    return parts.length >= 2 ? parts[0]! : null;
+  }
+  const parts = full.split(",").map((s) => s.trim()).filter(Boolean);
+  return parts.length >= 2 ? parts[parts.length - 1]! : null;
+}
+
+/**
+ * Aggregate rich footprint summary statistics for the live completion screen and video outro card.
+ */
+export function computeTrajectorySummary(
+  trajectory: GeoTrajectory,
+  lang: BaseLang,
+): TrajectorySummary {
+  let totalItems = 0;
+  let photoCount = 0;
+  let videoCount = 0;
+  const placeIds = new Set<number>();
+  const years = new Set<number>();
+  const countries = new Set<string>();
+  const cityMap = new Map<string, { label: string; count: number; coverId: string; favorite: boolean }>();
+
+  for (const stop of trajectory.stops) {
+    placeIds.add(stop.placeId);
+    for (const item of stop.items) {
+      totalItems += 1;
+      if (item.media_type === "video") videoCount += 1;
+      else if (item.media_type === "image") photoCount += 1;
+      years.add(new Date(item.taken_at * 1000).getFullYear());
+
+      const city = shortCityName(item.location_name ?? stop.locationName, lang);
+      if (city) {
+        const cur = cityMap.get(city);
+        if (!cur) {
+          cityMap.set(city, {
+            label: city,
+            count: 1,
+            coverId: item.media_type !== "audio" ? item.id : stop.cover.id,
+            favorite: item.is_favorite,
+          });
+        } else {
+          cur.count += 1;
+          if (item.is_favorite && !cur.favorite && item.media_type !== "audio") {
+            cur.coverId = item.id;
+            cur.favorite = true;
+          }
+        }
+      }
+
+      const country = extractCountryName(item.location_name ?? stop.locationName, lang);
+      if (country) countries.add(country);
+    }
+  }
+
+  const topCities: TrajectoryTopCity[] = [...cityMap.values()]
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
+    .slice(0, 5)
+    .map(({ label, count, coverId }) => ({ label, count, coverId }));
+
+  // Build up to 5 diverse visual highlight covers across cities / stops (favoring starred shots).
+  const highlightMediaIds: string[] = [];
+  const seenHighlight = new Set<string>();
+  for (const c of topCities) {
+    if (highlightMediaIds.length >= 5) break;
+    if (!seenHighlight.has(c.coverId)) {
+      seenHighlight.add(c.coverId);
+      highlightMediaIds.push(c.coverId);
+    }
+  }
+  if (highlightMediaIds.length < 5) {
+    const rankedStops = [...trajectory.stops].sort(
+      (a, b) =>
+        Number(b.cover.is_favorite) - Number(a.cover.is_favorite) ||
+        b.items.length - a.items.length,
+    );
+    for (const s of rankedStops) {
+      if (highlightMediaIds.length >= 5) break;
+      if (s.cover.media_type === "audio" || seenHighlight.has(s.cover.id)) continue;
+      seenHighlight.add(s.cover.id);
+      highlightMediaIds.push(s.cover.id);
+    }
+  }
+
+  let topCorridor: TrajectorySummary["topCorridor"] = null;
+  if (trajectory.maxCorridorPasses >= 2) {
+    const best = trajectory.corridors.reduce((acc, c) =>
+      c.totalPasses > acc.totalPasses ||
+      (c.totalPasses === acc.totalPasses && c.distanceKm > acc.distanceKm)
+        ? c
+        : acc,
+    );
+    if (best) {
+      topCorridor = {
+        labelA: best.labelA,
+        labelB: best.labelB,
+        passes: best.totalPasses,
+        distanceKm: best.distanceKm,
+      };
+    }
+  }
+
+  const spanSec = Math.max(0, trajectory.endTime - trajectory.startTime);
+  const spanDays = totalItems > 0 ? Math.max(1, Math.floor(spanSec / 86400) + 1) : 0;
+
+  return {
+    totalItems,
+    photoCount,
+    videoCount,
+    stopCount: trajectory.stops.length,
+    placeCount: placeIds.size,
+    cityCount: cityMap.size,
+    hasNamedCities: cityMap.size > 0,
+    countryCount: countries.size,
+    totalDistanceKm: trajectory.totalDistanceKm,
+    maxCorridorPasses: trajectory.maxCorridorPasses,
+    startTime: trajectory.startTime,
+    endTime: trajectory.endTime,
+    spanDays,
+    yearCount: years.size,
+    topCities,
+    topCorridor,
+    highlightMediaIds,
+  };
+}
+
 export interface ExportFrameState {
   timeMs: number;
   snap: TrajectoryPlaybackSnapshot;
+  /** Interpolated Unix timestamp (seconds) for the rolling date clock. */
+  currentTimestamp: number;
   /** Video clock elapsed ms (`frameIndex / fps * 1000`). */
   videoElapsedMs: number;
   /** Video-clock ms elapsed since `snap.currentStopIndex` was arrived at (for deterministic ripples/cards). */
   arrivalElapsedMs: number;
-  /** True during the final hold period at the end of the exported video. */
+  /** True during the post-animation hold tail before the ending summary (or at end when outro is off). */
   isHoldTail: boolean;
+  /** Normalized progress `0..1` across the hold tail (`0` before hold, `1` during outro). */
+  holdProgress: number;
+  /** True during the ending summary outro page at the end of the exported video. */
+  isOutro: boolean;
+  /** Normalized progress `0..1` inside the ending summary outro (`0` outside outro). */
+  outroProgress: number;
 }
 
 /**
- * Deterministically map an offline export frame (`0..totalFrames-1`) onto the trajectory timeline
- * with an optional final hold tail so the complete stacked route stays visible at the end.
+ * Deterministically map an offline export frame (`0..totalFrames-1`) onto the trajectory timeline,
+ * optional completed-route hold tail, and optional ending summary outro page.
  */
 export function exportFrameTimeline(
   trajectory: GeoTrajectory,
@@ -197,21 +527,44 @@ export function exportFrameTimeline(
   totalFrames: number,
   fps: number,
   holdSec = 1.5,
+  outroSec = 0,
 ): ExportFrameState {
   const safeTotal = Math.max(1, totalFrames);
   const f = Math.max(0, Math.min(safeTotal - 1, frameIndex));
   const safeFps = Math.max(1, fps);
   const videoElapsedMs = (f / safeFps) * 1000;
 
-  const maxHoldFrames = Math.floor(safeTotal * 0.25);
-  const holdFrames = Math.min(maxHoldFrames, Math.max(0, Math.round(holdSec * safeFps)));
-  const animFrames = Math.max(1, safeTotal - holdFrames);
-  const isHoldTail = f >= animFrames;
-  const animDurationMs = (animFrames / safeFps) * 1000;
+  const hasOutro = outroSec > 0 && safeTotal >= 15;
+  const maxOutroFrames = Math.floor(safeTotal * 0.34);
+  const outroFrames = hasOutro
+    ? Math.min(maxOutroFrames, Math.max(1, Math.round(outroSec * safeFps)))
+    : 0;
 
+  const maxHoldFrames = hasOutro ? Math.floor(safeTotal * 0.16) : Math.floor(safeTotal * 0.25);
+  const holdFrames = Math.min(maxHoldFrames, Math.max(0, Math.round(holdSec * safeFps)));
+  const animFrames = Math.max(1, safeTotal - holdFrames - outroFrames);
+
+  const outroStartFrame = animFrames + holdFrames;
+  const isOutro = outroFrames > 0 && f >= outroStartFrame;
+  const isHoldTail = !isOutro && f >= animFrames;
+  const holdProgress = isOutro
+    ? 1
+    : isHoldTail
+      ? holdFrames <= 1
+        ? 1
+        : Math.max(0, Math.min(1, (f - animFrames) / (holdFrames - 1)))
+      : 0;
+  const outroProgress = isOutro
+    ? outroFrames <= 1
+      ? 1
+      : Math.max(0, Math.min(1, (f - outroStartFrame) / (outroFrames - 1)))
+    : 0;
+
+  const animDurationMs = (animFrames / safeFps) * 1000;
   const ratio = animFrames <= 1 ? 1 : Math.min(1, f / (animFrames - 1));
   const timeMs = ratio * trajectory.totalDurationMs;
   const snap = sampleTrajectoryAt(trajectory, timeMs);
+  const currentTimestamp = sampleTrajectoryTimestamp(trajectory, snap);
 
   let arrivalElapsedMs = videoElapsedMs;
   if (trajectory.totalDurationMs > 0 && snap.currentStopIndex > 0) {
@@ -223,10 +576,226 @@ export function exportFrameTimeline(
   return {
     timeMs,
     snap,
+    currentTimestamp,
     videoElapsedMs,
     arrivalElapsedMs,
     isHoldTail,
+    holdProgress,
+    isOutro,
+    outroProgress,
   };
+}
+
+export interface MercatorCamera {
+  /** Center latitude (display CRS matching stops: GCJ-02 or WGS-84). */
+  lat: number;
+  /** Center longitude (display CRS matching stops). */
+  lon: number;
+  /** Fractional Web Mercator zoom level. */
+  zoom: number;
+  /** Center X in zoom-0 world pixels (`0..256`). */
+  worldX0: number;
+  /** Center Y in zoom-0 world pixels (`0..256`). */
+  worldY0: number;
+}
+
+/** Convert (lat, lon) to Web Mercator zoom-0 world pixel coordinates (`0..256`). */
+export function latLonToMercator0(lat: number, lon: number): Point2D {
+  const x = ((lon + 180) / 360) * 256;
+  const sinLat = Math.sin((Math.max(-85.0511, Math.min(85.0511, lat)) * Math.PI) / 180);
+  const y = (0.5 - Math.log((1 + sinLat) / (1 - sinLat)) / (4 * Math.PI)) * 256;
+  return { x, y };
+}
+
+/** Inverse of `latLonToMercator0`: zoom-0 world pixel coordinates -> (lat, lon). */
+export function mercator0ToLatLon(x: number, y: number): { lat: number; lon: number } {
+  const lon = (x / 256) * 360 - 180;
+  const n = Math.PI - (2 * Math.PI * y) / 256;
+  const lat = (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
+  return { lat, lon };
+}
+
+/** Compute the full-route overview camera framing all trajectory stops comfortably inside `width × height`. */
+export function computeOverviewCamera(
+  stops: readonly TrajectoryStop[],
+  width: number,
+  height: number,
+  maxZoom: number,
+): MercatorCamera {
+  if (stops.length === 0) {
+    const p = latLonToMercator0(34.5, 108.9);
+    return { lat: 34.5, lon: 108.9, zoom: 4, worldX0: p.x, worldY0: p.y };
+  }
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const s of stops) {
+    const p = latLonToMercator0(s.lat, s.lon);
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+  const isPortrait = height > width * 1.05;
+  const padX = width * (isPortrait ? 0.1 : 0.12);
+  const padTop = height * (isPortrait ? 0.21 : 0.18);
+  const padBottom = height * (isPortrait ? 0.11 : 0.12);
+  const availW = Math.max(64, width - padX * 2);
+  const availH = Math.max(64, height - padTop - padBottom);
+  const spanX = Math.max(1e-6, maxX - minX);
+  const spanY = Math.max(1e-6, maxY - minY);
+
+  let zoom = Math.min(Math.log2(availW / spanX), Math.log2(availH / spanY));
+  if (!Number.isFinite(zoom)) zoom = 11;
+  zoom = Math.max(2, Math.min(Math.min(15, maxZoom), zoom));
+
+  const scale = 2 ** zoom;
+  const centerX0 = (minX + maxX) * 0.5;
+  // Slightly shift world center up so the route sits cleanly below the fixed top-left rolling clock.
+  const centerY0 = (minY + maxY) * 0.5 - (padTop - padBottom) * 0.5 / scale;
+  const { lat, lon } = mercator0ToLatLon(centerX0, centerY0);
+  return { lat, lon, zoom, worldX0: centerX0, worldY0: centerY0 };
+}
+
+function stopCloseZoom(
+  trajectory: GeoTrajectory,
+  stopIndex: number,
+  overviewZoom: number,
+  isPortrait: boolean,
+  maxZoom: number,
+): number {
+  const prevDist = stopIndex > 0 ? trajectory.legs[stopIndex - 1]!.distanceKm : Infinity;
+  const nextDist = stopIndex < trajectory.legs.length ? trajectory.legs[stopIndex]!.distanceKm : Infinity;
+  const localKm = Math.min(prevDist, nextDist);
+
+  let target: number;
+  if (!Number.isFinite(localKm) || localKm < 25) target = 11.4;
+  else if (localKm < 120) target = 9.0;
+  else if (localKm < 400) target = 7.6;
+  else if (localKm < 1200) target = 6.5;
+  else target = 5.6;
+
+  if (isPortrait) target += 0.35;
+  const floorZoom = Math.min(maxZoom - 1, overviewZoom + (isPortrait ? 1.55 : 1.15));
+  const ceilZoom = Math.min(maxZoom - 0.5, 13.5);
+  return Math.max(floorZoom, Math.min(ceilZoom, target));
+}
+
+function rawCinematicSample(
+  trajectory: GeoTrajectory,
+  timeMs: number,
+  overview: MercatorCamera,
+  width: number,
+  height: number,
+  maxZoom: number,
+): { x0: number; y0: number; zoom: number } {
+  const isPortrait = height > width * 1.05;
+  const snap = sampleTrajectoryAt(trajectory, timeMs);
+  const stop = trajectory.stops[Math.min(snap.currentStopIndex, trajectory.stops.length - 1)]!;
+  const stopPt = latLonToMercator0(stop.lat, stop.lon);
+  const curZoom = stopCloseZoom(trajectory, stop.index, overview.zoom, isPortrait, maxZoom);
+
+  // Subtle upward offset so the active point & arrival card sit in the lower-middle visual sweet spot
+  // beneath the top-left rolling year/date clock (especially pleasing on 9:16 portrait iPhone frames).
+  const biasY = (zoom: number) => (isPortrait ? -height * 0.035 : -height * 0.02) / 2 ** zoom;
+
+  if (snap.activeLegIndex !== null) {
+    const leg = trajectory.legs[snap.activeLegIndex]!;
+    const aStop = trajectory.stops[leg.fromStopIndex]!;
+    const bStop = trajectory.stops[leg.toStopIndex]!;
+    const aPt = latLonToMercator0(aStop.lat, aStop.lon);
+    const bPt = latLonToMercator0(bStop.lat, bStop.lon);
+    const t = snap.activeLegProgress;
+
+    const aZoom = stopCloseZoom(trajectory, aStop.index, overview.zoom, isPortrait, maxZoom);
+    const bZoom = stopCloseZoom(trajectory, bStop.index, overview.zoom, isPortrait, maxZoom);
+    const baseZoom = aZoom + (bZoom - aZoom) * t;
+
+    // Fit zoom for the two endpoints of this leg so long flights gracefully pull back to show the arc.
+    const dx = Math.max(1e-6, Math.abs(bPt.x - aPt.x));
+    const dy = Math.max(1e-6, Math.abs(bPt.y - aPt.y));
+    const availW = Math.max(64, width * 0.68);
+    const availH = Math.max(64, height * 0.56);
+    const legFitZoom = Math.max(
+      overview.zoom,
+      Math.min(baseZoom, Math.min(Math.log2(availW / dx), Math.log2(availH / dy))),
+    );
+    const flightArc = Math.sin(Math.PI * t);
+    const zoom = baseZoom - (baseZoom - legFitZoom) * flightArc * 0.72;
+
+    const x0 = aPt.x + (bPt.x - aPt.x) * t;
+    const y0 = aPt.y + (bPt.y - aPt.y) * t + biasY(zoom);
+    return { x0, y0, zoom };
+  }
+
+  // Opening push-in at stop 0
+  if (snap.currentStopIndex === 0 && snap.completedLegs === 0 && snap.arrivalProgress !== null) {
+    const introT = easeOutCubic(snap.arrivalProgress);
+    const startZoom = Math.max(overview.zoom, curZoom - 0.9);
+    const zoom = startZoom + (curZoom - startZoom) * introT;
+    const x0 = overview.worldX0 + (stopPt.x - overview.worldX0) * (0.45 + 0.55 * introT);
+    const y0 = overview.worldY0 + (stopPt.y + biasY(zoom) - overview.worldY0) * (0.45 + 0.55 * introT);
+    return { x0, y0, zoom };
+  }
+
+  // Arrival dwell: subtle gimbal push-in at the destination
+  const dwellP = easeOutCubic(snap.arrivalProgress ?? 1);
+  const zoom = Math.min(maxZoom - 0.5, curZoom + 0.16 * dwellP);
+  return { x0: stopPt.x, y0: stopPt.y + biasY(zoom), zoom };
+}
+
+const CAMERA_KERNEL: readonly [number, number][] = [
+  [-220, 0.11],
+  [-110, 0.22],
+  [0, 0.34],
+  [110, 0.22],
+  [220, 0.11],
+];
+
+/**
+ * Deterministic cinematic gimbal camera solver shared identically between live MapView preview
+ * and offline MP4 video export:
+ * - Smoothly tracks the moving comet and glides between cities
+ * - Pulls back mid-flight proportional to jump distance (arc altitude) and swoops in on arrival
+ * - Uses a 5-tap Gaussian temporal filter in trajectory time for guaranteed zero-jitter motion
+ * - Pulls back majestically to the full-route overview during `finaleProgress` (`0..1`)
+ */
+export function sampleCinematicCamera(
+  trajectory: GeoTrajectory,
+  timeMs: number,
+  finaleProgress: number,
+  width: number,
+  height: number,
+  maxZoom: number,
+): MercatorCamera {
+  const overview = computeOverviewCamera(trajectory.stops, width, height, maxZoom);
+  if (trajectory.stops.length <= 1 || trajectory.totalDurationMs <= 0) {
+    return overview;
+  }
+
+  let sx = 0;
+  let sy = 0;
+  let sz = 0;
+  for (const [offsetMs, weight] of CAMERA_KERNEL) {
+    const t = Math.max(0, Math.min(trajectory.totalDurationMs, timeMs + offsetMs));
+    const sample = rawCinematicSample(trajectory, t, overview, width, height, maxZoom);
+    sx += sample.x0 * weight;
+    sy += sample.y0 * weight;
+    sz += sample.zoom * weight;
+  }
+
+  const fp = Math.max(0, Math.min(1, finaleProgress));
+  if (fp > 0) {
+    // Smoothly sweep back out to the full overview so the entire stacked footprint fills the screen!
+    const pullT = easeInOutCubic(Math.min(1, fp / 0.72));
+    sx = sx + (overview.worldX0 - sx) * pullT;
+    sy = sy + (overview.worldY0 - sy) * pullT;
+    sz = sz + (overview.zoom - sz) * pullT;
+  }
+
+  const { lat, lon } = mercator0ToLatLon(sx, sy);
+  return { lat, lon, zoom: sz, worldX0: sx, worldY0: sy };
 }
 
 export interface BuildTrajectoryOptions {

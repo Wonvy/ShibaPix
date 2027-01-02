@@ -3,10 +3,12 @@ import "leaflet/dist/leaflet.css";
 import {
   ChevronDown,
   ChevronUp,
+  Clapperboard,
   Compass,
   Crosshair,
   FastForward,
   Film,
+  FolderOpen,
   Gauge,
   Images,
   Layers,
@@ -19,6 +21,7 @@ import {
   Route,
   SkipBack,
   SkipForward,
+  Sparkles,
   X,
 } from "lucide-react";
 import { type CSSProperties, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
@@ -28,15 +31,23 @@ import { clusterGeoPoints, type GeoCluster } from "../lib/geoCluster";
 import { isInGcj02Region, projectDisplayCoord } from "../lib/geoCoord";
 import {
   buildGeoTrajectory,
+  computeOverviewCamera,
+  computeTrajectorySummary,
   distanceToQuadBezier,
+  EXPORT_ASPECT_SPECS,
+  type ExportAspectId,
   formatTrailSpeed,
   type GeoTrajectory,
   MAX_TRAIL_SPEED,
   MIN_TRAIL_SPEED,
+  resolveExportDimensions,
+  sampleCinematicCamera,
   sampleTrajectoryAt,
+  sampleTrajectoryTimestamp,
   sliderFromSpeed,
   speedFromSlider,
   timeMsForStop,
+  timestampToCalendarParts,
   type TrajectoryOverlapMode,
   type TrajectoryPlaybackSnapshot,
   type TrajectoryStop,
@@ -52,11 +63,14 @@ import {
 } from "../lib/geoTrajectoryRender";
 import { useLang, useT } from "../lib/i18n";
 import { isTauri, openExternal } from "../lib/platform";
+import { revealMediaWithFeedback } from "../lib/reveal";
+import { beginPointerFileDrag } from "../lib/useNativeDrag";
 import { useUi } from "../lib/store";
 import { AudioTile } from "./AudioCard";
 import { MapTrailExportModal } from "./MapTrailExportModal";
+import { RollingDateClock, TrailSummaryOverlay } from "./RollingDateClock";
 import { toast } from "./Toast";
-import { Badge, Button, cx, IconButton, isPageShortcut, Menu, MenuItem, MenuSeparator } from "./ui";
+import { Badge, Button, ContextItem, ContextMenu, cx, IconButton, isPageShortcut, Menu, MenuItem, MenuSeparator } from "./ui";
 
 type TileStyle = "auto" | "light" | "dark" | "voyager" | "satellite";
 type MapSourcePref = "auto" | "amap" | "osm";
@@ -66,6 +80,10 @@ const MAP_SOURCE_KEY = "shibapix.map.source";
 const MAP_STRIP_COLLAPSED_KEY = "shibapix.map.stripCollapsed";
 const MAP_TRAIL_OVERLAP_KEY = "shibapix.map.trailOverlap";
 const MAP_TRAIL_SPEED_KEY = "shibapix.map.trailSpeed";
+const MAP_PREVIEW_ASPECT_KEY = "shibapix.map.previewAspect";
+const MAP_CINEMATIC_CAMERA_KEY = "shibapix.map.cinematicCamera";
+
+type PreviewAspect = "full" | ExportAspectId;
 
 interface TileConfig {
   provider: MapTileProvider;
@@ -240,6 +258,7 @@ export function MapView({
   const [selectedCluster, setSelectedCluster] = useState<GeoCluster | null>(null);
   const [activeCity, setActiveCity] = useState<string | null>(null);
   const hasAutoFittedRef = useRef(false);
+  const suppressMapStripClickRef = useRef(false);
 
   // Trajectory mode UI state
   const [trailOpen, setTrailOpen] = useState(false);
@@ -252,6 +271,28 @@ export function MapView({
     return 2;
   });
   const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [summaryOpen, setSummaryOpen] = useState(false);
+  const [clockTs, setClockTs] = useState<number>(0);
+  const [clockDistanceKm, setClockDistanceKm] = useState<number>(0);
+  const [previewAspect, setPreviewAspect] = useState<PreviewAspect>(() => {
+    const saved = localStorage.getItem(MAP_PREVIEW_ASPECT_KEY);
+    if (saved && EXPORT_ASPECT_SPECS.some((s) => s.id === saved)) return saved as ExportAspectId;
+    return "full";
+  });
+  const [cinematicCamera, setCinematicCamera] = useState<boolean>(() => {
+    const saved = localStorage.getItem(MAP_CINEMATIC_CAMERA_KEY);
+    return saved === null ? true : saved === "1";
+  });
+  const [rootSize, setRootSize] = useState<{ w: number; h: number }>({ w: 1200, h: 780 });
+  const lastClockDayKeyRef = useRef<number>(-1);
+  const lastClockUpdatePerfRef = useRef<number>(0);
+  const summaryTimerRef = useRef<number | null>(null);
+  const finalePullRef = useRef<{ startPerfMs: number; durationMs: number } | null>(null);
+  const summaryOpenRef = useRef(summaryOpen);
+  summaryOpenRef.current = summaryOpen;
+  const cinematicCameraRef = useRef(cinematicCamera);
+  cinematicCameraRef.current = cinematicCamera;
+  const maxZoomRef = useRef(18);
   const [followCamera, setFollowCamera] = useState(false);
   const [showTrailPins, setShowTrailPins] = useState(false);
   const [activeStopIndex, setActiveStopIndex] = useState(0);
@@ -286,6 +327,30 @@ export function MapView({
     setOverlapMode(next);
     localStorage.setItem(MAP_TRAIL_OVERLAP_KEY, next);
   };
+  const updatePreviewAspect = (next: PreviewAspect) => {
+    setPreviewAspect(next);
+    localStorage.setItem(MAP_PREVIEW_ASPECT_KEY, next);
+  };
+  const updateCinematicCamera = (next: boolean) => {
+    setCinematicCamera(next);
+    localStorage.setItem(MAP_CINEMATIC_CAMERA_KEY, next ? "1" : "0");
+  };
+
+  // Measure outer map workspace bounds so framed aspect-ratio previews (9:16, 3:4, 16:9, etc.) fit perfectly.
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    const sync = () => {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        setRootSize({ w: Math.round(r.width), h: Math.round(r.height) });
+      }
+    };
+    sync();
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   // Detect whether most geotagged photos are inside mainland China for automatic high-detail map selection.
   const mostlyChina = useMemo(() => {
@@ -318,8 +383,42 @@ export function MapView({
     () => resolveTileConfig(resolvedTileKey, resolvedSource),
     [resolvedTileKey, resolvedSource],
   );
+  maxZoomRef.current = tileCfg.maxZoom;
   const useGcj02 = tileCfg.useGcj02;
   const isDarkTile = resolvedTileKey === "dark" || resolvedTileKey === "satellite";
+
+  // Compute exact centered pixel rectangle when previewing a specific video aspect ratio in Trajectory Mode.
+  const framedStage = useMemo(() => {
+    if (!trailOpen || previewAspect === "full") return null;
+    const spec = EXPORT_ASPECT_SPECS.find((s) => s.id === previewAspect) ?? EXPORT_ASPECT_SPECS[0]!;
+    const topPad = 60;
+    const bottomPad = stripCollapsed ? 156 : 244;
+    const sidePad = 28;
+    const availW = Math.max(220, rootSize.w - sidePad * 2);
+    const availH = Math.max(220, rootSize.h - topPad - bottomPad);
+    const targetRatio = spec.wRatio / spec.hRatio;
+    let w = availW;
+    let h = w / targetRatio;
+    if (h > availH) {
+      h = availH;
+      w = h * targetRatio;
+    }
+    w = Math.round(w);
+    h = Math.round(h);
+    const left = Math.round((rootSize.w - w) * 0.5);
+    const top = Math.round(topPad + (availH - h) * 0.5);
+    return {
+      aspect: spec.id,
+      w,
+      h,
+      left,
+      top,
+      compact: w < 460 || h < 480,
+      dims: resolveExportDimensions(spec.id, "1080p"),
+    };
+  }, [trailOpen, previewAspect, rootSize.w, rootSize.h, stripCollapsed]);
+  const isCompactStageRef = useRef(false);
+  isCompactStageRef.current = Boolean(framedStage?.compact);
 
   // Refresh parsed CSS --accent RGB whenever theme or accent changes.
   useEffect(() => {
@@ -331,6 +430,49 @@ export function MapView({
   const trajectory = useMemo<GeoTrajectory>(
     () => buildGeoTrajectory(points, { useGcj02 }),
     [points, useGcj02],
+  );
+  const trajectorySummary = useMemo(
+    () => computeTrajectorySummary(trajectory, lang),
+    [trajectory, lang],
+  );
+
+  const clearSummaryTimer = useCallback(() => {
+    if (summaryTimerRef.current !== null) {
+      window.clearTimeout(summaryTimerRef.current);
+      summaryTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => clearSummaryTimer(), [clearSummaryTimer]);
+
+  const syncClockFromSnap = useCallback(
+    (traj: GeoTrajectory, snap: TrajectoryPlaybackSnapshot, nowPerf: number, force = false) => {
+      const ts = sampleTrajectoryTimestamp(traj, snap);
+      const { dayKey } = timestampToCalendarParts(ts);
+      const minIntervalMs = trailSpeedRef.current >= 16 ? 75 : 40;
+      if (
+        !force &&
+        dayKey === lastClockDayKeyRef.current &&
+        nowPerf - lastClockUpdatePerfRef.current < 180
+      ) {
+        return;
+      }
+      if (!force && nowPerf - lastClockUpdatePerfRef.current < minIntervalMs) {
+        return;
+      }
+      lastClockDayKeyRef.current = dayKey;
+      lastClockUpdatePerfRef.current = nowPerf;
+      setClockTs(ts);
+      let covered = 0;
+      for (let i = 0; i < snap.completedLegs; i++) {
+        covered += traj.legs[i]!.distanceKm;
+      }
+      if (snap.activeLegIndex !== null) {
+        covered += traj.legs[snap.activeLegIndex]!.distanceKm * snap.activeLegProgress;
+      }
+      setClockDistanceKm(covered);
+    },
+    [],
   );
 
   // Refs synced with latest React values for canvas drawing & map event handlers.
@@ -397,8 +539,11 @@ export function MapView({
       el.style.visibility = "hidden";
       return;
     }
-    const clampedX = Math.max(126, Math.min(size.x - 126, pt.x));
-    const placeBelow = pt.y < 165;
+    const clampedX = Math.max(
+      isCompactStageRef.current ? 104 : 126,
+      Math.min(size.x - (isCompactStageRef.current ? 104 : 126), pt.x),
+    );
+    const placeBelow = pt.y < (isCompactStageRef.current ? 132 : 165);
     setArrivalCardBelow((prev) => (prev === placeBelow ? prev : placeBelow));
     const y = placeBelow ? pt.y + 18 : pt.y - 16;
     el.style.visibility = "visible";
@@ -513,7 +658,7 @@ export function MapView({
       activeStopIndexRef.current = stopIndex;
       setActiveStopIndex(stopIndex);
       setArrivalPulseKey((k) => k + 1);
-      if (panIfFollowing) {
+      if (panIfFollowing && !cinematicCameraRef.current) {
         const stop = trajectoryRef.current.stops[stopIndex];
         if (stop) followPointIfNeeded(stop.lat, stop.lon, false);
       }
@@ -522,6 +667,19 @@ export function MapView({
     },
     [followPointIfNeeded, syncArrivalCardPosition],
   );
+
+  /** Position the Leaflet viewport using the exact shared cinematic camera solver (or static overview). */
+  const applyCinematicCameraAt = useCallback((timeMs: number, finaleProgress = 0) => {
+    const map = mapRef.current;
+    const traj = trajectoryRef.current;
+    if (!map || traj.stops.length === 0) return;
+    const size = map.getSize();
+    if (size.x <= 0 || size.y <= 0) return;
+    const cam = cinematicCameraRef.current
+      ? sampleCinematicCamera(traj, timeMs, finaleProgress, size.x, size.y, maxZoomRef.current)
+      : computeOverviewCamera(traj.stops, size.x, size.y, maxZoomRef.current);
+    map.setView([cam.lat, cam.lon], cam.zoom, { animate: false });
+  }, []);
 
   // Initialize Leaflet map once with smooth wheel zoom, canvas renderer & trajectory pane.
   useEffect(() => {
@@ -537,7 +695,7 @@ export function MapView({
       preferCanvas: true,
       wheelDebounceTime: 80,
       wheelPxPerZoomLevel: 90,
-      zoomSnap: 1,
+      zoomSnap: 0,
       zoomDelta: 1,
       inertiaDeceleration: 3200,
     });
@@ -638,9 +796,34 @@ export function MapView({
     syncArrivalCardPosition();
   }, [trailOpen, activeStopIndex, arrivalCardDismissed, trajectory, syncArrivalCardPosition]);
 
-  // Main 60fps animation & ripple driver loop when trajectory mode is open.
+  // Re-invalidate Leaflet size & re-frame camera immediately when switching preview aspect or cinematic mode.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !trailOpen || trajectory.stops.length === 0) return;
+    const id = requestAnimationFrame(() => {
+      if (!mapRef.current) return;
+      mapRef.current.invalidateSize({ animate: false });
+      applyCinematicCameraAt(playTimeRef.current, lastUiFinishedRef.current ? 1 : 0);
+      drawTrajectory();
+      syncArrivalCardPosition();
+    });
+    return () => cancelAnimationFrame(id);
+  }, [
+    trailOpen,
+    previewAspect,
+    cinematicCamera,
+    framedStage?.w,
+    framedStage?.h,
+    trajectory.stops.length,
+    applyCinematicCameraAt,
+    drawTrajectory,
+    syncArrivalCardPosition,
+  ]);
+
+  // Main 60fps animation, cinematic gimbal camera & ripple driver loop when trajectory mode is open.
   useEffect(() => {
     if (!trailOpen) {
+      finalePullRef.current = null;
       kickCanvasLoopRef.current = () => {};
       drawTrajectory();
       setHoveredCorridor(null);
@@ -663,8 +846,24 @@ export function MapView({
         );
       }
 
+      // Drive smooth 60fps cinematic gimbal camera during live playback and finale overview pull-back
+      let finaleRunning = false;
+      const fpState = finalePullRef.current;
+      if (fpState && cinematicCameraRef.current) {
+        const fp = Math.min(1, (now - fpState.startPerfMs) / Math.max(1, fpState.durationMs));
+        applyCinematicCameraAt(traj.totalDurationMs, fp);
+        if (fp < 1) {
+          finaleRunning = true;
+        } else {
+          finalePullRef.current = null;
+        }
+      } else if (trailPlayingRef.current && cinematicCameraRef.current) {
+        applyCinematicCameraAt(playTimeRef.current, 0);
+      }
+
       const { needsContinue, snap } = drawTrajectory(now);
       syncSliderDom(snap.normalizedProgress);
+      syncClockFromSnap(traj, snap, now, snap.finished);
 
       if (snap.currentStopIndex !== lastUiStopRef.current) {
         triggerArrivalAt(snap.currentStopIndex, trailPlayingRef.current);
@@ -678,10 +877,24 @@ export function MapView({
         if (snap.finished && trailPlayingRef.current) {
           trailPlayingRef.current = false;
           setTrailPlaying(false);
+          clearSummaryTimer();
+          if (cinematicCameraRef.current) {
+            finalePullRef.current = { startPerfMs: now, durationMs: 920 };
+            finaleRunning = true;
+          }
+          summaryTimerRef.current = window.setTimeout(
+            () => {
+              summaryTimerRef.current = null;
+              if (trailOpenRef.current && lastUiFinishedRef.current && !exportModalOpenRef.current) {
+                setSummaryOpen(true);
+              }
+            },
+            cinematicCameraRef.current ? 1220 : 680,
+          );
         }
       }
 
-      if (trailPlayingRef.current || needsContinue) {
+      if (trailPlayingRef.current || needsContinue || finaleRunning) {
         rafId = requestAnimationFrame(step);
       }
     };
@@ -706,9 +919,12 @@ export function MapView({
     trajectory,
     accent,
     drawTrajectory,
+    applyCinematicCameraAt,
     syncSliderDom,
+    syncClockFromSnap,
     syncArrivalCardPosition,
     triggerArrivalAt,
+    clearSummaryTimer,
   ]);
 
   // Interactive hover & click hit-testing on stop nodes and repeated route corridors during Trajectory Mode.
@@ -793,6 +1009,8 @@ export function MapView({
       }
       if (hitStop === null) return;
       const traj = trajectoryRef.current;
+      clearSummaryTimer();
+      setSummaryOpen(false);
       const tMs = timeMsForStop(traj, hitStop);
       playTimeRef.current = tMs;
       trailPlayingRef.current = false;
@@ -800,6 +1018,7 @@ export function MapView({
       setArrivalCardDismissed(false);
       lastUiFinishedRef.current = hitStop >= traj.stops.length - 1;
       setTrailFinished(lastUiFinishedRef.current);
+      syncClockFromSnap(traj, sampleTrajectoryAt(traj, tMs), performance.now(), true);
       triggerArrivalAt(hitStop, false);
       syncSliderDom(traj.totalDurationMs > 0 ? tMs / traj.totalDurationMs : 1);
       drawTrajectory();
@@ -816,7 +1035,7 @@ export function MapView({
       hoveredStopIndexRef.current = null;
       hoveredCorridorIdRef.current = null;
     };
-  }, [trailOpen, drawTrajectory, syncSliderDom, triggerArrivalAt]);
+  }, [trailOpen, drawTrajectory, syncSliderDom, syncClockFromSnap, triggerArrivalAt, clearSummaryTimer]);
 
   // Swap tile layer cleanly when theme, style, or map provider changes.
   useEffect(() => {
@@ -1045,7 +1264,7 @@ export function MapView({
       return;
     }
     const map = mapRef.current;
-    if (map) {
+    if (map && !cinematicCameraRef.current) {
       const latLngs = trajectory.stops.map((s) => [s.lat, s.lon] as [number, number]);
       map.fitBounds(L.latLngBounds(latLngs), {
         paddingTopLeft: [72, 108],
@@ -1053,13 +1272,19 @@ export function MapView({
         maxZoom: 14,
       });
     }
+    finalePullRef.current = null;
     setSelectedCluster(null);
     setActiveCity(null);
     setArrivalCardDismissed(false);
+    clearSummaryTimer();
+    setSummaryOpen(false);
     playTimeRef.current = 0;
     lastUiStopRef.current = 0;
     activeStopIndexRef.current = 0;
     lastUiFinishedRef.current = false;
+    lastClockDayKeyRef.current = -1;
+    setClockTs(trajectory.startTime);
+    setClockDistanceKm(0);
     setTrailFinished(false);
     setActiveStopIndex(0);
     trailOpenRef.current = true;
@@ -1071,38 +1296,64 @@ export function MapView({
   };
 
   const exitTrailMode = useCallback(() => {
+    finalePullRef.current = null;
+    clearSummaryTimer();
+    setSummaryOpen(false);
     trailOpenRef.current = false;
     trailPlayingRef.current = false;
     setTrailPlaying(false);
     setTrailOpen(false);
     setHoveredCorridor(null);
     rippleRef.current = null;
-  }, []);
+    requestAnimationFrame(() => mapRef.current?.invalidateSize({ animate: false }));
+  }, [clearSummaryTimer]);
+
+  const replayTrail = useCallback(() => {
+    const traj = trajectoryRef.current;
+    finalePullRef.current = null;
+    clearSummaryTimer();
+    setSummaryOpen(false);
+    playTimeRef.current = 0;
+    lastUiStopRef.current = 0;
+    activeStopIndexRef.current = 0;
+    lastUiFinishedRef.current = false;
+    lastClockDayKeyRef.current = -1;
+    setClockTs(traj.startTime);
+    setClockDistanceKm(0);
+    setTrailFinished(false);
+    setActiveStopIndex(0);
+    setArrivalCardDismissed(false);
+    rippleRef.current = { stopIndex: 0, startPerfMs: performance.now() };
+    setArrivalPulseKey((k) => k + 1);
+    trailPlayingRef.current = true;
+    setTrailPlaying(true);
+  }, [clearSummaryTimer]);
 
   const toggleTrailPlay = useCallback(() => {
     if (trailPlayingRef.current) {
+      finalePullRef.current = null;
+      clearSummaryTimer();
       trailPlayingRef.current = false;
       setTrailPlaying(false);
       return;
     }
     const traj = trajectoryRef.current;
     if (lastUiFinishedRef.current || playTimeRef.current >= traj.totalDurationMs) {
-      playTimeRef.current = 0;
-      lastUiStopRef.current = 0;
-      activeStopIndexRef.current = 0;
-      lastUiFinishedRef.current = false;
-      setTrailFinished(false);
-      setActiveStopIndex(0);
-      setArrivalCardDismissed(false);
-      rippleRef.current = { stopIndex: 0, startPerfMs: performance.now() };
-      setArrivalPulseKey((k) => k + 1);
+      replayTrail();
+      return;
     }
+    finalePullRef.current = null;
+    clearSummaryTimer();
+    setSummaryOpen(false);
     setArrivalCardDismissed(false);
     trailPlayingRef.current = true;
     setTrailPlaying(true);
-  }, []);
+  }, [clearSummaryTimer, replayTrail]);
 
   const jumpToStop = (idx: number) => {
+    finalePullRef.current = null;
+    clearSummaryTimer();
+    setSummaryOpen(false);
     const clamped = Math.max(0, Math.min(trajectory.stops.length - 1, idx));
     const tMs = timeMsForStop(trajectory, clamped);
     playTimeRef.current = tMs;
@@ -1111,12 +1362,20 @@ export function MapView({
     setArrivalCardDismissed(false);
     lastUiFinishedRef.current = clamped >= trajectory.stops.length - 1;
     setTrailFinished(lastUiFinishedRef.current);
+    if (cinematicCameraRef.current) {
+      applyCinematicCameraAt(tMs, 0);
+    }
+    const snap = sampleTrajectoryAt(trajectory, tMs);
+    syncClockFromSnap(trajectory, snap, performance.now(), true);
     triggerArrivalAt(clamped, true);
     syncSliderDom(trajectory.totalDurationMs > 0 ? tMs / trajectory.totalDurationMs : 1);
     drawTrajectory();
   };
 
   const showAllTrail = () => {
+    finalePullRef.current = null;
+    clearSummaryTimer();
+    setSummaryOpen(false);
     const lastIdx = Math.max(0, trajectory.stops.length - 1);
     playTimeRef.current = trajectory.totalDurationMs;
     trailPlayingRef.current = false;
@@ -1124,20 +1383,30 @@ export function MapView({
     lastUiFinishedRef.current = true;
     setTrailFinished(true);
     setArrivalCardDismissed(false);
+    applyCinematicCameraAt(trajectory.totalDurationMs, 1);
+    const snap = sampleTrajectoryAt(trajectory, trajectory.totalDurationMs);
+    syncClockFromSnap(trajectory, snap, performance.now(), true);
     triggerArrivalAt(lastIdx, false);
     syncSliderDom(1);
     drawTrajectory();
   };
 
   const scrubTrail = (ratio: number) => {
+    finalePullRef.current = null;
+    clearSummaryTimer();
+    setSummaryOpen(false);
     const clamped = Math.max(0, Math.min(1, ratio));
     playTimeRef.current = clamped * trajectory.totalDurationMs;
     trailPlayingRef.current = false;
     setTrailPlaying(false);
     setArrivalCardDismissed(false);
+    if (cinematicCameraRef.current) {
+      applyCinematicCameraAt(playTimeRef.current, clamped >= 0.999 ? 1 : 0);
+    }
     const snap = sampleTrajectoryAt(trajectory, playTimeRef.current);
     lastUiFinishedRef.current = snap.finished;
     setTrailFinished(snap.finished);
+    syncClockFromSnap(trajectory, snap, performance.now(), true);
     if (snap.currentStopIndex !== lastUiStopRef.current) {
       triggerArrivalAt(snap.currentStopIndex, false);
     }
@@ -1178,7 +1447,11 @@ export function MapView({
       if (ui.lightboxMediaId || ui.slideshow || ui.studio || ui.editing || exportModalOpenRef.current || !isPageShortcut(e)) return;
       if (e.key === "Escape" && trailOpenRef.current) {
         e.preventDefault();
-        exitTrailMode();
+        if (summaryOpenRef.current) {
+          setSummaryOpen(false);
+        } else {
+          exitTrailMode();
+        }
         return;
       }
       if (e.ctrlKey || e.metaKey || e.altKey || e.key !== " ") return;
@@ -1216,6 +1489,33 @@ export function MapView({
 
   return (
     <div ref={rootRef} className="relative isolate z-0 flex min-h-0 flex-1 flex-col overflow-hidden bg-bg">
+      {/* Cinema matte backdrop when previewing a specific video aspect ratio (9:16, 3:4, 16:9, etc.) */}
+      {framedStage && (
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-0 z-0 bg-[#0b0d12]/95"
+        />
+      )}
+
+      {/* Map + Trajectory Video Preview Stage (full-bleed in Full mode, or exact WYSIWYG aspect frame) */}
+      <div
+        className={cx(
+          "overflow-hidden",
+          framedStage
+            ? "absolute z-10 rounded-2xl shadow-2xl ring-1 ring-white/15"
+            : "relative flex min-h-0 flex-1",
+        )}
+        style={
+          framedStage
+            ? {
+                left: framedStage.left,
+                top: framedStage.top,
+                width: framedStage.w,
+                height: framedStage.h,
+              }
+            : undefined
+        }
+      >
       {/* Leaflet Canvas */}
       <div
         ref={mapContainerRef}
@@ -1230,6 +1530,48 @@ export function MapView({
         className="size-full flex-1"
       />
 
+      {/* Fixed-Position Editorial Rolling Year + Date Clock (inside the exact preview frame!) */}
+      {trailOpen && trajectory.stops.length > 0 && (
+        <div
+          className={cx(
+            "pointer-events-none absolute z-[415]",
+            framedStage ? "left-3 top-3" : "left-4 top-[62px]",
+          )}
+        >
+          <RollingDateClock
+            timestampSec={clockTs || trajectory.startTime}
+            speed={trailSpeed}
+            placeLabel={
+              activeStop
+                ? shortCityName(activeStop.locationName, lang) ??
+                  formatLocation(activeStop.locationName, lang) ??
+                  t("map.trailUnknownPlace")
+                : null
+            }
+            distanceKm={clockDistanceKm}
+            hidden={summaryOpen}
+            compact={Boolean(framedStage?.compact)}
+          />
+        </div>
+      )}
+
+      {/* Subtle Aspect Ratio & Resolution Watermark Pill inside Framed Stage */}
+      {framedStage && !summaryOpen && (
+        <div className="pointer-events-none absolute right-3 top-3 z-[415] flex items-center gap-1.5 rounded-full bg-black/60 px-2.5 py-1 text-[10.5px] font-medium text-white/85 backdrop-blur-sm">
+          <span className="tabular font-semibold">{framedStage.aspect}</span>
+          <span className="text-white/45">·</span>
+          <span className="tabular text-white/70">
+            {framedStage.dims.width}×{framedStage.dims.height}
+          </span>
+          {cinematicCamera && (
+            <>
+              <span className="text-white/45">·</span>
+              <span className="text-accent">{t("map.cinematicShort")}</span>
+            </>
+          )}
+        </div>
+      )}
+
       {/* Animated Arrival Photo Card anchored over the active stop */}
       {trailOpen && activeStop && !arrivalCardDismissed && (
         <div
@@ -1237,10 +1579,31 @@ export function MapView({
           className="pointer-events-none absolute left-0 top-0 z-[405]"
           style={{ visibility: "hidden" }}
         >
+          <ContextMenu
+            items={
+              <>
+                <ContextItem
+                  onSelect={() => {
+                    setInspectorOpen(useUi.getState().inspectorOpen, activeStop.cover.id);
+                    onOpenLightbox(
+                      activeStop.cover.id,
+                      activeStop.items.map((x) => x.id),
+                    );
+                  }}
+                >
+                  <Maximize2 size={14} /> {t("lightbox.fit")}
+                </ContextItem>
+                <ContextItem onSelect={() => void revealMediaWithFeedback(activeStop.cover.id, t)}>
+                  <FolderOpen size={14} /> {t("batch.reveal")}
+                </ContextItem>
+              </>
+            }
+          >
           <div
             key={`${activeStop.index}-${arrivalPulseKey}`}
             className={cx(
-              "map-surface pointer-events-auto relative flex w-[238px] items-center gap-2.5 rounded-xl p-2 shadow-pop",
+              "map-surface pointer-events-auto relative flex items-center gap-2 rounded-xl p-2 shadow-pop",
+              framedStage?.compact ? "w-[216px]" : "w-[238px] gap-2.5",
               arrivalCardBelow ? "shiba-arrival-card-below" : "shiba-arrival-card",
             )}
           >
@@ -1253,7 +1616,10 @@ export function MapView({
                   activeStop.items.map((x) => x.id),
                 );
               }}
-              className="group relative size-12 shrink-0 overflow-hidden rounded-lg bg-surface"
+              className={cx(
+                "group relative shrink-0 overflow-hidden rounded-lg bg-surface",
+                framedStage?.compact ? "size-10" : "size-12",
+              )}
             >
               {activeStop.cover.media_type === "audio" ? (
                 <AudioTile id={activeStop.cover.id} fileName={activeStop.cover.file_name} compact />
@@ -1279,7 +1645,9 @@ export function MapView({
                 </span>
                 {activeStop.visitNumber > 1 && (
                   <span className="tabular shrink-0 rounded-full bg-accent-soft px-1.5 py-px text-[10px] font-semibold text-accent">
-                    {t("map.trailVisitCount", { n: activeStop.visitNumber })}
+                    {framedStage?.compact
+                      ? `#${activeStop.visitNumber}`
+                      : t("map.trailVisitCount", { n: activeStop.visitNumber })}
                   </span>
                 )}
               </div>
@@ -1306,6 +1674,7 @@ export function MapView({
               <X size={11} />
             </button>
           </div>
+          </ContextMenu>
         </div>
       )}
 
@@ -1334,28 +1703,108 @@ export function MapView({
         </div>
       )}
 
-      {/* Top-Left Floating Footprint Stats & City Quick-Jump Pills */}
+      {/* Ending Footprint Summary Overlay rendered right inside the exact preview frame! */}
+      {trailOpen && trajectory.stops.length > 0 && (
+        <TrailSummaryOverlay
+          open={summaryOpen}
+          summary={trajectorySummary}
+          compact={Boolean(framedStage?.compact)}
+          onClose={() => setSummaryOpen(false)}
+          onReplay={replayTrail}
+          onExportVideo={() => {
+            clearSummaryTimer();
+            setSummaryOpen(false);
+            trailPlayingRef.current = false;
+            setTrailPlaying(false);
+            setExportModalOpen(true);
+          }}
+        />
+      )}
+      </div>
+
+      {/* Top-Left Floating Footprint Stats, Director Aspect-Ratio Preview Switcher & City Quick-Jump Pills */}
       <div className="pointer-events-none absolute left-4 right-36 top-4 z-[420] flex flex-col items-start gap-2">
-        <div className="map-surface pointer-events-auto flex min-h-9 flex-wrap items-center gap-2 rounded-xl px-3.5 py-1 shadow-pop">
-          <MapPin size={15} className="text-accent" />
-          <span className="tabular text-[12.5px] font-medium text-fg">
-            {t("map.stats", { photos: points.length, spots: clusters.length })}
-          </span>
-          {points.length > 0 && (
-            <>
-              <div className="h-3.5 w-px bg-line-strong" />
-              <Button size="sm" variant="ghost" onClick={fitAll}>
-                <Crosshair size={13} /> {t("map.fitAll")}
-              </Button>
-              <div className="h-3.5 w-px bg-line-strong" />
-              <Button
-                size="sm"
-                variant={trailOpen ? "primary" : "ghost"}
-                onClick={() => (trailOpen ? exitTrailMode() : enterTrailMode())}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="map-surface pointer-events-auto flex min-h-9 flex-wrap items-center gap-2 rounded-xl px-3.5 py-1 shadow-pop">
+            <MapPin size={15} className="text-accent" />
+            <span className="tabular text-[12.5px] font-medium text-fg">
+              {t("map.stats", { photos: points.length, spots: clusters.length })}
+            </span>
+            {points.length > 0 && (
+              <>
+                <div className="h-3.5 w-px bg-line-strong" />
+                <Button size="sm" variant="ghost" onClick={fitAll}>
+                  <Crosshair size={13} /> {t("map.fitAll")}
+                </Button>
+                <div className="h-3.5 w-px bg-line-strong" />
+                <Button
+                  size="sm"
+                  variant={trailOpen ? "primary" : "ghost"}
+                  onClick={() => (trailOpen ? exitTrailMode() : enterTrailMode())}
+                >
+                  <Route size={13} /> {t("map.trail")}
+                </Button>
+              </>
+            )}
+          </div>
+
+          {/* Live Director Preview Framing (Aspect Ratio Switcher + Cinematic Camera Toggle) */}
+          {trailOpen && trajectory.stops.length > 0 && (
+            <div className="map-surface anim-pop pointer-events-auto flex min-h-9 items-center gap-1.5 rounded-xl px-2 py-1 shadow-pop">
+              <div
+                role="radiogroup"
+                aria-label={t("map.previewFrameLabel")}
+                className="inline-flex items-center gap-0.5 rounded-lg bg-hover p-0.5"
               >
-                <Route size={13} /> {t("map.trail")}
-              </Button>
-            </>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={previewAspect === "full"}
+                  onClick={() => updatePreviewAspect("full")}
+                  className={cx(
+                    "rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors",
+                    previewAspect === "full"
+                      ? "bg-active text-accent shadow-xs"
+                      : "text-fg-2 hover:text-fg",
+                  )}
+                >
+                  {t("map.previewFull")}
+                </button>
+                {EXPORT_ASPECT_SPECS.map((spec) => (
+                  <button
+                    key={spec.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={previewAspect === spec.id}
+                    onClick={() => updatePreviewAspect(spec.id)}
+                    className={cx(
+                      "tabular rounded-md px-1.5 py-0.5 text-[11px] font-medium transition-colors",
+                      previewAspect === spec.id
+                        ? "bg-active text-accent shadow-xs"
+                        : "text-fg-2 hover:text-fg",
+                    )}
+                  >
+                    {spec.id}
+                  </button>
+                ))}
+              </div>
+              <div className="h-4 w-px bg-line-strong" />
+              <button
+                type="button"
+                aria-pressed={cinematicCamera}
+                title={t("map.cinematicToggle")}
+                onClick={() => updateCinematicCamera(!cinematicCamera)}
+                className={cx(
+                  "inline-flex h-6 items-center gap-1 rounded-lg px-2 text-[11.5px] font-medium transition-colors",
+                  cinematicCamera
+                    ? "bg-accent-strong text-white shadow-xs"
+                    : "bg-hover text-fg-2 hover:text-fg",
+                )}
+              >
+                <Clapperboard size={12} />
+                <span>{t("map.cinematicShort")}</span>
+              </button>
+            </div>
           )}
         </div>
         {cityBuckets.length > 0 && !trailOpen && (
@@ -1538,26 +1987,26 @@ export function MapView({
                   })()}
                 </div>
 
-                {/* Live Chronological Readout */}
-                <div className="flex min-w-0 flex-1 items-center justify-center gap-2 text-[12px]">
-                  <Badge>
+                {/* Live Chronological Readout (single-line; city & mileage also shown in RollingDateClock) */}
+                <div className="flex min-w-0 flex-1 items-center justify-center gap-2 whitespace-nowrap text-[12px]">
+                  <Badge className="shrink-0 whitespace-nowrap">
                     {t("map.trailStopProgress", {
                       cur: Math.min(activeStopIndex + 1, trajectory.stops.length),
                       total: trajectory.stops.length,
                     })}
                   </Badge>
                   {activeStop && (
-                    <span className="truncate font-medium text-fg">
+                    <span className="hidden max-w-[120px] truncate font-medium text-fg 2xl:inline">
                       {shortCityName(activeStop.locationName, lang) ??
                         formatLocation(activeStop.locationName, lang) ??
                         t("map.trailUnknownPlace")}
                     </span>
                   )}
-                  <span className="tabular hidden text-[11.5px] text-fg-3 md:inline">
+                  <span className="tabular hidden shrink-0 whitespace-nowrap text-[11.5px] text-fg-3 xl:inline">
                     {formatDistanceKm(trajectory.totalDistanceKm)}
                   </span>
                   {trajectory.maxCorridorPasses > 1 && (
-                    <span className="tabular hidden rounded-full bg-accent-soft px-2 py-0.5 text-[10.5px] font-semibold text-accent lg:inline">
+                    <span className="tabular hidden shrink-0 whitespace-nowrap rounded-full bg-accent-soft px-2 py-0.5 text-[10.5px] font-semibold text-accent xl:inline">
                       {t("map.trailMaxOverlap", { n: trajectory.maxCorridorPasses })}
                     </span>
                   )}
@@ -1610,10 +2059,22 @@ export function MapView({
                     <MapPin size={14} />
                   </IconButton>
                   <div className="h-4 w-px bg-line-strong" />
+                  <IconButton
+                    label={t("map.summaryButton")}
+                    active={summaryOpen}
+                    onClick={() => {
+                      clearSummaryTimer();
+                      setSummaryOpen((v) => !v);
+                    }}
+                  >
+                    <Sparkles size={14} />
+                  </IconButton>
                   <Button
                     size="sm"
                     variant="secondary"
                     onClick={() => {
+                      clearSummaryTimer();
+                      setSummaryOpen(false);
                       trailPlayingRef.current = false;
                       setTrailPlaying(false);
                       setExportModalOpen(true);
@@ -1735,11 +2196,39 @@ export function MapView({
 
                 <div className="no-scrollbar flex gap-2 overflow-x-auto pb-0.5">
                   {stripItems.map((pt) => (
-                    <button
+                    <ContextMenu
                       key={pt.id}
+                      items={
+                        <>
+                          <ContextItem
+                            onSelect={() => {
+                              setInspectorOpen(useUi.getState().inspectorOpen, pt.id);
+                              onOpenLightbox(pt.id, stripItems.map((x) => x.id));
+                            }}
+                          >
+                            <Maximize2 size={14} /> {t("lightbox.fit")}
+                          </ContextItem>
+                          <ContextItem onSelect={() => void revealMediaWithFeedback(pt.id, t)}>
+                            <FolderOpen size={14} /> {t("batch.reveal")}
+                          </ContextItem>
+                        </>
+                      }
+                    >
+                    <button
                       type="button"
                       data-media-id={pt.id}
+                      draggable={false}
+                      onPointerDown={(e) =>
+                        beginPointerFileDrag(e, () => [pt.id], {
+                          t,
+                          suppressClickRef: suppressMapStripClickRef,
+                        })
+                      }
                       onClick={() => {
+                        if (suppressMapStripClickRef.current) {
+                          suppressMapStripClickRef.current = false;
+                          return;
+                        }
                         setInspectorOpen(useUi.getState().inspectorOpen, pt.id);
                         onOpenLightbox(pt.id, stripItems.map((x) => x.id));
                       }}
@@ -1753,6 +2242,7 @@ export function MapView({
                           alt={pt.file_name}
                           loading="lazy"
                           decoding="async"
+                          draggable={false}
                           className="size-full object-cover transition-opacity group-hover:opacity-90"
                         />
                       )}
@@ -1770,6 +2260,7 @@ export function MapView({
                         <Maximize2 size={9} />
                       </span>
                     </button>
+                    </ContextMenu>
                   ))}
                 </div>
               </div>
@@ -1777,12 +2268,14 @@ export function MapView({
         </div>
       )}
 
-      {/* Custom-Duration Trajectory Video Export Dialog */}
+      {/* Custom-Duration Trajectory Video Export Dialog (inherits active preview aspect & cinematic camera!) */}
       <MapTrailExportModal
         open={exportModalOpen}
         onClose={() => setExportModalOpen(false)}
         trajectory={trajectory}
         initialOverlapMode={overlapMode}
+        initialAspect={previewAspect === "full" ? "16:9" : previewAspect}
+        initialCinematic={cinematicCamera}
         provider={tileCfg.provider}
         overlayProvider={tileCfg.overlayProvider}
         maxZoom={tileCfg.maxZoom}

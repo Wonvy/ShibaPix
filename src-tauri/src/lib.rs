@@ -121,6 +121,90 @@ async fn save_text_file(path: String, contents: String) -> Result<(), String> {
     std::fs::write(&path, contents).map_err(|e| e.to_string())
 }
 
+fn normalize_local_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+    #[cfg(target_os = "windows")]
+    {
+        let mut s = trimmed.replace('/', "\\");
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            s = format!(r"\\{rest}");
+        } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+            s = rest.to_string();
+        }
+        s
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        trimmed.to_string()
+    }
+}
+
+/// Fallback 48x48 translucent PNG icon used when a dragged file has no cached thumbnail
+/// (e.g., audio files or uncached media) so `drag::start_drag` always receives valid PNG bytes.
+fn fallback_drag_icon_png() -> Vec<u8> {
+    let img = image::RgbaImage::from_fn(48, 48, |x, y| {
+        let border = x < 2 || y < 2 || x >= 46 || y >= 46;
+        if border {
+            image::Rgba([234, 74, 100, 235])
+        } else {
+            image::Rgba([30, 32, 40, 215])
+        }
+    });
+    let mut png = std::io::Cursor::new(Vec::new());
+    let _ = image::DynamicImage::ImageRgba8(img).write_to(&mut png, image::ImageFormat::Png);
+    png.into_inner()
+}
+
+/// Open the OS file manager and select/highlight the target file (or open the directory if a folder
+/// is passed). Normalizes Windows separators and falls back to `explorer.exe /select,...` on SMB/UNC
+/// paths where Shell API canonicalization can fail.
+#[tauri::command]
+async fn reveal_in_dir(path: String) -> Result<(), String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("File path is empty".into());
+    }
+    if trimmed.starts_with("r2://")
+        || trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+    {
+        return Err("CLOUD_STORAGE_UNSUPPORTED".into());
+    }
+
+    let normalized = normalize_local_path(trimmed);
+    let target = std::path::PathBuf::from(&normalized);
+    let effective = if target.exists() {
+        target
+    } else if let Some(parent) = target.parent().filter(|p| p.exists()) {
+        parent.to_path_buf()
+    } else {
+        return Err(format!("Path does not exist: {normalized}"));
+    };
+
+    if tauri_plugin_opener::reveal_item_in_dir(&effective).is_ok() {
+        return Ok(());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let path_str = effective.to_string_lossy().replace('"', "");
+        let mut cmd = std::process::Command::new("explorer.exe");
+        if effective.is_dir() {
+            cmd.raw_arg(format!("\"{path_str}\""));
+        } else {
+            cmd.raw_arg(format!("/select,\"{path_str}\""));
+        }
+        cmd.spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Failed to launch Explorer: {e}"))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        tauri_plugin_opener::reveal_item_in_dir(&effective).map_err(|e| e.to_string())
+    }
+}
+
 /// Save an exported picture. The bytes arrive as the raw request body, the target path (chosen in the
 /// save dialog) percent-encoded in the `path` header.
 #[tauri::command]
@@ -404,18 +488,30 @@ async fn drag_media(window: tauri::WebviewWindow, state: tauri::State<'_, AppSta
     let (files, picture) = tauri::async_runtime::spawn_blocking(move || {
         let files: Vec<_> = {
             let store = core.reader.lock().unwrap();
-            let paths = ids.iter().filter_map(|id| store.get_media(id).ok()).map(|m| std::path::PathBuf::from(m.abs_path));
-            paths.collect()
+            ids.iter()
+                .filter_map(|id| store.get_media(id).ok())
+                .filter(|m| {
+                    !m.abs_path.starts_with("r2://")
+                        && !m.abs_path.starts_with("http://")
+                        && !m.abs_path.starts_with("https://")
+                })
+                .map(|m| std::path::PathBuf::from(normalize_local_path(&m.abs_path)))
+                .collect()
         };
         let files: Vec<_> = files.into_iter().filter(|p| p.is_file()).collect();
         let small = ids.first().and_then(|id| core.resolve_thumbnail_bytes(id, "sm").ok());
-        let picture = small.and_then(|bytes| {
-            let mut png = std::io::Cursor::new(Vec::new());
-            let img = image::load_from_memory(&bytes).ok()?.thumbnail(128, 128);
-            img.write_to(&mut png, image::ImageFormat::Png).ok()?;
-            Some(png.into_inner())
-        });
-        (files, picture.unwrap_or_default())
+        let picture = small
+            .and_then(|bytes| {
+                let mut png = std::io::Cursor::new(Vec::new());
+                let img = image::load_from_memory(&bytes)
+                    .ok()?
+                    .resize(96, 96, image::imageops::FilterType::Triangle);
+                img.write_to(&mut png, image::ImageFormat::Png).ok()?;
+                Some(png.into_inner())
+            })
+            .filter(|b| !b.is_empty())
+            .unwrap_or_else(fallback_drag_icon_png);
+        (files, picture)
     })
     .await
     .map_err(|e| e.to_string())?;
@@ -769,6 +865,7 @@ pub fn run() {
             rpc,
             drag_media,
             save_text_file,
+            reveal_in_dir,
             save_image_file,
             video_export_start,
             video_export_frame,

@@ -54,6 +54,15 @@ pub struct PendingCleanup {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct DiskVolume {
+    pub root: String,
+    pub suggested_dir: String,
+    pub free_bytes: u64,
+    pub total_bytes: u64,
+    pub is_system: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct DirsInfo {
     pub data_dir: String,
     pub default_data_dir: String,
@@ -64,6 +73,7 @@ pub struct DirsInfo {
     pub custom_data_dir: bool,
     pub custom_cache_dir: bool,
     pub env_override: bool,
+    pub volumes: Vec<DiskVolume>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -461,6 +471,7 @@ impl Core {
             custom_data_dir: !same_path(&self.data_dir, &default_data),
             custom_cache_dir: !same_path(&cache, &default_cache),
             env_override: self.env_data_override,
+            volumes: list_local_volumes(),
         }
     }
 
@@ -776,6 +787,74 @@ impl Core {
     }
 }
 
+/// Enumerate fixed local drives with free/total capacity so first-run setup can recommend
+/// spacious non-system drives (e.g. `D:\ShibaPixData`) and keep Drive C clean.
+pub fn list_local_volumes() -> Vec<DiskVolume> {
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetLogicalDrives() -> u32;
+            fn GetDriveTypeW(lp_root_path_name: *const u16) -> u32;
+            fn GetDiskFreeSpaceExW(
+                lp_directory_name: *const u16,
+                lp_free_bytes_available_to_caller: *mut u64,
+                lp_total_number_of_bytes: *mut u64,
+                lp_total_number_of_free_bytes: *mut u64,
+            ) -> i32;
+        }
+        const DRIVE_FIXED: u32 = 3;
+        let sys_letter = std::env::var("SystemDrive")
+            .ok()
+            .and_then(|s| s.chars().next())
+            .map(|c| c.to_ascii_uppercase())
+            .unwrap_or('C');
+
+        let mask = unsafe { GetLogicalDrives() };
+        let mut out = Vec::new();
+        for bit in 0..26u32 {
+            if (mask & (1u32 << bit)) == 0 {
+                continue;
+            }
+            let letter = (b'A' + bit as u8) as char;
+            let root = format!("{letter}:\\");
+            let wide: Vec<u16> = root.encode_utf16().chain(std::iter::once(0)).collect();
+            let dtype = unsafe { GetDriveTypeW(wide.as_ptr()) };
+            if dtype != DRIVE_FIXED {
+                continue;
+            }
+            let mut free_avail = 0u64;
+            let mut total = 0u64;
+            let mut total_free = 0u64;
+            let ok = unsafe {
+                GetDiskFreeSpaceExW(
+                    wide.as_ptr(),
+                    &mut free_avail,
+                    &mut total,
+                    &mut total_free,
+                )
+            };
+            if ok == 0 || total == 0 {
+                continue;
+            }
+            out.push(DiskVolume {
+                suggested_dir: format!("{root}{DATA_SUBFOLDER}"),
+                root,
+                free_bytes: free_avail,
+                total_bytes: total,
+                is_system: letter == sys_letter,
+            });
+        }
+        // Sort non-system drives first by largest free space, followed by the system drive.
+        out.sort_by(|a, b| a.is_system.cmp(&b.is_system).then(b.free_bytes.cmp(&a.free_bytes)));
+        out
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Vec::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -959,5 +1038,26 @@ mod tests {
                 Some(target.join("compressed").join("m1.jpg").to_string_lossy().as_ref())
             );
         });
+    }
+
+    #[test]
+    fn list_local_volumes_returns_valid_non_system_first_order() {
+        let vols = list_local_volumes();
+        #[cfg(target_os = "windows")]
+        {
+            assert!(!vols.is_empty(), "Windows host should report at least one fixed drive");
+            assert!(vols.iter().all(|v| v.total_bytes > 0 && v.suggested_dir.ends_with(DATA_SUBFOLDER)));
+            // All non-system drives must appear before any system drive.
+            let mut seen_system = false;
+            for v in &vols {
+                if v.is_system {
+                    seen_system = true;
+                } else {
+                    assert!(!seen_system, "non-system drives must sort before system drive");
+                }
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = vols;
     }
 }

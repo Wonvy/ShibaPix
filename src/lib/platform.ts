@@ -21,9 +21,14 @@ export async function openExternal(url: string): Promise<void> {
 }
 
 export async function revealInDir(path: string): Promise<boolean> {
+  const trimmed = path.trim();
+  if (!trimmed) return false;
+  if (/^(r2|https?):\/\//i.test(trimmed)) {
+    throw new Error("CLOUD_STORAGE_UNSUPPORTED");
+  }
   if (!isTauri) return false;
-  const { revealItemInDir } = await import("@tauri-apps/plugin-opener");
-  await revealItemInDir(path);
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("reveal_in_dir", { path: trimmed });
   return true;
 }
 
@@ -57,15 +62,18 @@ export async function pickMediaFiles(name: string): Promise<string[]> {
 let draggingOut = false;
 
 /** Hands the original files to the program they are dropped on. Call while the mouse button is down. */
-export async function dragOut(ids: string[]): Promise<void> {
-  if (!isTauri || draggingOut) return;
+export async function dragOut(ids: string[]): Promise<boolean> {
+  if (ids.length === 0) return false;
+  if (!isTauri) return false;
+  if (draggingOut) return true;
   const { invoke } = await import("@tauri-apps/api/core");
   draggingOut = true;
   try {
     await invoke("drag_media", { ids });
+    return true;
   } finally {
-    // On some systems the drag still goes on when the call returns.
-    setTimeout(() => (draggingOut = false), 500);
+    // Brief guard so the drop release cannot echo back as a dropped-in import.
+    setTimeout(() => (draggingOut = false), 140);
   }
 }
 

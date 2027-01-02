@@ -20,7 +20,8 @@ import {
 import { type Dispatch, type ReactNode, type SetStateAction, useCallback, useEffect, useRef, useState } from "react";
 import { api, mediaUrl, type Pet, type PetStatus, petUrl, type Sighting, type Species, thumbUrl } from "../lib/api";
 import { useT } from "../lib/i18n";
-import { formatDuration, formatSize, revealInDir } from "../lib/platform";
+import { formatDuration, formatSize } from "../lib/platform";
+import { revealMediaWithFeedback } from "../lib/reveal";
 import { useActivityStore, useUi } from "../lib/store";
 import { MarqueeOverlay, useMarqueeSelect } from "./MarqueeOverlay";
 import { toast } from "./Toast";
@@ -50,11 +51,6 @@ type PetTab = "photos" | "suggested" | "confirmed";
 const PAGE = 200;
 const SPECIES: Species[] = ["dog", "cat"];
 const fail = (err: unknown) => toast(String(err), "error");
-const revealSighting = (s: Sighting) =>
-  void api
-    .getMediaDetail(s.media_id)
-    .then((d) => revealInDir(d.item.abs_path))
-    .catch(fail);
 
 function CountHint({ count }: { count: number }) {
   return count > 1 ? <span className="tabular ml-auto pl-3 text-[11px] text-fg-3">{count}</span> : null;
@@ -378,7 +374,7 @@ function Overview({
                   <ContextItem onSelect={() => openPreview(s)}>
                     <Maximize2 size={14} /> {t("pets.view")}
                   </ContextItem>
-                  <ContextItem onSelect={() => revealSighting(s)}>
+                  <ContextItem onSelect={() => void revealMediaWithFeedback(s.media_id, t)}>
                     <FolderOpen size={14} /> {t("batch.reveal")}
                   </ContextItem>
                   <ContextSeparator />
@@ -620,7 +616,7 @@ function PetPage({
                   <ContextItem onSelect={() => openPreview(s)}>
                     <Maximize2 size={14} /> {t("pets.view")}
                   </ContextItem>
-                  <ContextItem onSelect={() => revealSighting(s)}>
+                  <ContextItem onSelect={() => void revealMediaWithFeedback(s.media_id, t)}>
                     <FolderOpen size={14} /> {t("batch.reveal")}
                   </ContextItem>
                   <ContextSeparator />

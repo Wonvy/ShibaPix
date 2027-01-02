@@ -6,6 +6,8 @@ import {
   marqueeModeFromEvent,
   rectsIntersect,
   resolveActiveMarqueeMode,
+  resolveDragOutIds,
+  resolvePointerDragAction,
 } from "./marqueeSelect.ts";
 
 const NONE = { shiftKey: false, ctrlKey: false, metaKey: false, altKey: false };
@@ -55,4 +57,24 @@ test("rect intersection and auto-scroll edge zones behave smoothly", () => {
   assert.equal(computeAutoScrollDelta(300, 100, 600), 0);
   assert.ok(computeAutoScrollDelta(110, 100, 600) < 0);
   assert.ok(computeAutoScrollDelta(590, 100, 600) > 0);
+});
+
+test("pointer drag arbitration cleanly separates OS file drag-out from marquee selection", () => {
+  // Empty gutter / gap / header always starts marquee selection
+  assert.equal(resolvePointerDragAction({ onTile: false, quickSelect: false, keys: NONE }), "marquee");
+  assert.equal(resolvePointerDragAction({ onTile: false, quickSelect: true, keys: NONE }), "marquee");
+
+  // Plain drag directly on any photo tile in normal mode starts native OS file drag-out
+  assert.equal(resolvePointerDragAction({ onTile: true, quickSelect: false, keys: NONE }), "drag_out");
+
+  // Holding any selection modifier or enabling Quick-Select starts marquee even over photo tiles
+  assert.equal(resolvePointerDragAction({ onTile: true, quickSelect: true, keys: NONE }), "marquee");
+  assert.equal(resolvePointerDragAction({ onTile: true, quickSelect: false, keys: { ...NONE, shiftKey: true } }), "marquee");
+  assert.equal(resolvePointerDragAction({ onTile: true, quickSelect: false, keys: { ...NONE, ctrlKey: true } }), "marquee");
+  assert.equal(resolvePointerDragAction({ onTile: true, quickSelect: false, keys: { ...NONE, altKey: true } }), "marquee");
+
+  // Dragging a selected tile drags the entire selection with the grabbed tile first (as thumbnail preview)
+  assert.deepEqual(resolveDragOutIds("b", ["a", "b", "c"]), ["b", "a", "c"]);
+  // Dragging an unselected tile drags that single file directly
+  assert.deepEqual(resolveDragOutIds("x", ["a", "b"]), ["x"]);
 });

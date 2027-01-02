@@ -1,4 +1,5 @@
 export type MarqueeMode = "replace" | "add" | "subtract";
+export type PointerDragAction = "drag_out" | "marquee";
 
 export interface BoxRect {
   left: number;
@@ -12,6 +13,41 @@ export interface ModifierKeys {
   ctrlKey: boolean;
   metaKey: boolean;
   altKey: boolean;
+}
+
+export interface PointerDragIntent {
+  /** Whether the pointer went down on a media tile (vs. empty space, gutter, or date header). */
+  onTile: boolean;
+  /** Whether Quick-Select ("批量勾选") mode is currently active. */
+  quickSelect: boolean;
+  /** Modifier keys held on pointerdown. */
+  keys: ModifierKeys;
+}
+
+/**
+ * Unambiguous, conflict-free arbitration between OS file drag-out and marquee box selection:
+ * - Dragging from any empty space (page margins, tile gaps, date header background) -> **marquee**
+ * - Dragging while Quick-Select is active or holding `Ctrl` / `Cmd` / `Shift` / `Alt` -> **marquee**
+ * - Plain dragging directly on any photo tile in normal mode -> **OS file drag-out**
+ */
+export function resolvePointerDragAction({ onTile, quickSelect, keys }: PointerDragIntent): PointerDragAction {
+  if (!onTile) return "marquee";
+  if (quickSelect || keys.shiftKey || keys.ctrlKey || keys.metaKey || keys.altKey) {
+    return "marquee";
+  }
+  return "drag_out";
+}
+
+/**
+ * Compute the ordered file IDs handed to native OS drag-out when grabbing `tileId`:
+ * - If `tileId` is already selected, drag all selected items (with `tileId` first as the preview icon).
+ * - Otherwise, drag `tileId` alone immediately without needing a prior selection click.
+ */
+export function resolveDragOutIds(tileId: string, selectedIds: readonly string[]): string[] {
+  if (selectedIds.includes(tileId)) {
+    return [tileId, ...selectedIds.filter((id) => id !== tileId)];
+  }
+  return [tileId];
 }
 
 /**
