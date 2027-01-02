@@ -535,10 +535,31 @@ impl Core {
     }
 
     fn ensure_idle_for_migration(&self, wait_ai: bool) -> Result<()> {
-        if !self.scanning.lock().unwrap().is_empty() {
-            return Err(CoreError::BadRequest(
-                "A folder scan is currently running. Please wait for it to finish before migrating.".into(),
-            ));
+        // Ask any background startup resume-indexing work to yield cleanly while still refusing
+        // to migrate during an active user-initiated folder scan.
+        let scan_deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let mut scanning = self.scanning.lock().unwrap();
+            if scanning.values().any(|mode| *mode == crate::indexer::Indexing::Scan) {
+                return Err(CoreError::BadRequest(
+                    "A folder scan is currently running. Please wait for it to finish before migrating.".into(),
+                ));
+            }
+            if scanning.is_empty() {
+                break;
+            }
+            for mode in scanning.values_mut() {
+                if *mode == crate::indexer::Indexing::Resume {
+                    *mode = crate::indexer::Indexing::ResumeMakingWay;
+                }
+            }
+            drop(scanning);
+            if Instant::now() >= scan_deadline {
+                return Err(CoreError::BadRequest(
+                    "A folder scan is currently running. Please wait for it to finish before migrating.".into(),
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(40));
         }
         if !self.running_jobs.lock().unwrap().is_empty() {
             return Err(CoreError::BadRequest(
