@@ -12,6 +12,32 @@ pub fn hamming_hex64(a: &str, b: &str) -> Option<u32> {
     Some((va ^ vb).count_ones())
 }
 
+/// Compute 64 KB prefix hashes (plus full SHA-256 for small `<= 64 KB` files) in parallel
+/// for legacy rows that share a `size_bytes` with another file and lack a stored `head_hash`.
+pub fn compute_missing_head_hashes(
+    candidates: &[(String, String, i64)],
+) -> Vec<(String, String, Option<String>)> {
+    candidates
+        .par_iter()
+        .filter_map(|(id, abs_path, _)| {
+            let (head, full) = crate::scanner::compute_head_hash(Path::new(abs_path))?;
+            Some((id.clone(), head, full))
+        })
+        .collect()
+}
+
+/// Compute full SHA-256 digests in parallel for files that share `(size_bytes, head_hash)` with
+/// at least one other file in the library and still lack a stored `sha256`.
+pub fn compute_missing_sha256s(candidates: &[(String, String)]) -> Vec<(String, String)> {
+    candidates
+        .par_iter()
+        .filter_map(|(id, abs_path)| {
+            let sha = crate::scanner::compute_sha256(Path::new(abs_path))?;
+            Some((id.clone(), sha))
+        })
+        .collect()
+}
+
 /// Hash only files that can possibly be exact duplicates: same size, then same first 64 KB. The rest of
 /// a large library is never read. Returns the new (id, sha256) pairs, also filled in on `items`.
 pub fn hash_duplicate_candidates(items: &mut [MediaItem]) -> Vec<(String, String)> {

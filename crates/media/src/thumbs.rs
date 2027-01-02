@@ -303,6 +303,7 @@ pub fn ensure_thumbnail(
 #[derive(Debug, Clone, Default)]
 pub struct ThumbFacts {
     pub dhash: Option<String>,
+    pub sha256: Option<String>,
     pub chat_confidence: crate::chat::ChatConfidence,
     pub text_score: u8,
     pub color_palette: Option<String>,
@@ -316,6 +317,7 @@ pub fn facts_from_image(img: &DynamicImage) -> ThumbFacts {
     let colors = crate::color::extract_color_facts(&rgb);
     ThumbFacts {
         dhash: Some(crate::scanner::compute_dhash_from_image(img)),
+        sha256: None,
         chat_confidence: crate::chat::detect_chat_screenshot(&rgb),
         text_score: crate::text_density::detect_text_density(&rgb),
         color_palette: (!colors.palette.is_empty()).then_some(colors.palette),
@@ -342,9 +344,10 @@ pub fn read_color_facts(thumb: &Path) -> Option<crate::color::ColorFacts> {
     (!facts.palette.is_empty() && facts.buckets != 0).then_some(facts)
 }
 
-/// Single-pass thumbnail creation + visual analysis: decodes the original image ONCE, saves the
-/// `Sm` JPEG thumbnail, and computes dHash, chat-screenshot confidence, text density, and color
-/// swatches directly from the in-memory pixels (no second decode from disk).
+/// Single-pass thumbnail creation + visual analysis: reads & decodes the original image ONCE,
+/// hashes its raw bytes in memory (`sha256`, zero extra disk I/O when `need_sha256` is true),
+/// saves the `Sm` JPEG thumbnail, and computes dHash, chat-screenshot confidence, text density,
+/// and color swatches directly from the in-memory pixels (no second decode or disk re-read).
 pub fn ensure_thumbnail_with_facts(
     cache_dir: &Path,
     media_id: &str,
@@ -353,6 +356,7 @@ pub fn ensure_thumbnail_with_facts(
     format: &str,
     width: i32,
     height: i32,
+    need_sha256: bool,
     custom_ffmpeg: Option<&str>,
 ) -> (bool, ThumbFacts) {
     let out_path = thumb_path(cache_dir, media_id, ThumbSize::Sm);
@@ -376,34 +380,54 @@ pub fn ensure_thumbnail_with_facts(
         return (false, ThumbFacts::default());
     }
     if media_type == "video" {
-        let ok = ensure_thumbnail(cache_dir, media_id, src_path, media_type, format, ThumbSize::Sm, custom_ffmpeg).is_ok();
-        let facts = if ok {
-            read_color_facts(&out_path)
-                .map(|c| ThumbFacts {
-                    color_palette: Some(c.palette),
-                    color_buckets: Some(c.buckets),
-                    ..Default::default()
-                })
-                .unwrap_or_default()
-        } else {
-            ThumbFacts::default()
+        let Ok(img) = crate::video::frame_at(src_path, custom_ffmpeg, ThumbSize::Sm.max_dim(), 500) else {
+            return (false, ThumbFacts::default());
         };
-        return (ok, facts);
+        let ok = save_thumbnail_from_image(cache_dir, media_id, &img, ThumbSize::Sm).is_ok();
+        let (color_palette, color_buckets) = if ok {
+            color_facts_from_image(&img)
+        } else {
+            (None, None)
+        };
+        return (
+            ok,
+            ThumbFacts {
+                color_palette,
+                color_buckets,
+                ..Default::default()
+            },
+        );
     }
     // Tall scrolling screenshots shrink too narrow at 360px long edge; decode at 1400px once so
     // both chat-layout and text-density analysis have sharp glyph strokes.
     let tall = width > 0 && i64::from(height) * 100 >= i64::from(width) * 260;
     let min_dim = if tall { 1400 } else { ThumbSize::Sm.max_dim() };
-    let Ok(img) = decode_image_for(src_path, format, cache_dir, custom_ffmpeg, min_dim) else {
-        return (false, ThumbFacts::default());
+
+    let (img, sha256) = if !matches!(format, "heic" | "raw") {
+        let Ok(bytes) = std::fs::read(src_path) else {
+            return (false, ThumbFacts::default());
+        };
+        let sha = (need_sha256 && !bytes.is_empty()).then(|| crate::scanner::sha256_hex(&bytes));
+        let Ok(img) = decode_bytes(&bytes, min_dim) else {
+            return (false, ThumbFacts::default());
+        };
+        (img, sha)
+    } else {
+        let Ok(img) = decode_image_for(src_path, format, cache_dir, custom_ffmpeg, min_dim) else {
+            return (false, ThumbFacts::default());
+        };
+        (img, None)
     };
+
     let ok = save_thumbnail_from_image(cache_dir, media_id, &img, ThumbSize::Sm).is_ok();
     let analysis_img = if tall {
         img
     } else {
         fast_resize_fit(&img, ThumbSize::Sm.max_dim())
     };
-    (ok, facts_from_image(&analysis_img))
+    let mut facts = facts_from_image(&analysis_img);
+    facts.sha256 = sha256;
+    (ok, facts)
 }
 
 pub fn read_thumb_facts(thumb: &Path) -> ThumbFacts {
@@ -455,6 +479,7 @@ pub fn read_thumb_facts_with_tall_fallback(
     }
     ThumbFacts {
         dhash,
+        sha256: None,
         chat_confidence: conf,
         text_score,
         color_palette: (!colors.palette.is_empty()).then_some(colors.palette),

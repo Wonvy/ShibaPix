@@ -3,7 +3,6 @@ import "leaflet/dist/leaflet.css";
 import {
   ChevronDown,
   ChevronUp,
-  Clapperboard,
   Compass,
   Crosshair,
   FastForward,
@@ -12,9 +11,9 @@ import {
   Gauge,
   Images,
   Layers,
-  LocateFixed,
   MapPin,
   Maximize2,
+  Navigation,
   Pause,
   Play,
   RotateCcw,
@@ -62,11 +61,19 @@ import {
   type Rgb,
 } from "../lib/geoTrajectoryRender";
 import { useLang, useT } from "../lib/i18n";
+import {
+  filterGeoPointsByTime,
+  formatMapTimeFilterLabel,
+  isTimeFilterActive,
+  type MapTimeFilter,
+  summarizeGeoPointCalendar,
+} from "../lib/mapTimeFilter";
 import { isTauri, openExternal } from "../lib/platform";
 import { revealMediaWithFeedback } from "../lib/reveal";
 import { beginPointerFileDrag } from "../lib/useNativeDrag";
 import { useUi } from "../lib/store";
 import { AudioTile } from "./AudioCard";
+import { MapTimeFilterControl } from "./MapTimeFilter";
 import { MapTrailExportModal } from "./MapTrailExportModal";
 import { RollingDateClock, TrailSummaryOverlay } from "./RollingDateClock";
 import { toast } from "./Toast";
@@ -81,7 +88,7 @@ const MAP_STRIP_COLLAPSED_KEY = "shibapix.map.stripCollapsed";
 const MAP_TRAIL_OVERLAP_KEY = "shibapix.map.trailOverlap";
 const MAP_TRAIL_SPEED_KEY = "shibapix.map.trailSpeed";
 const MAP_PREVIEW_ASPECT_KEY = "shibapix.map.previewAspect";
-const MAP_CINEMATIC_CAMERA_KEY = "shibapix.map.cinematicCamera";
+const MAP_DYNAMIC_FOLLOW_KEY = "shibapix.map.dynamicFollow";
 
 type PreviewAspect = "full" | ExportAspectId;
 
@@ -279,10 +286,10 @@ export function MapView({
     if (saved && EXPORT_ASPECT_SPECS.some((s) => s.id === saved)) return saved as ExportAspectId;
     return "full";
   });
-  const [cinematicCamera, setCinematicCamera] = useState<boolean>(() => {
-    const saved = localStorage.getItem(MAP_CINEMATIC_CAMERA_KEY);
-    return saved === null ? true : saved === "1";
-  });
+  const [timeFilter, setTimeFilter] = useState<MapTimeFilter>({ kind: "all" });
+  const [cinematicCamera, setCinematicCamera] = useState<boolean>(
+    () => localStorage.getItem(MAP_DYNAMIC_FOLLOW_KEY) === "1",
+  );
   const [rootSize, setRootSize] = useState<{ w: number; h: number }>({ w: 1200, h: 780 });
   const lastClockDayKeyRef = useRef<number>(-1);
   const lastClockUpdatePerfRef = useRef<number>(0);
@@ -292,8 +299,9 @@ export function MapView({
   summaryOpenRef.current = summaryOpen;
   const cinematicCameraRef = useRef(cinematicCamera);
   cinematicCameraRef.current = cinematicCamera;
+  const stripCollapsedRef = useRef(stripCollapsed);
+  stripCollapsedRef.current = stripCollapsed;
   const maxZoomRef = useRef(18);
-  const [followCamera, setFollowCamera] = useState(false);
   const [showTrailPins, setShowTrailPins] = useState(false);
   const [activeStopIndex, setActiveStopIndex] = useState(0);
   const [trailFinished, setTrailFinished] = useState(false);
@@ -333,7 +341,7 @@ export function MapView({
   };
   const updateCinematicCamera = (next: boolean) => {
     setCinematicCamera(next);
-    localStorage.setItem(MAP_CINEMATIC_CAMERA_KEY, next ? "1" : "0");
+    localStorage.setItem(MAP_DYNAMIC_FOLLOW_KEY, next ? "1" : "0");
   };
 
   // Measure outer map workspace bounds so framed aspect-ratio previews (9:16, 3:4, 16:9, etc.) fit perfectly.
@@ -419,6 +427,8 @@ export function MapView({
   }, [trailOpen, previewAspect, rootSize.w, rootSize.h, stripCollapsed]);
   const isCompactStageRef = useRef(false);
   isCompactStageRef.current = Boolean(framedStage?.compact);
+  const framedStageRef = useRef(framedStage);
+  framedStageRef.current = framedStage;
 
   // Refresh parsed CSS --accent RGB whenever theme or accent changes.
   useEffect(() => {
@@ -426,10 +436,18 @@ export function MapView({
     accentRgbRef.current = parseCssColorRgb(raw);
   }, [theme, accent]);
 
-  // Chronological trajectory with repeated-corridor aggregation.
+  // Calendar counts across all geotagged photos + active time-range filtered subset.
+  const calendarSummary = useMemo(() => summarizeGeoPointCalendar(points), [points]);
+  const filteredPoints = useMemo(
+    () => filterGeoPointsByTime(points, timeFilter),
+    [points, timeFilter],
+  );
+  const timeFilterActive = isTimeFilterActive(timeFilter);
+
+  // Chronological trajectory with repeated-corridor aggregation (respecting active time filter).
   const trajectory = useMemo<GeoTrajectory>(
-    () => buildGeoTrajectory(points, { useGcj02 }),
-    [points, useGcj02],
+    () => buildGeoTrajectory(filteredPoints, { useGcj02 }),
+    [filteredPoints, useGcj02],
   );
   const trajectorySummary = useMemo(
     () => computeTrajectorySummary(trajectory, lang),
@@ -486,8 +504,6 @@ export function MapView({
   overlapModeRef.current = overlapMode;
   const isDarkTileRef = useRef(isDarkTile);
   isDarkTileRef.current = isDarkTile;
-  const followCameraRef = useRef(followCamera);
-  followCameraRef.current = followCamera;
   const activeStopIndexRef = useRef(activeStopIndex);
   activeStopIndexRef.current = activeStopIndex;
   const trailSpeedRef = useRef(trailSpeed);
@@ -508,7 +524,7 @@ export function MapView({
   // Top cities aggregated offline from reverse-geocoded coordinates for quick jumping.
   const cityBuckets = useMemo(() => {
     const map = new Map<string, { raw: string; label: string; points: GeoMediaPoint[] }>();
-    for (const p of points) {
+    for (const p of filteredPoints) {
       const label = shortCityName(p.location_name, lang);
       if (!label || !p.location_name) continue;
       let entry = map.get(p.location_name);
@@ -519,7 +535,7 @@ export function MapView({
       entry.points.push(p);
     }
     return [...map.values()].sort((a, b) => b.points.length - a.points.length).slice(0, 14);
-  }, [points, lang]);
+  }, [filteredPoints, lang]);
 
   // Sync Arrival Card DOM position smoothly to the active stop's container pixel coordinate.
   const syncArrivalCardPosition = useCallback(() => {
@@ -635,40 +651,26 @@ export function MapView({
     el.style.setProperty("--fill", `${pct.toFixed(2)}%`);
   }, []);
 
-  // Gentle camera follow helper when user enables "视角跟随".
-  const followPointIfNeeded = useCallback((lat: number, lon: number, forceCenter = false) => {
-    const map = mapRef.current;
-    if (!map || !followCameraRef.current) return;
-    const size = map.getSize();
-    const pt = map.latLngToContainerPoint([lat, lon]);
-    const marginX = size.x * 0.16;
-    const marginY = size.y * 0.2;
-    const outside =
-      pt.x < marginX || pt.x > size.x - marginX || pt.y < marginY || pt.y > size.y - marginY;
-    if (forceCenter || outside) {
-      map.panTo([lat, lon], { animate: true, duration: 0.45, easeLinearity: 0.35 });
-    }
-  }, []);
-
   // Trigger a stop arrival ripple & card pop-in.
   const triggerArrivalAt = useCallback(
-    (stopIndex: number, panIfFollowing: boolean) => {
+    (stopIndex: number) => {
       rippleRef.current = { stopIndex, startPerfMs: performance.now() };
       lastUiStopRef.current = stopIndex;
       activeStopIndexRef.current = stopIndex;
       setActiveStopIndex(stopIndex);
       setArrivalPulseKey((k) => k + 1);
-      if (panIfFollowing && !cinematicCameraRef.current) {
-        const stop = trajectoryRef.current.stops[stopIndex];
-        if (stop) followPointIfNeeded(stop.lat, stop.lon, false);
-      }
       kickCanvasLoopRef.current();
       requestAnimationFrame(() => syncArrivalCardPosition());
     },
-    [followPointIfNeeded, syncArrivalCardPosition],
+    [syncArrivalCardPosition],
   );
 
-  /** Position the Leaflet viewport using the exact shared cinematic camera solver (or static overview). */
+  /**
+   * Position the Leaflet viewport dynamically:
+   * - Default mode (`!cinematicCamera`): fits ALL places in the active trajectory completely inside
+   *   the unobstructed viewport area (accounting for aspect frame, window size, and floating bars).
+   * - Dynamic Follow mode (`cinematicCamera`): smoothly pans & zooms along stops and flight arcs.
+   */
   const applyCinematicCameraAt = useCallback((timeMs: number, finaleProgress = 0) => {
     const map = mapRef.current;
     const traj = trajectoryRef.current;
@@ -677,7 +679,20 @@ export function MapView({
     if (size.x <= 0 || size.y <= 0) return;
     const cam = cinematicCameraRef.current
       ? sampleCinematicCamera(traj, timeMs, finaleProgress, size.x, size.y, maxZoomRef.current)
-      : computeOverviewCamera(traj.stops, size.x, size.y, maxZoomRef.current);
+      : computeOverviewCamera(
+          traj.stops,
+          size.x,
+          size.y,
+          maxZoomRef.current,
+          framedStageRef.current
+            ? undefined
+            : {
+                top: 122,
+                bottom: stripCollapsedRef.current ? 132 : 232,
+                left: 64,
+                right: 64,
+              },
+        );
     map.setView([cam.lat, cam.lon], cam.zoom, { animate: false });
   }, []);
 
@@ -796,7 +811,8 @@ export function MapView({
     syncArrivalCardPosition();
   }, [trailOpen, activeStopIndex, arrivalCardDismissed, trajectory, syncArrivalCardPosition]);
 
-  // Re-invalidate Leaflet size & re-frame camera immediately when switching preview aspect or cinematic mode.
+  // Re-invalidate Leaflet size & dynamically re-frame all stops whenever layout, aspect, strip,
+  // trajectory (e.g. time range filter), or dynamic-follow mode changes.
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !trailOpen || trajectory.stops.length === 0) return;
@@ -812,9 +828,12 @@ export function MapView({
     trailOpen,
     previewAspect,
     cinematicCamera,
+    stripCollapsed,
+    rootSize.w,
+    rootSize.h,
     framedStage?.w,
     framedStage?.h,
-    trajectory.stops.length,
+    trajectory,
     applyCinematicCameraAt,
     drawTrajectory,
     syncArrivalCardPosition,
@@ -866,7 +885,7 @@ export function MapView({
       syncClockFromSnap(traj, snap, now, snap.finished);
 
       if (snap.currentStopIndex !== lastUiStopRef.current) {
-        triggerArrivalAt(snap.currentStopIndex, trailPlayingRef.current);
+        triggerArrivalAt(snap.currentStopIndex);
       } else {
         syncArrivalCardPosition();
       }
@@ -1019,7 +1038,7 @@ export function MapView({
       lastUiFinishedRef.current = hitStop >= traj.stops.length - 1;
       setTrailFinished(lastUiFinishedRef.current);
       syncClockFromSnap(traj, sampleTrajectoryAt(traj, tMs), performance.now(), true);
-      triggerArrivalAt(hitStop, false);
+      triggerArrivalAt(hitStop);
       syncSliderDom(traj.totalDurationMs > 0 ? tMs / traj.totalDurationMs : 1);
       drawTrajectory();
     };
@@ -1076,15 +1095,54 @@ export function MapView({
   // Auto-fit bounds once when geotagged points first arrive.
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || points.length === 0 || hasAutoFittedRef.current) return;
+    if (!map || filteredPoints.length === 0 || hasAutoFittedRef.current) return;
     hasAutoFittedRef.current = true;
-    const latLngs = points.map((p) => projectDisplayCoord(p.gps_lat, p.gps_lon, useGcj02));
+    const latLngs = filteredPoints.map((p) => projectDisplayCoord(p.gps_lat, p.gps_lon, useGcj02));
     if (latLngs.length === 1) {
       map.setView(latLngs[0]!, 14);
     } else {
       map.fitBounds(L.latLngBounds(latLngs), { padding: [64, 64], maxZoom: 14 });
     }
-  }, [points, useGcj02]);
+  }, [filteredPoints, useGcj02]);
+
+  // Whenever the user changes the map time range filter, reset stale selection and smoothly
+  // re-frame the map to show all places visited during that range.
+  const prevTimeFilterRef = useRef<MapTimeFilter>(timeFilter);
+  useEffect(() => {
+    if (prevTimeFilterRef.current === timeFilter) return;
+    prevTimeFilterRef.current = timeFilter;
+    setSelectedCluster(null);
+    setActiveCity(null);
+    if (trailOpenRef.current) {
+      finalePullRef.current = null;
+      clearSummaryTimer();
+      setSummaryOpen(false);
+      playTimeRef.current = 0;
+      lastUiStopRef.current = 0;
+      activeStopIndexRef.current = 0;
+      lastUiFinishedRef.current = false;
+      lastClockDayKeyRef.current = -1;
+      setTrailFinished(false);
+      setActiveStopIndex(0);
+      if (trajectory.stops.length >= 2) {
+        setClockTs(trajectory.startTime);
+        setClockDistanceKm(0);
+      }
+      return;
+    }
+    const map = mapRef.current;
+    if (!map || filteredPoints.length === 0) return;
+    const latLngs = filteredPoints.map((p) => projectDisplayCoord(p.gps_lat, p.gps_lon, useGcj02));
+    if (latLngs.length === 1) {
+      map.flyTo(latLngs[0]!, 14, { duration: 0.45 });
+    } else {
+      map.fitBounds(L.latLngBounds(latLngs), {
+        paddingTopLeft: [64, 104],
+        paddingBottomRight: [64, stripCollapsedRef.current ? 92 : 184],
+        maxZoom: 14,
+      });
+    }
+  }, [timeFilter, filteredPoints, trajectory, useGcj02, clearSummaryTimer]);
 
   // Fly to a specific photo coordinate when navigated from Inspector.
   useEffect(() => {
@@ -1098,22 +1156,22 @@ export function MapView({
 
   // Pre-filter points within padded viewport bounds in display CRS before clustering.
   const visiblePoints = useMemo(() => {
-    if (!bounds) return points;
+    if (!bounds) return filteredPoints;
     const padded = bounds.pad(0.25);
     const s = padded.getSouth();
     const n = padded.getNorth();
     const w = padded.getWest();
     const e = padded.getEast();
     const out: GeoMediaPoint[] = [];
-    for (let i = 0; i < points.length; i++) {
-      const p = points[i]!;
+    for (let i = 0; i < filteredPoints.length; i++) {
+      const p = filteredPoints[i]!;
       const [lat, lon] = projectDisplayCoord(p.gps_lat, p.gps_lon, useGcj02);
       if (lat >= s && lat <= n && lon >= w && lon <= e) {
         out.push(p);
       }
     }
     return out;
-  }, [points, bounds, useGcj02]);
+  }, [filteredPoints, bounds, useGcj02]);
 
   const clusters = useMemo(
     () => clusterGeoPoints(visiblePoints, zoom, 56, useGcj02),
@@ -1233,12 +1291,31 @@ export function MapView({
 
   const fitAll = () => {
     const map = mapRef.current;
-    if (!map || points.length === 0) return;
-    const latLngs = points.map((p) => projectDisplayCoord(p.gps_lat, p.gps_lon, useGcj02));
-    if (latLngs.length === 1) {
-      map.flyTo(latLngs[0]!, 14, { duration: 0.5 });
+    if (!map || filteredPoints.length === 0) return;
+    if (trailOpen && trajectory.stops.length > 0) {
+      const size = map.getSize();
+      const cam = computeOverviewCamera(
+        trajectory.stops,
+        size.x,
+        size.y,
+        maxZoomRef.current,
+        framedStageRef.current
+          ? undefined
+          : {
+              top: 122,
+              bottom: stripCollapsedRef.current ? 132 : 232,
+              left: 64,
+              right: 64,
+            },
+      );
+      map.flyTo([cam.lat, cam.lon], cam.zoom, { duration: 0.45 });
     } else {
-      map.fitBounds(L.latLngBounds(latLngs), { padding: [64, 64], maxZoom: 14 });
+      const latLngs = filteredPoints.map((p) => projectDisplayCoord(p.gps_lat, p.gps_lon, useGcj02));
+      if (latLngs.length === 1) {
+        map.flyTo(latLngs[0]!, 14, { duration: 0.5 });
+      } else {
+        map.fitBounds(L.latLngBounds(latLngs), { padding: [64, 64], maxZoom: 14 });
+      }
     }
     setSelectedCluster(null);
     setActiveCity(null);
@@ -1262,15 +1339,6 @@ export function MapView({
     if (trajectory.stops.length < 2) {
       toast(t("map.trailNeedMore"));
       return;
-    }
-    const map = mapRef.current;
-    if (map && !cinematicCameraRef.current) {
-      const latLngs = trajectory.stops.map((s) => [s.lat, s.lon] as [number, number]);
-      map.fitBounds(L.latLngBounds(latLngs), {
-        paddingTopLeft: [72, 108],
-        paddingBottomRight: [72, stripCollapsed ? 148 : 230],
-        maxZoom: 14,
-      });
     }
     finalePullRef.current = null;
     setSelectedCluster(null);
@@ -1325,9 +1393,10 @@ export function MapView({
     setArrivalCardDismissed(false);
     rippleRef.current = { stopIndex: 0, startPerfMs: performance.now() };
     setArrivalPulseKey((k) => k + 1);
+    applyCinematicCameraAt(0, 0);
     trailPlayingRef.current = true;
     setTrailPlaying(true);
-  }, [clearSummaryTimer]);
+  }, [clearSummaryTimer, applyCinematicCameraAt]);
 
   const toggleTrailPlay = useCallback(() => {
     if (trailPlayingRef.current) {
@@ -1367,7 +1436,7 @@ export function MapView({
     }
     const snap = sampleTrajectoryAt(trajectory, tMs);
     syncClockFromSnap(trajectory, snap, performance.now(), true);
-    triggerArrivalAt(clamped, true);
+    triggerArrivalAt(clamped);
     syncSliderDom(trajectory.totalDurationMs > 0 ? tMs / trajectory.totalDurationMs : 1);
     drawTrajectory();
   };
@@ -1386,7 +1455,7 @@ export function MapView({
     applyCinematicCameraAt(trajectory.totalDurationMs, 1);
     const snap = sampleTrajectoryAt(trajectory, trajectory.totalDurationMs);
     syncClockFromSnap(trajectory, snap, performance.now(), true);
-    triggerArrivalAt(lastIdx, false);
+    triggerArrivalAt(lastIdx);
     syncSliderDom(1);
     drawTrajectory();
   };
@@ -1408,7 +1477,7 @@ export function MapView({
     setTrailFinished(snap.finished);
     syncClockFromSnap(trajectory, snap, performance.now(), true);
     if (snap.currentStopIndex !== lastUiStopRef.current) {
-      triggerArrivalAt(snap.currentStopIndex, false);
+      triggerArrivalAt(snap.currentStopIndex);
     }
     syncSliderDom(clamped);
     drawTrajectory();
@@ -1428,9 +1497,9 @@ export function MapView({
       return deferredActiveStop.items.slice(0, 120);
     }
     if (selectedCluster) return selectedCluster.items.slice(0, 120);
-    if (activeCity) return points.filter((p) => p.location_name === activeCity).slice(0, 80);
+    if (activeCity) return filteredPoints.filter((p) => p.location_name === activeCity).slice(0, 80);
     return deferredVisiblePoints.slice(0, 60);
-  }, [trailOpen, deferredActiveStop, selectedCluster, activeCity, points, deferredVisiblePoints]);
+  }, [trailOpen, deferredActiveStop, selectedCluster, activeCity, filteredPoints, deferredVisiblePoints]);
 
   const activePlaceLabel = selectedCluster
     ? formatLocation(selectedCluster.cover.location_name, lang)
@@ -1477,12 +1546,12 @@ export function MapView({
       const scope =
         selectedCluster && selectedCluster.items.some((x) => x.id === id)
           ? selectedCluster.items.map((x) => x.id)
-          : (visiblePoints.length > 0 ? visiblePoints : points).map((x) => x.id);
+          : (visiblePoints.length > 0 ? visiblePoints : filteredPoints).map((x) => x.id);
       onOpenLightbox(id, scope);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selectedCluster, stripItems, visiblePoints, points, onOpenLightbox, setInspectorOpen, exitTrailMode, toggleTrailPlay]);
+  }, [selectedCluster, stripItems, visiblePoints, filteredPoints, onOpenLightbox, setInspectorOpen, exitTrailMode, toggleTrailPlay]);
 
   const activeLegIncoming =
     activeStop && activeStop.index > 0 ? (trajectory.legs[activeStop.index - 1] ?? null) : null;
@@ -1728,9 +1797,19 @@ export function MapView({
           <div className="map-surface pointer-events-auto flex min-h-9 flex-wrap items-center gap-2 rounded-xl px-3.5 py-1 shadow-pop">
             <MapPin size={15} className="text-accent" />
             <span className="tabular text-[12.5px] font-medium text-fg">
-              {t("map.stats", { photos: points.length, spots: clusters.length })}
+              {t("map.stats", { photos: filteredPoints.length, spots: clusters.length })}
             </span>
             {points.length > 0 && (
+              <>
+                <div className="h-3.5 w-px bg-line-strong" />
+                <MapTimeFilterControl
+                  value={timeFilter}
+                  onChange={setTimeFilter}
+                  calendar={calendarSummary}
+                />
+              </>
+            )}
+            {filteredPoints.length > 0 && (
               <>
                 <div className="h-3.5 w-px bg-line-strong" />
                 <Button size="sm" variant="ghost" onClick={fitAll}>
@@ -1801,7 +1880,7 @@ export function MapView({
                     : "bg-hover text-fg-2 hover:text-fg",
                 )}
               >
-                <Clapperboard size={12} />
+                <Navigation size={12} />
                 <span>{t("map.cinematicShort")}</span>
               </button>
             </div>
@@ -1887,8 +1966,8 @@ export function MapView({
         </IconButton>
       </div>
 
-      {/* Empty state overlay when no photos have GPS EXIF */}
-      {points.length === 0 && (
+      {/* Empty state overlay when no photos have GPS EXIF, or none match the selected time range */}
+      {points.length === 0 ? (
         <div className="pointer-events-none absolute inset-0 z-[400] flex items-center justify-center p-6">
           <div className="map-surface pointer-events-auto max-w-md rounded-2xl p-8 text-center shadow-pop">
             <div className="mb-3 flex justify-center text-fg-3">
@@ -1900,6 +1979,35 @@ export function MapView({
             </p>
           </div>
         </div>
+      ) : (
+        filteredPoints.length === 0 &&
+        timeFilterActive && (
+          <div className="pointer-events-none absolute inset-0 z-[400] flex items-center justify-center p-6">
+            <div className="map-surface pointer-events-auto max-w-sm rounded-2xl p-6 text-center shadow-pop">
+              <div className="mb-2.5 flex justify-center text-fg-3">
+                <Compass size={28} strokeWidth={1.25} />
+              </div>
+              <h3 className="text-[14.5px] font-medium text-fg">{t("map.timeEmptyTitle")}</h3>
+              <p className="mt-1.5 text-[12px] leading-relaxed text-fg-2">
+                {t("map.timeEmptyHint", {
+                  range: formatMapTimeFilterLabel(timeFilter, lang, {
+                    all: t("map.timeAll"),
+                    thisYear: t("map.timeThisYear"),
+                    thisMonth: t("map.timeThisMonth"),
+                    last30d: t("map.timeLast30d"),
+                    last1y: t("map.timeLast1y"),
+                    custom: t("map.timeCustom"),
+                  }),
+                })}
+              </p>
+              <div className="mt-4 flex justify-center">
+                <Button size="sm" variant="primary" onClick={() => setTimeFilter({ kind: "all" })}>
+                  {t("map.timeShowAll")}
+                </Button>
+              </div>
+            </div>
+          </div>
+        )
       )}
 
       {/* Bottom Floating Stack: Trajectory Playback Bar + Collapsible Photo Strip */}
@@ -2044,13 +2152,6 @@ export function MapView({
                     ))}
                   </div>
                   <div className="h-4 w-px bg-line-strong" />
-                  <IconButton
-                    label={t("map.trailFollow")}
-                    active={followCamera}
-                    onClick={() => setFollowCamera((v) => !v)}
-                  >
-                    <LocateFixed size={14} />
-                  </IconButton>
                   <IconButton
                     label={t("map.trailPins")}
                     active={showTrailPins}

@@ -152,6 +152,28 @@ fn found_file(
 
 /// Bytes read from the start of an image for its metadata; enough for nearly every camera file.
 const HEAD_BYTES: u64 = 256 * 1024;
+/// Prefix size hashed for every file during initial scan so exact-duplicate pre-filtering needs
+/// zero disk reads later.
+pub const HEAD_HASH_BYTES: usize = 64 * 1024;
+
+/// Hex-encoded SHA-256 digest of an in-memory byte slice.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+/// Read the first 64 KB of a file and return `(head_hash, full_sha256_if_complete)`.
+/// When the file is `<= 64 KB`, both digests are identical and computed in a single read.
+pub fn compute_head_hash(path: &Path) -> Option<(String, Option<String>)> {
+    let file = File::open(path).ok()?;
+    let mut buf = Vec::with_capacity((HEAD_HASH_BYTES + 1).min(65_537));
+    file.take((HEAD_HASH_BYTES + 1) as u64).read_to_end(&mut buf).ok()?;
+    if buf.is_empty() {
+        return None;
+    }
+    let head = sha256_hex(&buf[..buf.len().min(HEAD_HASH_BYTES)]);
+    let full = (buf.len() <= HEAD_HASH_BYTES).then(|| head.clone());
+    Some((head, full))
+}
 
 fn read_head(path: &Path, max: u64) -> std::io::Result<Vec<u8>> {
     let file = File::open(path)?;
@@ -645,11 +667,26 @@ pub fn read_metadata(file: &PendingFile, custom_ffmpeg: Option<&str>) -> std::io
 
     if file.media_type == "image" {
         let head = read_head(path, HEAD_BYTES)?;
+        if !head.is_empty() {
+            let prefix_len = head.len().min(HEAD_HASH_BYTES);
+            let head_hash = sha256_hex(&head[..prefix_len]);
+            // If `read_to_end` finished strictly before `HEAD_BYTES`, we hold 100% of the file in RAM:
+            // record full `sha256` right now with zero extra disk I/O.
+            if (head.len() as u64) < HEAD_BYTES {
+                out.sha256 = Some(if head.len() <= HEAD_HASH_BYTES {
+                    head_hash.clone()
+                } else {
+                    sha256_hex(&head)
+                });
+            }
+            out.head_hash = Some(head_hash);
+        }
         let mut raw = if file.format == "raw" { RawFile::open(path) } else { None };
         let exif = match &raw {
             Some(raw) => raw.exif(),
             None => read_exif(path, &file.format, &head),
         };
+        out.exif_json = Some(crate::exif_info::serialize_photo_info(exif.as_ref()));
         let info = exif.map(|e| parse_exif(&e)).unwrap_or_default();
         if let Some(raw) = &mut raw {
             if let Some((w, h)) = raw.upright_size() {
@@ -677,7 +714,15 @@ pub fn read_metadata(file: &PendingFile, custom_ffmpeg: Option<&str>) -> std::io
         out.gps_lat = info.gps_lat;
         out.gps_lon = info.gps_lon;
     } else if file.media_type == "audio" {
-        File::open(path)?;
+        let head = read_head(path, (HEAD_HASH_BYTES + 1) as u64)?;
+        if !head.is_empty() {
+            let h = sha256_hex(&head[..head.len().min(HEAD_HASH_BYTES)]);
+            if head.len() <= HEAD_HASH_BYTES {
+                out.sha256 = Some(h.clone());
+            }
+            out.head_hash = Some(h);
+        }
+        out.exif_json = Some(String::new());
         let vm = probe_video(path, custom_ffmpeg);
         out.duration_ms = vm.duration_ms;
         out.audio_codec = vm.audio_codec;
@@ -707,7 +752,15 @@ pub fn read_metadata(file: &PendingFile, custom_ffmpeg: Option<&str>) -> std::io
         out.category = String::new();
         return Ok(out);
     } else {
-        File::open(path)?;
+        let head = read_head(path, (HEAD_HASH_BYTES + 1) as u64)?;
+        if !head.is_empty() {
+            let h = sha256_hex(&head[..head.len().min(HEAD_HASH_BYTES)]);
+            if head.len() <= HEAD_HASH_BYTES {
+                out.sha256 = Some(h.clone());
+            }
+            out.head_hash = Some(h);
+        }
+        out.exif_json = Some(String::new());
         let vm = probe_video(path, custom_ffmpeg);
         out.width = vm.width;
         out.height = vm.height;

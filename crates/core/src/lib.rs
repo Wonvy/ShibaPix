@@ -44,7 +44,8 @@ use shibapix_faces::{
     embedder_path, recluster_auto_faces,
 };
 use shibapix_media::thumbs::{
-    ThumbSize, decode_image_any, ensure_preview, ensure_thumbnail, save_face_crop, thumb_path,
+    ThumbSize, decode_image_any, ensure_preview, ensure_thumbnail, ensure_thumbnail_with_facts,
+    save_face_crop, thumb_path,
 };
 use shibapix_media::video;
 use shibapix_store::{Store, StoreError};
@@ -468,29 +469,50 @@ impl Core {
             (item, ff)
         };
 
-        let out_path = ensure_thumbnail(
-            &cache_dir,
-            &item.id,
-            Path::new(&item.abs_path),
-            &item.media_type,
-            &item.format,
-            size,
-            custom_ffmpeg.as_deref(),
-        )
-        .map_err(|e| CoreError::Internal(e.to_string()))?;
-
-        if !item.thumb_ready && matches!(size, ThumbSize::Sm) {
-            let update = indexer::thumb_update_with_fallback(
+        let out_path = if matches!(size, ThumbSize::Sm) && !item.thumb_ready {
+            // Single-pass decode: reads the original file ONCE to generate the `Sm` thumbnail AND
+            // extract sha256, dhash, colors, text density, and chat-screenshot signals in memory.
+            let (ok, facts) = ensure_thumbnail_with_facts(
                 &cache_dir,
                 &item.id,
+                Path::new(&item.abs_path),
                 &item.media_type,
-                Some(&out_path),
-                Some(Path::new(&item.abs_path)),
                 &item.format,
+                item.width,
+                item.height,
+                item.sha256.as_deref().unwrap_or("").is_empty(),
                 custom_ffmpeg.as_deref(),
             );
+            if !ok {
+                return Err(CoreError::Internal(format!(
+                    "Could not generate thumbnail for {}",
+                    item.file_name
+                )));
+            }
+            let update = shibapix_store::ThumbUpdate {
+                id: item.id.clone(),
+                ok: true,
+                dhash: facts.dhash,
+                sha256: facts.sha256,
+                chat_confidence: facts.chat_confidence.as_u8(),
+                text_score: (item.media_type == "image").then_some(facts.text_score),
+                color_palette: facts.color_palette,
+                color_buckets: facts.color_buckets,
+            };
             let _ = self.store.lock().unwrap().apply_thumbs(&[update]);
-        }
+            thumb_path(&cache_dir, &item.id, ThumbSize::Sm)
+        } else {
+            ensure_thumbnail(
+                &cache_dir,
+                &item.id,
+                Path::new(&item.abs_path),
+                &item.media_type,
+                &item.format,
+                size,
+                custom_ffmpeg.as_deref(),
+            )
+            .map_err(|e| CoreError::Internal(e.to_string()))?
+        };
 
         let raw = std::fs::read(&out_path)?;
         let arc = Arc::new(raw);

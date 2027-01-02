@@ -231,13 +231,35 @@ impl Core {
             }
             "media.exif" => {
                 let id = req_str(&params, "id")?;
-                let item = self.reader.lock().unwrap().get_media(&id)?;
-                let info = tokio::task::spawn_blocking(move || {
-                    shibapix_media::exif_info::read_photo_info(std::path::Path::new(&item.abs_path), &item.format)
-                })
-                .await
-                .map_err(|e| CoreError::Internal(e.to_string()))?
-                .map_err(|e| CoreError::Internal(e.to_string()))?;
+                let info = self
+                    .in_background(move |core| {
+                        let (cached, item) = {
+                            let store = core.reader.lock().unwrap();
+                            let cached = store.get_exif_json(&id)?;
+                            if let Some(json) = cached {
+                                if json.is_empty() {
+                                    return Ok(shibapix_media::exif_info::PhotoInfo::default());
+                                }
+                                if let Ok(parsed) =
+                                    serde_json::from_str::<shibapix_media::exif_info::PhotoInfo>(&json)
+                                {
+                                    return Ok(parsed);
+                                }
+                            }
+                            (None::<String>, store.get_media(&id)?)
+                        };
+                        let _ = cached;
+                        // Legacy row indexed before EXIF caching: read once from disk and cache in SQLite.
+                        let info = shibapix_media::exif_info::read_photo_info(
+                            std::path::Path::new(&item.abs_path),
+                            &item.format,
+                        )
+                        .map_err(|e| CoreError::Internal(e.to_string()))?;
+                        let serialized = serde_json::to_string(&info).unwrap_or_default();
+                        let _ = core.store.lock().unwrap().set_exif_json(&item.id, &serialized);
+                        Ok(info)
+                    })
+                    .await?;
                 Ok(serde_json::to_value(info)?)
             }
             "media.get" => {
@@ -1146,9 +1168,14 @@ impl Core {
                     .unwrap_or(6) as u32;
                 let core = Arc::clone(self);
                 let groups = tokio::task::spawn_blocking(move || -> Result<_> {
-                    let mut items = core.reader.lock().unwrap().list_media_for_dedup()?;
-                    let hashes = shibapix_media::dedup::hash_duplicate_candidates(&mut items);
-                    core.store.lock().unwrap().set_sha256(&hashes)?;
+                    // Instant index-backed check: only hashes any unhashed `(size_bytes, head_hash)`
+                    // collision candidates (0 disk reads once initial scan & warm-up finished), and
+                    // backfills any missing image `dhash` strictly from local SSD thumbnails.
+                    core.prehash_duplicate_candidates(false)?;
+                    if max_hamming > 0 {
+                        let _ = core.backfill_cached_dhashes();
+                    }
+                    let items = core.reader.lock().unwrap().list_media_for_dedup()?;
                     Ok(shibapix_media::dedup::find_duplicates(&items, max_hamming))
                 })
                 .await

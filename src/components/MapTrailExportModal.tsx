@@ -1,4 +1,4 @@
-import { CheckCircle2, Clapperboard, Download, Film, FolderOpen, Sparkles, TriangleAlert } from "lucide-react";
+import { CheckCircle2, Download, Film, FolderOpen, Navigation, Sparkles, TriangleAlert } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type MapTileProvider } from "../lib/api";
 import {
@@ -59,7 +59,7 @@ export function MapTrailExportModal({
   trajectory,
   initialOverlapMode,
   initialAspect = "16:9",
-  initialCinematic = true,
+  initialCinematic = false,
   provider,
   overlayProvider,
   maxZoom,
@@ -389,7 +389,7 @@ export function MapTrailExportModal({
                   </span>
                   {cinematicCamera && (
                     <span className="inline-flex items-center gap-1 rounded-full bg-accent-soft px-2 py-0.5 text-[10px] font-semibold text-accent">
-                      <Clapperboard size={10} /> {t("map.cinematicShort")}
+                      <Navigation size={10} /> {t("map.cinematicShort")}
                     </span>
                   )}
                   {showOutro && (

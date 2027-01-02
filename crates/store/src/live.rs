@@ -138,9 +138,33 @@ impl Store {
         Ok(self.conn.query_row("SELECT live FROM media_items WHERE id = ?1", params![media_id], |r| r.get(0))?)
     }
 
+    /// Returns `(live_kind, live_checked)` so callers skip disk reads for photos already scanned.
+    pub fn live_status(&self, media_id: &str) -> Result<(i64, bool)> {
+        Ok(self.conn.query_row(
+            "SELECT live, live_checked FROM media_items WHERE id = ?1",
+            params![media_id],
+            |r| Ok((r.get(0)?, r.get::<_, i32>(1)? != 0)),
+        )?)
+    }
+
     pub fn set_live_embedded(&self, media_id: &str) -> Result<()> {
-        self.conn.execute("UPDATE media_items SET live = ?2 WHERE id = ?1", params![media_id, LIVE_EMBEDDED])?;
+        self.conn.execute(
+            "UPDATE media_items SET live = ?2, live_checked = 1 WHERE id = ?1",
+            params![media_id, LIVE_EMBEDDED],
+        )?;
         Ok(())
+    }
+
+    pub fn mark_live_checked(&self, media_id: &str, embedded: bool) -> Result<()> {
+        if embedded {
+            self.set_live_embedded(media_id)
+        } else {
+            self.conn.execute(
+                "UPDATE media_items SET live_checked = 1 WHERE id = ?1",
+                params![media_id],
+            )?;
+            Ok(())
+        }
     }
 }
 

@@ -21,27 +21,34 @@ impl Core {
         Ok((items, count))
     }
 
-    /// Whether a photo has a clip. Files read by older versions are checked here for one inside them.
+    /// Whether a photo has a clip. Files already scanned during initial indexing answer directly
+    /// from SQLite with zero disk I/O; legacy pre-upgrade JPEGs are checked at most once and cached.
     pub fn check_live(&self, id: &str) -> Result<bool> {
-        let (live, item) = {
+        let (live, live_checked, item) = {
             let store = self.reader.lock().unwrap();
-            (store.live_kind(id)?, store.get_media(id)?)
+            let (live, checked) = store.live_status(id)?;
+            if live != 0 {
+                return Ok(true);
+            }
+            if checked {
+                return Ok(false);
+            }
+            (live, checked, store.get_media(id)?)
         };
-        if live != 0 {
-            return Ok(true);
-        }
-        if item.format == "jpeg" {
+        let _ = (live, live_checked);
+        let found = if item.format == "jpeg" {
             use std::io::Read;
             let mut head = Vec::new();
             std::fs::File::open(&item.abs_path)?.take(HEAD).read_to_end(&mut head)?;
-            let found = says_motion_photo(&head);
-            if found {
-                self.store.lock().unwrap().set_live_embedded(id)?;
-                self.emit(Event::LibraryChanged);
-                return Ok(true);
-            }
+            says_motion_photo(&head)
+        } else {
+            false
+        };
+        self.store.lock().unwrap().mark_live_checked(id, found)?;
+        if found {
+            self.emit(Event::LibraryChanged);
         }
-        Ok(false)
+        Ok(found)
     }
 
     /// The clip of a photo as a file. `converted` asks for one that plays everywhere.

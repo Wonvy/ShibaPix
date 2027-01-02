@@ -675,7 +675,9 @@ impl Store {
         tx.execute(
             "UPDATE media_items SET rel_path = ?2, abs_path = ?3, file_name = ?4, format = ?5, mime_type = ?6,
                 size_bytes = ?7, modified_at = ?8, indexed = 0, thumb_ready = 0, thumb_attempts = 0, sha256 = NULL,
-                dhash = NULL, compressed_path = NULL, compressed_size = NULL, original_cleaned = 0
+                head_hash = NULL, dhash = NULL, exif_json = NULL, live_checked = 0, text_score = NULL,
+                color_palette = NULL, color_buckets = NULL,
+                compressed_path = NULL, compressed_size = NULL, original_cleaned = 0
              WHERE id = ?1",
             params![id, file.rel_path, file.abs_path, file.file_name, file.format, file.mime_type, file.size_bytes, file.modified_at],
         )?;

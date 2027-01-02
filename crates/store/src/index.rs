@@ -33,10 +33,12 @@ pub struct PendingFile {
     pub abs_path: String,
     pub media_type: String,
     pub format: String,
+    pub size_bytes: i64,
     pub width: i32,
     pub height: i32,
     pub modified_at: i64,
     pub category: String,
+    pub has_sha256: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -62,13 +64,21 @@ pub struct MetaUpdate {
     pub category: String,
     /// The picture file has a clip inside.
     pub embedded_clip: bool,
+    /// SHA-256 hex digest of the first 64 KB (computed for free during metadata read).
+    pub head_hash: Option<String>,
+    /// Full-file SHA-256 hex digest when the entire file already fit in the metadata read buffer.
+    pub sha256: Option<String>,
+    /// Cached serialized `PhotoInfo` JSON (`""` when confirmed to have no EXIF).
+    pub exif_json: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ThumbUpdate {
     pub id: String,
     pub ok: bool,
     pub dhash: Option<String>,
+    /// Full-file SHA-256 computed in-memory while decoding the image (zero extra disk I/O).
+    pub sha256: Option<String>,
     /// 0 = none, 1 = likely chat screenshot (applies to known screenshots),
     /// 2 = strong conversation layout (also applies to vertical non-camera images & chat_media).
     pub chat_confidence: u8,
@@ -127,6 +137,9 @@ impl Store {
             ("text_score", "text_score INTEGER"),
             ("color_palette", "color_palette TEXT"),
             ("color_buckets", "color_buckets INTEGER"),
+            ("head_hash", "head_hash TEXT"),
+            ("exif_json", "exif_json TEXT"),
+            ("live_checked", "live_checked INTEGER NOT NULL DEFAULT 0"),
         ] {
             if !cols.contains(name) {
                 self.conn.execute(&format!("ALTER TABLE media_items ADD COLUMN {ddl}"), [])?;
@@ -157,7 +170,8 @@ impl Store {
              CREATE INDEX IF NOT EXISTS idx_media_unthumbed ON media_items(taken_at DESC) WHERE thumb_ready = 0;
              CREATE INDEX IF NOT EXISTS idx_media_location ON media_items(location_name) WHERE location_name IS NOT NULL;
              CREATE INDEX IF NOT EXISTS idx_media_text_score ON media_items(deleted, text_score);
-             CREATE INDEX IF NOT EXISTS idx_media_color_buckets ON media_items(deleted, color_buckets);",
+             CREATE INDEX IF NOT EXISTS idx_media_color_buckets ON media_items(deleted, color_buckets);
+             CREATE INDEX IF NOT EXISTS idx_media_size_head ON media_items(deleted, size_bytes, head_hash) WHERE size_bytes > 0;",
         )?;
         Ok(())
     }
@@ -182,7 +196,10 @@ impl Store {
                     pets_scanned = CASE WHEN {SAME} THEN pets_scanned ELSE 0 END,
                     semantic_scanned = CASE WHEN {SAME} THEN semantic_scanned ELSE 0 END,
                     sha256 = CASE WHEN {SAME} THEN sha256 END,
+                    head_hash = CASE WHEN {SAME} THEN head_hash END,
                     dhash = CASE WHEN {SAME} THEN dhash END,
+                    exif_json = CASE WHEN {SAME} THEN exif_json END,
+                    live_checked = CASE WHEN {SAME} THEN live_checked ELSE 0 END,
                     text_score = CASE WHEN {SAME} THEN text_score END,
                     color_palette = CASE WHEN {SAME} THEN color_palette END,
                     color_buckets = CASE WHEN {SAME} THEN color_buckets END,
@@ -241,8 +258,9 @@ impl Store {
 
     fn pending_query(&self, tail: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<PendingFile>> {
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT m.rowid, m.id, m.rel_path, m.abs_path, m.media_type, m.format, m.width, m.height,
-                    m.modified_at, COALESCE(m.category, '')
+            "SELECT m.rowid, m.id, m.rel_path, m.abs_path, m.media_type, m.format, m.size_bytes,
+                    m.width, m.height, m.modified_at, COALESCE(m.category, ''),
+                    (m.sha256 IS NOT NULL AND m.sha256 <> '')
              FROM media_items m WHERE m.deleted = 0 AND {tail}"
         ))?;
         let rows = stmt.query_map(args, |r| {
@@ -253,10 +271,12 @@ impl Store {
                 abs_path: r.get(3)?,
                 media_type: r.get(4)?,
                 format: r.get(5)?,
-                width: r.get(6)?,
-                height: r.get(7)?,
-                modified_at: r.get(8)?,
-                category: r.get(9)?,
+                size_bytes: r.get(6)?,
+                width: r.get(7)?,
+                height: r.get(8)?,
+                modified_at: r.get(9)?,
+                category: r.get(10)?,
+                has_sha256: r.get::<_, i32>(11)? != 0,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -342,6 +362,10 @@ impl Store {
                     video_codec = ?15, audio_codec = ?16, bitrate = ?17,
                     category = CASE WHEN category = 'chat_screenshot' AND ?18 = 'screenshot' THEN category ELSE ?18 END,
                     live = CASE WHEN ?19 THEN 2 WHEN live = 2 THEN 0 ELSE live END,
+                    live_checked = 1,
+                    head_hash = COALESCE(?21, head_hash),
+                    sha256 = COALESCE(?22, sha256),
+                    exif_json = COALESCE(?23, exif_json),
                     indexed = 1
                  WHERE id = ?1",
             )?;
@@ -349,7 +373,8 @@ impl Store {
                 stmt.execute(params![
                     u.id, u.width, u.height, u.duration_ms, u.taken_at, u.camera_make, u.camera_model,
                     u.lens_model, u.iso, u.aperture, u.shutter_speed, u.focal_length, u.gps_lat, u.gps_lon,
-                    u.video_codec, u.audio_codec, u.bitrate, u.category, u.embedded_clip, u.location_name
+                    u.video_codec, u.audio_codec, u.bitrate, u.category, u.embedded_clip, u.location_name,
+                    u.head_hash, u.sha256, u.exif_json
                 ])?;
             }
         }
@@ -367,7 +392,8 @@ impl Store {
                     "UPDATE media_items SET thumb_ready = 1, dhash = COALESCE(?2, dhash),
                         text_score = COALESCE(?3, text_score),
                         color_palette = COALESCE(?4, color_palette),
-                        color_buckets = COALESCE(?5, color_buckets)
+                        color_buckets = COALESCE(?5, color_buckets),
+                        sha256 = COALESCE(?6, sha256)
                      WHERE id = ?1",
                 )?
                 .execute(params![
@@ -375,7 +401,8 @@ impl Store {
                     u.dhash,
                     u.text_score.map(i32::from),
                     u.color_palette,
-                    u.color_buckets
+                    u.color_buckets,
+                    u.sha256,
                 ])?;
             } else {
                 tx.prepare_cached("UPDATE media_items SET thumb_attempts = thumb_attempts + 1 WHERE id = ?1")?
@@ -415,11 +442,133 @@ impl Store {
     }
 
     pub fn set_sha256(&self, hashes: &[(String, String)]) -> Result<()> {
+        if hashes.is_empty() {
+            return Ok(());
+        }
         let tx = self.conn.unchecked_transaction()?;
         for (id, sha) in hashes {
             tx.prepare_cached("UPDATE media_items SET sha256 = ?2 WHERE id = ?1")?.execute(params![id, sha])?;
         }
         tx.commit()?;
+        Ok(())
+    }
+
+    pub fn set_head_hashes(&self, hashes: &[(String, String, Option<String>)]) -> Result<()> {
+        if hashes.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        for (id, head, full_sha) in hashes {
+            tx.prepare_cached(
+                "UPDATE media_items SET head_hash = ?2, sha256 = COALESCE(?3, sha256) WHERE id = ?1",
+            )?
+            .execute(params![id, head, full_sha])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Active non-R2 files sharing `size_bytes` with at least one other active file that do not yet
+    /// have a cached 64 KB `head_hash` (e.g. legacy rows created before single-pass prefix hashing).
+    pub fn list_missing_head_hash_candidates(&self) -> Result<Vec<(String, String, i64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT m.id, m.abs_path, m.size_bytes
+             FROM media_items m
+             JOIN storages s ON s.id = m.storage_id
+             WHERE m.deleted = 0
+               AND m.live_of IS NULL
+               AND s.kind <> 'r2'
+               AND m.size_bytes > 0
+               AND m.head_hash IS NULL
+               AND m.sha256 IS NULL
+               AND m.size_bytes IN (
+                   SELECT size_bytes
+                   FROM media_items
+                   WHERE deleted = 0 AND live_of IS NULL AND size_bytes > 0
+                   GROUP BY size_bytes
+                   HAVING COUNT(*) > 1
+               )",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Active non-R2 files sharing an identical `(size_bytes, head_hash)` with at least one other
+    /// file in the library whose full `sha256` has not been stored yet.
+    ///
+    /// When `defer_unthumbed_standard_images` is true, standard images still queued for Stage 3
+    /// thumbnail warm-up are skipped because warm-up will read them once into memory and compute
+    /// `sha256` for free without an extra disk read.
+    pub fn list_missing_sha256_candidates(&self, defer_unthumbed_standard_images: bool) -> Result<Vec<(String, String)>> {
+        let defer_clause = if defer_unthumbed_standard_images {
+            "AND NOT (m.media_type = 'image' AND m.format NOT IN ('heic', 'raw') AND m.thumb_ready = 0 AND m.thumb_attempts < ?1)"
+        } else {
+            ""
+        };
+        let sql = format!(
+            "WITH dup_keys AS (
+                 SELECT size_bytes, head_hash
+                 FROM media_items
+                 WHERE deleted = 0 AND live_of IS NULL AND size_bytes > 0 AND head_hash IS NOT NULL
+                 GROUP BY size_bytes, head_hash
+                 HAVING COUNT(*) > 1
+             )
+             SELECT m.id, m.abs_path
+             FROM media_items m
+             JOIN storages s ON s.id = m.storage_id
+             JOIN dup_keys d ON d.size_bytes = m.size_bytes AND d.head_hash = m.head_hash
+             WHERE m.deleted = 0
+               AND m.live_of IS NULL
+               AND s.kind <> 'r2'
+               AND m.sha256 IS NULL
+               {defer_clause}"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = if defer_unthumbed_standard_images {
+            stmt.query_map(params![MAX_THUMB_ATTEMPTS], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?
+        } else {
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        Ok(rows)
+    }
+
+    /// Cached-thumbnail images whose `dhash` is still NULL (for zero-HDD-read backfill from SSD).
+    pub fn list_missing_dhash_cached_images(&self, limit: i64) -> Result<Vec<ChatCandidate>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, abs_path, format, width, height
+             FROM media_items
+             WHERE deleted = 0 AND live_of IS NULL AND media_type = 'image'
+               AND thumb_ready = 1 AND dhash IS NULL
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit], |r| {
+            Ok(ChatCandidate {
+                id: r.get(0)?,
+                abs_path: r.get(1)?,
+                format: r.get(2)?,
+                width: r.get(3)?,
+                height: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Cached full shooting EXIF JSON (`None` = not yet cached; `Some("")` = no EXIF in file).
+    pub fn get_exif_json(&self, media_id: &str) -> Result<Option<String>> {
+        Ok(self.conn.query_row(
+            "SELECT exif_json FROM media_items WHERE id = ?1",
+            params![media_id],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn set_exif_json(&self, media_id: &str, json: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE media_items SET exif_json = ?2 WHERE id = ?1",
+            params![media_id, json],
+        )?;
         Ok(())
     }
 
@@ -632,7 +781,7 @@ mod tests {
             .unwrap();
         assert_eq!(s.list_pending_files(&sid, 0, 10).unwrap().len(), 1, "a restart only sees what is left");
 
-        let thumb = |ok| ThumbUpdate { id: "id1-10".into(), ok, dhash: Some("ff".into()), chat_confidence: 0, text_score: Some(10), color_palette: Some("#1e88e5,#ffffff".into()), color_buckets: Some((1 << 5) | (1 << 9)) };
+        let thumb = |ok| ThumbUpdate { id: "id1-10".into(), ok, dhash: Some("ff".into()), sha256: Some("abc".into()), chat_confidence: 0, text_score: Some(10), color_palette: Some("#1e88e5,#ffffff".into()), color_buckets: Some((1 << 5) | (1 << 9)) };
         s.apply_thumbs(&[thumb(true)]).unwrap();
         s.set_favorite(&["id1-10".into()], true).unwrap();
         s.set_rating(&["id1-10".into()], 4).unwrap();
@@ -653,9 +802,11 @@ mod tests {
         let raw = FoundFile { format: "raw", ..found(2, 10) };
         s.index_files(&sid, &[found(1, 10), raw], 1).unwrap();
         let read = |id: &str| MetaUpdate { id: id.into(), taken_at: 5, ..Default::default() };
-        let failed = ThumbUpdate { id: "id2-10".into(), ok: false, dhash: None, chat_confidence: 0, text_score: None, color_palette: None, color_buckets: None };
+        let failed = ThumbUpdate { id: "id2-10".into(), ok: false, ..Default::default() };
         s.apply_metadata(&[read("id1-10"), read("id2-10")]).unwrap();
-        (0..MAX_THUMB_ATTEMPTS).for_each(|_| drop(s.apply_thumbs(std::slice::from_ref(&failed)).unwrap()));
+        for _ in 0..MAX_THUMB_ATTEMPTS {
+            let _ = s.apply_thumbs(std::slice::from_ref(&failed)).unwrap();
+        }
         s.migrate_index_columns().unwrap();
         assert_eq!(s.count_pending_files(&sid).unwrap(), 0, "nothing to do for a library of this version");
 
@@ -672,7 +823,7 @@ mod tests {
         s.index_files(&sid, &[found(1, 10)], 1).unwrap();
         for _ in 0..MAX_THUMB_ATTEMPTS {
             assert_eq!(s.list_thumb_work(&sid, 10).unwrap().len(), 1);
-            s.apply_thumbs(&[ThumbUpdate { id: "id1-10".into(), ok: false, dhash: None, chat_confidence: 0, text_score: None, color_palette: None, color_buckets: None }])
+            s.apply_thumbs(&[ThumbUpdate { id: "id1-10".into(), ok: false, ..Default::default() }])
                 .unwrap();
         }
         assert!(s.list_thumb_work(&sid, 10).unwrap().is_empty());
@@ -741,9 +892,9 @@ mod tests {
 
         // Confidence 1 promotes only known screenshots, not chat_media or uncategorized.
         s.apply_thumbs(&[
-            ThumbUpdate { id: "id1-10".into(), ok: true, dhash: None, chat_confidence: 1, text_score: Some(60), color_palette: Some("#95ec69,#ededed".into()), color_buckets: Some((1 << 3) | (1 << 9)) },
-            ThumbUpdate { id: "id2-10".into(), ok: true, dhash: None, chat_confidence: 1, text_score: Some(5), color_palette: Some("#e53935,#ffffff".into()), color_buckets: Some((1 << 0) | (1 << 9)) },
-            ThumbUpdate { id: "id3-10".into(), ok: true, dhash: None, chat_confidence: 1, text_score: Some(30), color_palette: Some("#1e88e5".into()), color_buckets: Some(1 << 5) },
+            ThumbUpdate { id: "id1-10".into(), ok: true, chat_confidence: 1, text_score: Some(60), color_palette: Some("#95ec69,#ededed".into()), color_buckets: Some((1 << 3) | (1 << 9)), ..Default::default() },
+            ThumbUpdate { id: "id2-10".into(), ok: true, chat_confidence: 1, text_score: Some(5), color_palette: Some("#e53935,#ffffff".into()), color_buckets: Some((1 << 0) | (1 << 9)), ..Default::default() },
+            ThumbUpdate { id: "id3-10".into(), ok: true, chat_confidence: 1, text_score: Some(30), color_palette: Some("#1e88e5".into()), color_buckets: Some(1 << 5), ..Default::default() },
         ]).unwrap();
         let count_chat = || {
             let f = MediaFilter { category: Some(CATEGORY_CHAT_SCREENSHOT.into()), ..Default::default() };
@@ -753,10 +904,10 @@ mod tests {
 
         // Confidence 2 promotes chat_media + vertical non-camera images, never camera or landscape.
         s.apply_thumbs(&[
-            ThumbUpdate { id: "id2-10".into(), ok: true, dhash: None, chat_confidence: 2, text_score: Some(5), color_palette: None, color_buckets: None },
-            ThumbUpdate { id: "id3-10".into(), ok: true, dhash: None, chat_confidence: 2, text_score: Some(30), color_palette: None, color_buckets: None },
-            ThumbUpdate { id: "id4-10".into(), ok: true, dhash: None, chat_confidence: 2, text_score: Some(0), color_palette: None, color_buckets: None },
-            ThumbUpdate { id: "id5-10".into(), ok: true, dhash: None, chat_confidence: 2, text_score: Some(0), color_palette: None, color_buckets: None },
+            ThumbUpdate { id: "id2-10".into(), ok: true, chat_confidence: 2, text_score: Some(5), ..Default::default() },
+            ThumbUpdate { id: "id3-10".into(), ok: true, chat_confidence: 2, text_score: Some(30), ..Default::default() },
+            ThumbUpdate { id: "id4-10".into(), ok: true, chat_confidence: 2, text_score: Some(0), ..Default::default() },
+            ThumbUpdate { id: "id5-10".into(), ok: true, chat_confidence: 2, text_score: Some(0), ..Default::default() },
         ]).unwrap();
         assert_eq!(count_chat(), 3);
         assert_eq!(s.list_chat_candidates().unwrap().len(), 0);

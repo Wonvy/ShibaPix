@@ -5,11 +5,11 @@ use std::io::Read;
 use std::path::Path;
 
 use exif::{Context, In, Tag, Value};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::scanner::read_exif;
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PhotoInfo {
     pub iso: Option<u32>,
     pub f_number: Option<f64>,
@@ -29,9 +29,9 @@ pub struct PhotoInfo {
     pub tags: Vec<TagEntry>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TagEntry {
-    pub group: &'static str,
+    pub group: String,
     pub name: String,
     pub value: String,
 }
@@ -41,10 +41,35 @@ const MAX_TAG_CHARS: usize = 120;
 pub fn read_photo_info(path: &Path, format: &str) -> std::io::Result<PhotoInfo> {
     let mut head = Vec::new();
     File::open(path)?.take(256 * 1024).read_to_end(&mut head)?;
-    Ok(read_exif(path, format, &head).map(|e| describe(&e)).unwrap_or_default())
+    Ok(read_exif(path, format, &head).map(|e| describe_exif(&e)).unwrap_or_default())
 }
 
-fn describe(exif: &exif::Exif) -> PhotoInfo {
+/// Serialize shooting info from an already-parsed EXIF container for SQLite caching.
+/// Returns `""` when the file carries no readable EXIF fields.
+pub fn serialize_photo_info(exif: Option<&exif::Exif>) -> String {
+    let Some(exif) = exif else {
+        return String::new();
+    };
+    let info = describe_exif(exif);
+    let has_any = info.iso.is_some()
+        || info.f_number.is_some()
+        || info.exposure_time.is_some()
+        || info.exposure_bias.is_some()
+        || info.focal_length.is_some()
+        || info.focal_length_35mm.is_some()
+        || info.exposure_program.is_some()
+        || info.metering_mode.is_some()
+        || info.white_balance.is_some()
+        || info.flash_fired.is_some()
+        || info.color_space.is_some()
+        || !info.tags.is_empty();
+    if !has_any {
+        return String::new();
+    }
+    serde_json::to_string(&info).unwrap_or_default()
+}
+
+pub(crate) fn describe_exif(exif: &exif::Exif) -> PhotoInfo {
     let uint = |tag| exif.get_field(tag, In::PRIMARY).and_then(|f| f.value.get_uint(0));
     let real = |tag| {
         let value = match &exif.get_field(tag, In::PRIMARY)?.value {
@@ -87,7 +112,8 @@ fn describe(exif: &exif::Exif) -> PhotoInfo {
                 Context::Gps => "gps",
                 Context::Exif => "exif",
                 _ => "image",
-            },
+            }
+            .to_string(),
             name: field.tag.to_string(),
             value: value.chars().take(MAX_TAG_CHARS).collect(),
         });

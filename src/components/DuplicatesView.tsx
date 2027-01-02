@@ -80,19 +80,29 @@ export function DuplicatesView({ onRefreshLibrary }: DuplicatesViewProps) {
     return () => window.removeEventListener("keydown", onKey);
   }, [preview, allItems, selected, stepPreview, t]);
 
-  const runScan = async () => {
+  const scanSeqRef = useRef(0);
+
+  const runScan = useCallback(async (hamming: number) => {
+    const seq = ++scanSeqRef.current;
     setScanning(true);
     setSelected([]);
     try {
-      const res = await api.scanDuplicates(maxHamming);
+      const res = await api.scanDuplicates(hamming);
+      if (scanSeqRef.current !== seq) return;
       setGroups(res);
       setScannedOnce(true);
     } catch (err) {
-      toast(String(err), "error");
+      if (scanSeqRef.current === seq) toast(String(err), "error");
     } finally {
-      setScanning(false);
+      if (scanSeqRef.current === seq) setScanning(false);
     }
-  };
+  }, []);
+
+  // Duplicate hashes & dHash are pre-computed during initial scan, so results load straight from
+  // SQLite without re-scanning the disk when opening this view or changing sensitivity.
+  useEffect(() => {
+    void runScan(maxHamming);
+  }, [maxHamming, runScan]);
 
   const keepBestAll = () => {
     const rest: string[] = [];
@@ -112,7 +122,7 @@ export function DuplicatesView({ onRefreshLibrary }: DuplicatesViewProps) {
       toast(t("delete.doneTrash", { n: res.succeeded }));
       setSelected([]);
       onRefreshLibrary();
-      await runScan();
+      await runScan(maxHamming);
     } catch (err) {
       toast(String(err), "error");
     }
@@ -133,7 +143,7 @@ export function DuplicatesView({ onRefreshLibrary }: DuplicatesViewProps) {
           <option value="6">Balanced (90%+)</option>
           <option value="10">Loose (84%+)</option>
         </Select>
-        <Button variant="primary" busy={scanning} onClick={() => void runScan()}>
+        <Button variant="primary" busy={scanning} onClick={() => void runScan(maxHamming)}>
           <ScanSearch size={14} /> {t("dup.scan")}
         </Button>
       </PageHeader>

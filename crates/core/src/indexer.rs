@@ -162,6 +162,12 @@ impl Core {
             let changed = core.list_files(&storage)?;
             core.read_pending_metadata(&storage)?;
             core.store.lock().unwrap().pair_live_photos(&storage.id)?;
+            // Pre-hash exact-duplicate candidates (video/audio/HEIC/RAW/already-thumbed) whose
+            // (size_bytes, head_hash) matches another file; unthumbed standard images get hashed
+            // for free moments later in Stage 3 (`warm_thumbnails`) without a second disk read.
+            if let Err(e) = core.prehash_duplicate_candidates(true) {
+                tracing::warn!("Could not pre-hash duplicate candidates: {e}");
+            }
             core.store.lock().unwrap().update_storage_scanned(&storage.id)?;
             if let Err(e) = core.sync_folder(&storage.id, false) {
                 tracing::warn!("Could not save to {}: {e}", storage.root_path);
@@ -347,12 +353,14 @@ impl Core {
                                 &f.format,
                                 f.width,
                                 f.height,
+                                !f.has_sha256,
                                 ffmpeg.as_deref(),
                             );
                             ThumbUpdate {
                                 id: f.id.clone(),
                                 ok,
                                 dhash: facts.dhash,
+                                sha256: facts.sha256,
                                 chat_confidence: facts.chat_confidence.as_u8(),
                                 text_score: (f.media_type == "image" && ok).then_some(facts.text_score),
                                 color_palette: ok.then_some(facts.color_palette).flatten(),
@@ -371,7 +379,113 @@ impl Core {
             }
         }
         self.emit(Event::ThumbWarmProgress { processed, total, done: true });
+        // Finish hashing any remaining exact-duplicate candidates (e.g. videos, audio, HEIC/RAW,
+        // or images whose thumbnail decode failed) once thumbnail warm-up completes so future
+        // duplicate checks are instant SQLite lookups with zero disk reads.
+        if let Err(e) = self.prehash_duplicate_candidates(false) {
+            tracing::warn!("Could not finalize exact-duplicate hashes: {e}");
+        }
         Ok(made)
+    }
+
+    /// Hash ONLY files that can mathematically be exact duplicates (matching `size_bytes` and
+    /// 64 KB `head_hash` with at least one other file in SQLite) and persist the results to the
+    /// index so clicking Duplicates later reads zero bytes from disk.
+    pub fn prehash_duplicate_candidates(&self, defer_unthumbed_standard_images: bool) -> Result<usize> {
+        let worker_pool = pool(THUMB_THREADS)?;
+
+        // 1. Legacy fallback: backfill 64 KB `head_hash` only for rows sharing `size_bytes`
+        //    that were indexed before prefix hashing existed.
+        let missing_heads = self.bg_reader.lock().unwrap().list_missing_head_hash_candidates()?;
+        for chunk in missing_heads.chunks(64) {
+            let computed: Vec<(String, String, Option<String>)> = worker_pool.install(|| {
+                chunk
+                    .par_iter()
+                    .filter_map(|(id, abs_path, _)| {
+                        self.thumb_cache.yield_to_viewer();
+                        let (head, full) = shibapix_media::scanner::compute_head_hash(Path::new(abs_path))?;
+                        Some((id.clone(), head, full))
+                    })
+                    .collect()
+            });
+            if !computed.is_empty() {
+                self.store.lock().unwrap().set_head_hashes(&computed)?;
+            }
+        }
+
+        // 2. Full SHA-256 only for real `(size_bytes, head_hash)` collision groups.
+        let missing_sha = self
+            .bg_reader
+            .lock()
+            .unwrap()
+            .list_missing_sha256_candidates(defer_unthumbed_standard_images)?;
+        if missing_sha.is_empty() {
+            return Ok(0);
+        }
+        let mut hashed = 0usize;
+        for chunk in missing_sha.chunks(32) {
+            let computed: Vec<(String, String)> = worker_pool.install(|| {
+                chunk
+                    .par_iter()
+                    .filter_map(|(id, abs_path)| {
+                        self.thumb_cache.yield_to_viewer();
+                        let sha = shibapix_media::scanner::compute_sha256(Path::new(abs_path))?;
+                        Some((id.clone(), sha))
+                    })
+                    .collect()
+            });
+            if !computed.is_empty() {
+                hashed += computed.len();
+                self.store.lock().unwrap().set_sha256(&computed)?;
+            }
+        }
+        Ok(hashed)
+    }
+
+    /// Backfill missing `dhash` (plus colors/text facts) purely from local SSD `Sm` thumbnails
+    /// without ever opening the original HDD/NAS files.
+    pub fn backfill_cached_dhashes(&self) -> Result<usize> {
+        let cache_dir = self.cache_dir();
+        let worker_pool = pool(THUMB_THREADS)?;
+        let mut updated = 0usize;
+        loop {
+            let batch = self.bg_reader.lock().unwrap().list_missing_dhash_cached_images(200)?;
+            if batch.is_empty() {
+                break;
+            }
+            let updates: Vec<ThumbUpdate> = worker_pool.install(|| {
+                batch
+                    .par_iter()
+                    .filter_map(|m| {
+                        let thumb = thumb_path(&cache_dir, &m.id, ThumbSize::Sm);
+                        if !thumb.is_file() {
+                            return None;
+                        }
+                        let facts = shibapix_media::thumbs::read_thumb_facts(&thumb);
+                        facts.dhash.as_ref()?;
+                        Some(ThumbUpdate {
+                            id: m.id.clone(),
+                            ok: true,
+                            dhash: facts.dhash,
+                            sha256: None,
+                            chat_confidence: facts.chat_confidence.as_u8(),
+                            text_score: Some(facts.text_score),
+                            color_palette: facts.color_palette,
+                            color_buckets: facts.color_buckets,
+                        })
+                    })
+                    .collect()
+            });
+            if updates.is_empty() {
+                break;
+            }
+            updated += updates.len();
+            self.store.lock().unwrap().apply_thumbs(&updates)?;
+            if batch.len() < 200 {
+                break;
+            }
+        }
+        Ok(updated)
     }
 
     /// After start-up: finish what an earlier session left undone, without rescanning folders.
@@ -625,6 +739,7 @@ pub(crate) fn thumb_update_with_fallback(
         id: id.to_string(),
         ok: thumb.is_some(),
         dhash: facts.dhash,
+        sha256: facts.sha256,
         chat_confidence: facts.chat_confidence.as_u8(),
         text_score: (is_image && thumb.is_some()).then_some(facts.text_score),
         color_palette: thumb.is_some().then_some(facts.color_palette).flatten(),
@@ -692,5 +807,92 @@ mod tests {
         drop(turn);
         core.scan_storage(&storage.id).await.unwrap();
         assert_eq!(pending(), 0);
+    }
+
+    fn make_jpeg(w: u32, h: u32, seed: u8) -> Vec<u8> {
+        let img = image::RgbImage::from_fn(w, h, |x, y| {
+            image::Rgb([
+                ((x.wrapping_mul(3) + u32::from(seed)) % 256) as u8,
+                ((y.wrapping_mul(5) + u32::from(seed) * 2) % 256) as u8,
+                (((x ^ y).wrapping_add(u32::from(seed) * 7)) % 256) as u8,
+            ])
+        });
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Jpeg).unwrap();
+        out.into_inner()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn first_scan_caches_dedup_exif_and_live_so_later_checks_never_reread_disk() {
+        let (data, photos) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        // Create two identical large JPEGs (>256 KB so full SHA-256 is computed during Stage 3
+        // in-memory thumbnail decode rather than Stage 2's 256 KB head buffer).
+        let big_jpg = {
+            let mut b = make_jpeg(1600, 1200, 11);
+            // Pad trailing comment bytes if needed to exceed 256 KB while remaining valid JPEG.
+            if b.len() <= 270 * 1024 {
+                let extra = 275 * 1024 - b.len();
+                b.extend(std::iter::repeat_n(0x00u8, extra));
+            }
+            b
+        };
+        assert!(big_jpg.len() > 262_144);
+        let small_jpg = make_jpeg(320, 240, 29);
+        assert!(small_jpg.len() < 262_144);
+        // Two identical large MP4 files (>256 KB) plus one unique MP4 file.
+        let dup_vid = vec![0x42u8; 320 * 1024];
+        let uniq_vid = vec![0x77u8; 321 * 1024];
+
+        std::fs::write(photos.path().join("photo_a.jpg"), &big_jpg).unwrap();
+        std::fs::write(photos.path().join("photo_b.jpg"), &big_jpg).unwrap();
+        std::fs::write(photos.path().join("small_1.jpg"), &small_jpg).unwrap();
+        std::fs::write(photos.path().join("small_2.jpg"), &small_jpg).unwrap();
+        std::fs::write(photos.path().join("clip_a.mp4"), &dup_vid).unwrap();
+        std::fs::write(photos.path().join("clip_b.mp4"), &dup_vid).unwrap();
+        std::fs::write(photos.path().join("clip_uniq.mp4"), &uniq_vid).unwrap();
+
+        let (core, storage) = library(data.path(), photos.path());
+        core.scan_storage(&storage.id).await.unwrap();
+        core.warm_thumbnails().unwrap();
+
+        let items = core.reader.lock().unwrap().list_media(&Default::default()).unwrap();
+        assert_eq!(items.len(), 7);
+        // Images all got full SHA-256 + dHash during first scan & single-pass thumb warmup.
+        for img in items.iter().filter(|m| m.media_type == "image") {
+            assert!(img.sha256.is_some(), "missing sha256 for {}", img.file_name);
+            assert!(img.dhash.is_some(), "missing dhash for {}", img.file_name);
+        }
+        // Colliding duplicate videos were pre-hashed automatically, while the unique video was NEVER
+        // full-hashed (zero wasted disk reads on unique gigabyte videos).
+        let clip_a = items.iter().find(|m| m.file_name == "clip_a.mp4").unwrap();
+        let clip_b = items.iter().find(|m| m.file_name == "clip_b.mp4").unwrap();
+        let clip_u = items.iter().find(|m| m.file_name == "clip_uniq.mp4").unwrap();
+        assert!(clip_a.sha256.is_some() && clip_a.sha256 == clip_b.sha256);
+        assert!(clip_u.sha256.is_none(), "unique video should not be full-hashed needlessly");
+
+        // Now REMOVE ALL ORIGINAL FILES from disk to PROVE subsequent operations read ZERO bytes!
+        for entry in std::fs::read_dir(photos.path()).unwrap() {
+            std::fs::remove_file(entry.unwrap().path()).unwrap();
+        }
+
+        // 1. duplicates.scan succeeds purely from SQLite and finds all 3 exact duplicate groups!
+        let dup_val = core
+            .rpc("duplicates.scan", serde_json::json!({ "max_hamming": 6 }))
+            .await
+            .unwrap();
+        let groups: Vec<shibapix_store::DuplicateGroup> = serde_json::from_value(dup_val).unwrap();
+        let exact_groups: Vec<_> = groups.iter().filter(|g| g.match_type == "exact").collect();
+        assert_eq!(exact_groups.len(), 3, "expected exact groups for big jpg, small jpg, and dup mp4");
+
+        // 2. check_live answers directly from SQLite with zero disk reads (original file is gone!).
+        let photo_a = items.iter().find(|m| m.file_name == "photo_a.jpg").unwrap();
+        assert!(!core.check_live(&photo_a.id).unwrap());
+
+        // 3. media.exif answers directly from cached SQLite exif_json with zero disk reads!
+        let exif_val = core
+            .rpc("media.exif", serde_json::json!({ "id": photo_a.id }))
+            .await
+            .unwrap();
+        assert!(exif_val.is_object());
     }
 }

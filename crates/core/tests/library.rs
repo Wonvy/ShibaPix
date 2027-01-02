@@ -108,6 +108,9 @@ async fn exact_duplicates_are_found_without_hashing_everything() {
     picture(&share.path().join("a.jpg"), 3);
     std::fs::copy(share.path().join("a.jpg"), share.path().join("copy.jpg")).unwrap();
     picture(&share.path().join("other.jpg"), 90);
+    // A large unique video (>256 KB) only gets a 64 KB head hash during initial scan and must
+    // never be full-read just to compute SHA-256 when no other file shares its size.
+    std::fs::write(share.path().join("unique_big.mp4"), vec![0x5Au8; 300 * 1024]).unwrap();
     let core = Core::open(data.path().into()).unwrap();
     let sid = add(&core, share.path());
     core.scan_storage(&sid).await.unwrap();
@@ -115,7 +118,9 @@ async fn exact_duplicates_are_found_without_hashing_everything() {
     assert_eq!(groups.as_array().unwrap().len(), 1);
     assert_eq!(groups[0]["items"].as_array().unwrap().len(), 2);
     let all = core.reader.lock().unwrap().list_media(&MediaFilter::default()).unwrap();
-    assert!(all.iter().find(|m| m.file_name == "other.jpg").unwrap().sha256.is_none());
+    assert!(all.iter().find(|m| m.file_name == "a.jpg").unwrap().sha256.is_some());
+    assert!(all.iter().find(|m| m.file_name == "other.jpg").unwrap().sha256.is_some());
+    assert!(all.iter().find(|m| m.file_name == "unique_big.mp4").unwrap().sha256.is_none());
 }
 
 fn wav_recording(path: &Path, seconds: u32) {

@@ -615,12 +615,23 @@ export function mercator0ToLatLon(x: number, y: number): { lat: number; lon: num
   return { lat, lon };
 }
 
-/** Compute the full-route overview camera framing all trajectory stops comfortably inside `width × height`. */
+export interface OverviewPadding {
+  left?: number;
+  right?: number;
+  top?: number;
+  bottom?: number;
+}
+
+/**
+ * Compute the full-route overview camera framing EVERY trajectory stop completely inside
+ * `width × height` (respecting optional UI safe insets such as top/bottom floating bars).
+ */
 export function computeOverviewCamera(
   stops: readonly TrajectoryStop[],
   width: number,
   height: number,
   maxZoom: number,
+  padding?: OverviewPadding,
 ): MercatorCamera {
   if (stops.length === 0) {
     const p = latLonToMercator0(34.5, 108.9);
@@ -638,21 +649,22 @@ export function computeOverviewCamera(
     if (p.y > maxY) maxY = p.y;
   }
   const isPortrait = height > width * 1.05;
-  const padX = width * (isPortrait ? 0.1 : 0.12);
-  const padTop = height * (isPortrait ? 0.21 : 0.18);
-  const padBottom = height * (isPortrait ? 0.11 : 0.12);
-  const availW = Math.max(64, width - padX * 2);
+  const padLeft = padding?.left ?? width * (isPortrait ? 0.11 : 0.12);
+  const padRight = padding?.right ?? width * (isPortrait ? 0.11 : 0.12);
+  const padTop = padding?.top ?? height * (isPortrait ? 0.21 : 0.18);
+  const padBottom = padding?.bottom ?? height * (isPortrait ? 0.12 : 0.13);
+  const availW = Math.max(64, width - padLeft - padRight);
   const availH = Math.max(64, height - padTop - padBottom);
   const spanX = Math.max(1e-6, maxX - minX);
   const spanY = Math.max(1e-6, maxY - minY);
 
   let zoom = Math.min(Math.log2(availW / spanX), Math.log2(availH / spanY));
   if (!Number.isFinite(zoom)) zoom = 11;
-  zoom = Math.max(2, Math.min(Math.min(15, maxZoom), zoom));
+  zoom = Math.max(1.5, Math.min(Math.min(15, maxZoom), zoom));
 
   const scale = 2 ** zoom;
-  const centerX0 = (minX + maxX) * 0.5;
-  // Slightly shift world center up so the route sits cleanly below the fixed top-left rolling clock.
+  const centerX0 = (minX + maxX) * 0.5 - (padLeft - padRight) * 0.5 / scale;
+  // Offset center so the entire route sits centered inside the unobstructed safe rectangle.
   const centerY0 = (minY + maxY) * 0.5 - (padTop - padBottom) * 0.5 / scale;
   const { lat, lon } = mercator0ToLatLon(centerX0, centerY0);
   return { lat, lon, zoom, worldX0: centerX0, worldY0: centerY0 };
