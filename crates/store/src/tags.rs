@@ -262,4 +262,72 @@ mod tests {
         let f = MediaFilter { on_day: Some("12-30".into()), taken_to: day(2026, 12, 30), ..Default::default() };
         assert_eq!(ids(&s, f), ["p1", "p2"]);
     }
+
+    #[test]
+    fn person_smart_albums_album_persons_and_merge_sync() {
+        let s = store();
+        let alice = s.create_person("Alice", None).unwrap();
+        let bob = s.create_person("Bob", None).unwrap();
+        let bob_dup = s.create_person("Person 2", None).unwrap();
+        let hidden = s.create_person("Stranger", None).unwrap();
+        s.set_persons_hidden(&[hidden.id.clone()], true).unwrap();
+
+        // p1: Alice only; p2: Alice + Bob; p3: Bob_dup + Stranger; p4: none
+        s.insert_face("f1", "p1", Some(&alice.id), [0.1, 0.1, 0.2, 0.2], 0.99, &[1.0], None, None).unwrap();
+        s.insert_face("f2", "p2", Some(&alice.id), [0.1, 0.1, 0.2, 0.2], 0.99, &[1.0], None, None).unwrap();
+        s.insert_face("f3", "p2", Some(&bob.id), [0.5, 0.1, 0.2, 0.2], 0.99, &[1.0], None, None).unwrap();
+        s.insert_face("f4", "p3", Some(&bob_dup.id), [0.2, 0.1, 0.2, 0.2], 0.99, &[1.0], None, None).unwrap();
+        s.insert_face("f5", "p3", Some(&hidden.id), [0.6, 0.1, 0.2, 0.2], 0.99, &[1.0], None, None).unwrap();
+
+        // Union ("any") & co-occurrence ("all") smart albums
+        let both = s.create_album("Alice & Bob", "").unwrap();
+        let both = s
+            .set_album_rules(
+                &both.id,
+                &MediaFilter {
+                    person_ids: Some(vec![alice.id.clone(), bob.id.clone()]),
+                    person_match: Some("all".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(both.item_count, 1);
+        assert_eq!(ids(&s, MediaFilter { album_id: Some(both.id.clone()), ..Default::default() }), ["p2"]);
+
+        let either = s.create_album("Alice or Bob", "").unwrap();
+        let either = s
+            .set_album_rules(
+                &either.id,
+                &MediaFilter {
+                    person_ids: Some(vec![alice.id.clone(), bob_dup.id.clone()]),
+                    person_match: Some("any".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(either.item_count, 3);
+
+        // Manual album -> list_persons_in_album excludes hidden persons
+        let trip = s.create_album("Trip", "").unwrap();
+        s.add_to_album(&trip.id, &["p1".into(), "p2".into(), "p3".into()]).unwrap();
+        let in_trip: Vec<(String, i64)> = s
+            .list_persons_in_album(&trip.id)
+            .unwrap()
+            .into_iter()
+            .map(|p| (p.name, p.media_count))
+            .collect();
+        assert_eq!(in_trip, vec![("Alice".into(), 2), ("Bob".into(), 1), ("Person 2".into(), 1)]);
+
+        // Merging bob_dup into bob rewrites smart album rules pointing to bob_dup
+        let dup_album = s.create_album("Dup Only", "").unwrap();
+        s.set_album_rules(
+            &dup_album.id,
+            &MediaFilter { person_id: Some(bob_dup.id.clone()), ..Default::default() },
+        )
+        .unwrap();
+        s.merge_persons(&bob.id, &[bob_dup.id.clone()]).unwrap();
+        let refreshed = s.get_album(&dup_album.id).unwrap();
+        assert_eq!(refreshed.rules.as_ref().and_then(|r| r.person_id.as_deref()), Some(bob.id.as_str()));
+        assert_eq!(refreshed.item_count, 2);
+    }
 }

@@ -7,7 +7,10 @@ import {
   Check,
   CheckSquare,
   Clapperboard,
+  ClipboardPaste,
+  Clock,
   CircleDot,
+  Columns2,
   Copy,
   Download,
   FileText,
@@ -17,17 +20,21 @@ import {
   FolderMinus,
   FolderOpen,
   FolderPlus,
-  GripVertical,
   Heart,
   HardDrive,
   Image as ImageIcon,
   ImagePlus,
   Images,
+  Layers,
   LayoutGrid,
+  MapPin,
   Minimize2,
+  MoreHorizontal,
   Pencil,
   Play,
   RefreshCw,
+  RotateCcw,
+  Scissors,
   SlidersHorizontal,
   Sparkles,
   Star,
@@ -38,9 +45,11 @@ import {
   X,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { type Album, api, type GridItem, type Person } from "../lib/api";
+import { type Album, api, type GridItem, mediaUrl, type Person, renewPhoto } from "../lib/api";
 import { findColorSwatch, parseColorFilter } from "../lib/colors";
+import { normalizeEdit } from "../lib/edit";
 import { groupMediaByDay } from "../lib/format";
+import { buildPhotoStacks, type PhotoStackMeta } from "../lib/stacks";
 import {
   computeMasonryLayout,
   computeUniformGridCell,
@@ -63,7 +72,10 @@ import { toast } from "./Toast";
 import { bumpThumbEpoch, clampGridSize, type GridFit, stepGridSize, useActivityStore, useUi } from "../lib/store";
 import { TagManager } from "./TagEditor";
 import { TimelineScrubber } from "./TimelineScrubber";
-import { Button, ContextItem, ContextMenu, ContextSeparator, cx, EmptyState, IconButton, isPageShortcut, StarRating } from "./ui";
+import { Button, ContextItem, ContextMenu, ContextSeparator, cx, EmptyState, IconButton, isPageShortcut, Menu, MenuItem, MenuSeparator, StarRating } from "./ui";
+
+/** Preserve scroll positions across view switches (`timeline`, albums, people, etc.). */
+const savedScrollPositions = new Map<string, number>();
 
 interface TimelineViewProps {
   items: GridItem[];
@@ -71,10 +83,11 @@ interface TimelineViewProps {
   hasStorages: boolean;
   activeAlbum?: Album | null;
   activePerson?: Person | null;
+  persons?: Person[];
   onQuickAddLocal: () => void;
   onOpenAddStorage: () => void;
   onToggleFavorite: (ids: string[], favorite: boolean) => void;
-  onBatchAction: (action: "album" | "compress" | "transfer" | "rename" | "move" | "copy" | "delete" | "tags" | "vlog", ids: string[]) => void;
+  onBatchAction: (action: "album" | "compress" | "transfer" | "rename" | "move" | "copy" | "delete" | "tags" | "vlog" | "time" | "gps", ids: string[]) => void;
   onRate: (ids: string[], rating: number) => void;
   onOpenStudio: (ids: string[]) => void;
   onPlay: (ids: string[]) => void;
@@ -112,6 +125,7 @@ export const TimelineView = memo(function TimelineView({
   hasStorages,
   activeAlbum,
   activePerson,
+  persons = [],
   onQuickAddLocal,
   onOpenAddStorage,
   onToggleFavorite,
@@ -146,41 +160,184 @@ export const TimelineView = memo(function TimelineView({
   const ratingFilter = useUi((s) => s.ratingFilter);
   const more = useUi((s) => s.moreFilters);
   const setMoreFilters = useUi((s) => s.setMoreFilters);
+  const setCategoryFilter = useUi((s) => s.setCategoryFilter);
+  const setRatingFilter = useUi((s) => s.setRatingFilter);
+  const activeStorageId = useUi((s) => s.activeStorageId);
+  const activeAlbumId = useUi((s) => s.activeAlbumId);
+  const activePersonId = useUi((s) => s.activePersonId);
+  const activePetId = useUi((s) => s.activePetId);
+  const activeSpecies = useUi((s) => s.activeSpecies);
   const sort = useUi((s) => s.sort);
   const setSort = useUi((s) => s.setSort);
   const textPreset = textPresetOf(more);
   const showTextTools = categoryFilter !== "all" || textPreset !== "all";
   const activeColors = parseColorFilter(more.color);
   const showColorStrip = showTextTools || activeColors.length > 0;
-  const filterNames = [
-    categoryFilter !== "all" && t(`category.${categoryFilter}`),
-    textPreset !== "all" &&
-      t(
+
+  const filterChips: { key: string; label: string; swatches?: string[]; onRemove: () => void }[] = [];
+  if (categoryFilter !== "all") {
+    filterChips.push({
+      key: "category",
+      label: t(`category.${categoryFilter}`),
+      onRemove: () => setCategoryFilter("all"),
+    });
+  }
+  if (textPreset !== "all") {
+    filterChips.push({
+      key: "text",
+      label: t(
         textPreset === "text_heavy"
           ? "textFilter.heavy"
           : textPreset === "has_text"
             ? "textFilter.has"
             : "textFilter.none",
       ),
-    activeColors.length > 0 &&
-      activeColors
-        .map((c) => t(`color.${c}` as MessageKey))
-        .join("+"),
-    ratingFilter > 0 && t(ratingFilter === 5 ? "rating.exact" : "rating.atLeast", { n: ratingFilter }),
-    more.tag && `#${more.tag}`,
-    more.camera,
-    more.lens,
-    more.on_day && t("memories.onDay", { day: more.on_day.replace("-", "/") }),
-    (more.taken_from !== undefined || more.taken_to !== undefined) &&
-      `${dayValue(more.taken_from)} – ${dayValue(more.taken_to, -1)}`,
-    more.ids && t("ai.choice"),
-    more.min_size && t("filter.larger", { size: formatSize(more.min_size) }),
-  ].filter(Boolean);
-  const filtered = filterNames.length > 0;
+      onRemove: () => setMoreFilters(textPresetPatch("all")),
+    });
+  }
+  for (const c of activeColors) {
+    const sw = findColorSwatch(c);
+    filterChips.push({
+      key: `color:${c}`,
+      label: t(`color.${c}` as MessageKey),
+      swatches: sw ? [sw.hex] : undefined,
+      onRemove: () => {
+        const rest = activeColors.filter((x) => x !== c);
+        setMoreFilters({ color: rest.length > 0 ? rest.join(",") : undefined });
+      },
+    });
+  }
+  if (ratingFilter > 0) {
+    filterChips.push({
+      key: "rating",
+      label: t(ratingFilter === 5 ? "rating.exact" : "rating.atLeast", { n: ratingFilter }),
+      onRemove: () => setRatingFilter(0),
+    });
+  }
+  if (more.person_id) {
+    const pName = persons.find((p) => p.id === more.person_id)?.name ?? more.person_id;
+    filterChips.push({
+      key: "person_id",
+      label: `${t("filter.person")}: ${pName}`,
+      onRemove: () => setMoreFilters({ person_id: undefined }),
+    });
+  }
+  if (more.person_ids && more.person_ids.length > 0) {
+    const names = more.person_ids
+      .map((id) => persons.find((p) => p.id === id)?.name ?? id)
+      .slice(0, 3)
+      .join(more.person_match === "all" ? " + " : " / ");
+    const suffix = more.person_ids.length > 3 ? ` +${more.person_ids.length - 3}` : "";
+    filterChips.push({
+      key: "person_ids",
+      label: `${t(more.person_match === "all" ? "albums.coBadge" : "filter.person")}: ${names}${suffix}`,
+      onRemove: () => setMoreFilters({ person_ids: undefined, person_match: undefined }),
+    });
+  }
+  if (more.tag) {
+    filterChips.push({
+      key: "tag",
+      label: `#${more.tag}`,
+      onRemove: () => setMoreFilters({ tag: undefined }),
+    });
+  }
+  if (more.camera) {
+    filterChips.push({
+      key: "camera",
+      label: more.camera,
+      onRemove: () => setMoreFilters({ camera: undefined }),
+    });
+  }
+  if (more.lens) {
+    filterChips.push({
+      key: "lens",
+      label: more.lens,
+      onRemove: () => setMoreFilters({ lens: undefined }),
+    });
+  }
+  if (more.focal_band) {
+    const focalKey =
+      more.focal_band === "wide"
+        ? "filter.focalWide"
+        : more.focal_band === "standard"
+          ? "filter.focalStandard"
+          : "filter.focalTele";
+    filterChips.push({
+      key: "focal_band",
+      label: t(focalKey),
+      onRemove: () => setMoreFilters({ focal_band: undefined }),
+    });
+  }
+  if (more.large_aperture) {
+    filterChips.push({
+      key: "large_aperture",
+      label: t("filter.largeAperture"),
+      onRemove: () => setMoreFilters({ large_aperture: undefined }),
+    });
+  }
+  if (more.has_gps) {
+    filterChips.push({
+      key: "has_gps",
+      label: t("filter.hasGps"),
+      onRemove: () => setMoreFilters({ has_gps: undefined }),
+    });
+  }
+  if (more.edited_only) {
+    filterChips.push({
+      key: "edited_only",
+      label: t("filter.editedOnly"),
+      onRemove: () => setMoreFilters({ edited_only: undefined }),
+    });
+  }
+  if (more.on_day) {
+    filterChips.push({
+      key: "on_day",
+      label: t("memories.onDay", { day: more.on_day.replace("-", "/") }),
+      onRemove: () => setMoreFilters({ on_day: undefined }),
+    });
+  }
+  if (more.taken_from !== undefined || more.taken_to !== undefined) {
+    filterChips.push({
+      key: "date_range",
+      label: `${dayValue(more.taken_from)} – ${dayValue(more.taken_to, -1)}`,
+      onRemove: () => setMoreFilters({ taken_from: undefined, taken_to: undefined }),
+    });
+  }
+  if (more.ids) {
+    filterChips.push({
+      key: "ids",
+      label: t("ai.choice"),
+      onRemove: () => setMoreFilters({ ids: undefined }),
+    });
+  }
+  if (more.min_size) {
+    filterChips.push({
+      key: "min_size",
+      label: t("filter.larger", { size: formatSize(more.min_size) }),
+      onRemove: () => setMoreFilters({ min_size: undefined }),
+    });
+  }
+  const filtered = filterChips.length > 0;
+  const scrollContextKey = `${activeView}:${activeStorageId ?? ""}:${activeAlbumId ?? ""}:${activePersonId ?? ""}:${activePetId ?? ""}:${activeSpecies ?? ""}`;
   const groupOverride = useUi((s) => s.groupOverride);
   const setGroupOverride = useUi((s) => s.setGroupOverride);
   const quickSelect = useUi((s) => s.quickSelect);
   const setQuickSelect = useUi((s) => s.setQuickSelect);
+  const stackSimilar = useUi((s) => s.stackSimilar);
+  const copiedEdit = useUi((s) => s.copiedEdit);
+  const setCopiedEdit = useUi((s) => s.setCopiedEdit);
+  const openCompareView = useUi((s) => s.openCompareView);
+  const openVideoTrimmer = useUi((s) => s.openVideoTrimmer);
+  const [expandedStacks, setExpandedStacks] = useState<Set<string>>(() => new Set());
+
+  const toggleStackExpanded = useCallback((stackKey: string) => {
+    setExpandedStacks((prev) => {
+      const next = new Set(prev);
+      if (next.has(stackKey)) next.delete(stackKey);
+      else next.add(stackKey);
+      return next;
+    });
+  }, []);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const [containerWidth, setContainerWidth] = useState(1000);
@@ -343,7 +500,6 @@ export const TimelineView = memo(function TimelineView({
   const isFlat =
     groupOverride === "flat" ||
     (groupOverride === "auto" && (categoryFilter !== "all" || textPreset !== "all" || sort === "text_desc"));
-  const inQuickSelect = quickSelect || selectedIds.length > 0;
   const canEditManualAlbum = Boolean(activeAlbum && !activeAlbum.rules);
 
   useEffect(() => {
@@ -361,6 +517,30 @@ export const TimelineView = memo(function TimelineView({
   }, []);
 
   // Track coarse scroll band for O(log N + K) viewport windowing inside large masonry sections.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const onSaveScroll = () => {
+      savedScrollPositions.set(scrollContextKey, el.scrollTop);
+    };
+    el.addEventListener("scroll", onSaveScroll, { passive: true });
+    return () => el.removeEventListener("scroll", onSaveScroll);
+  }, [scrollContextKey]);
+
+  const restoredContextRef = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (loading || items.length === 0) return;
+    if (restoredContextRef.current === scrollContextKey) return;
+    restoredContextRef.current = scrollContextKey;
+    const saved = savedScrollPositions.get(scrollContextKey);
+    const el = scrollRef.current;
+    if (el && saved && saved > 0) {
+      requestAnimationFrame(() => {
+        el.scrollTop = saved;
+      });
+    }
+  }, [scrollContextKey, loading, items.length]);
+
   useEffect(() => {
     if (gridMode !== "masonry") return;
     const el = scrollRef.current;
@@ -384,6 +564,18 @@ export const TimelineView = memo(function TimelineView({
     (s) => s.activeView === "timeline" && !s.activeStorageId && !s.searchQuery.trim() && s.mediaTypeFilter === "all" && s.formatFilter === "all",
   );
   const memories = useMemo(() => (wholeLibrary && !filtered ? onThisDay(items, new Date()) : []), [items, wholeLibrary, filtered]);
+
+  // Fold RAW+JPEG twin pairs and rapid burst shots into collapsible stacks when chronological
+  const stackingActive =
+    stackSimilar &&
+    (sort === "taken_desc" || sort === "taken_asc") &&
+    categoryFilter === "all" &&
+    !more.ids;
+  const stacked = useMemo(
+    () => buildPhotoStacks(items, stackingActive, expandedStacks),
+    [items, stackingActive, expandedStacks],
+  );
+  const gridItems = stacked.visibleItems;
 
   // Compute virtualized justified / square rows (either flat dense grid or grouped by day)
   const { rows, monthAnchors, totalContentHeight } = useMemo(() => {
@@ -466,11 +658,11 @@ export const TimelineView = memo(function TimelineView({
     };
 
     if (isFlat) {
-      appendItemRows("flat", items);
+      appendItemRows("flat", gridItems);
       return { rows: out, monthAnchors: anchors, totalContentHeight: cursorY };
     }
 
-    const groups = groupMediaByDay(items, lang);
+    const groups = groupMediaByDay(gridItems, lang);
     if (memories.length > 0) pushRow({ kind: "memories", key: "memories", memories });
 
     for (const g of groups) {
@@ -496,7 +688,7 @@ export const TimelineView = memo(function TimelineView({
       appendItemRows(g.key, g.items);
     }
     return { rows: out, monthAnchors: anchors, totalContentHeight: cursorY };
-  }, [items, memories, lang, containerWidth, gridMode, gridAspect, gridSize, gap, isFlat]);
+  }, [gridItems, memories, lang, containerWidth, gridMode, gridAspect, gridSize, gap, isFlat]);
 
   const showScrubber =
     monthAnchors.length > 1 || (monthAnchors.length === 1 && totalContentHeight > viewportHeight * 1.4);
@@ -520,7 +712,7 @@ export const TimelineView = memo(function TimelineView({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const ui = useUi.getState();
-      if (ui.lightboxMediaId || ui.slideshow || ui.studio || !isPageShortcut(e)) return;
+      if (ui.lightboxMediaId || ui.slideshow || ui.studio || ui.compareIds || ui.trimmingVideoId || !isPageShortcut(e)) return;
       const act = keyActions.current;
       const key = e.key.toLowerCase();
       // Read from the document, so a photo that scrolled away is never the target.
@@ -528,8 +720,31 @@ export const TimelineView = memo(function TimelineView({
       const ids = ui.selectedIds.length > 0 ? ui.selectedIds : hovered ? [hovered] : [];
 
       if (e.ctrlKey || e.metaKey) {
-        if (e.altKey || e.shiftKey) return;
-        if (key === "a") setSelectedIds(items.map((m) => m.id));
+        if (e.altKey) return;
+        if (e.shiftKey) {
+          if (key === "c" && ids.length >= 1) {
+            e.preventDefault();
+            void api.getPhotoEdit(ids[0]!).then(({ edit: saved }) => {
+              if (!saved) {
+                toast(t("edit.noToneToCopy"), "error");
+                return;
+              }
+              ui.setCopiedEdit(normalizeEdit(saved));
+              toast(t("edit.copiedTone"));
+            });
+          } else if (key === "v" && ui.copiedEdit && ids.length >= 1) {
+            e.preventDefault();
+            const imgIds = items.filter((m) => ids.includes(m.id) && m.media_type === "image").map((m) => m.id);
+            if (imgIds.length > 0) {
+              void api.batchApplyEdit(imgIds, ui.copiedEdit).then((res) => {
+                imgIds.forEach(renewPhoto);
+                toast(t("edit.pastedToneCount", { n: res.applied }));
+              });
+            }
+          }
+          return;
+        }
+        if (key === "a") setSelectedIds(gridItems.map((m) => m.id));
         else if (key === "f") document.querySelector<HTMLInputElement>("#library-search")?.focus();
         else return;
       } else if (e.altKey) {
@@ -570,6 +785,11 @@ export const TimelineView = memo(function TimelineView({
       } else if (key === "s") {
         if (ids.length === 0) return;
         act.onOpenStudio(ids);
+      } else if (key === "k") {
+        const imgIds = items.filter((m) => ids.includes(m.id) && m.media_type === "image").map((m) => m.id);
+        if (imgIds.length >= 2) {
+          ui.openCompareView(imgIds.slice(0, 4));
+        } else return;
       } else if (key === "p") {
         if (items.length === 0) return;
         act.onPlay(ui.selectedIds.length > 1 ? ui.selectedIds : items.map((m) => m.id));
@@ -640,13 +860,10 @@ export const TimelineView = memo(function TimelineView({
     () => ({
       click: (e, item) => latest.current.handleTileClick(e, item),
       open: (id) => openLightbox(id),
-      toggle: (id) => {
-        lastClickedRef.current = id;
-        toggleSelect(id);
-      },
       favorite: (item) => latest.current.onToggleFavorite([item.id], !item.is_favorite),
+      toggleStack: (stackKey) => toggleStackExpanded(stackKey),
     }),
-    [openLightbox, toggleSelect],
+    [openLightbox, toggleStackExpanded],
   );
 
   // Shown only when the whole selection agrees.
@@ -663,11 +880,82 @@ export const TimelineView = memo(function TimelineView({
   }, [items, selectedSet]);
 
   const targetIds = !menuItem ? [] : selectedSet.has(menuItem.id) ? selectedIds : [menuItem.id];
+  const targetImages = useMemo(
+    () => items.filter((m) => targetIds.includes(m.id) && m.media_type === "image"),
+    [items, targetIds],
+  );
+  const selectedImages = useMemo(
+    () => items.filter((m) => selectedSet.has(m.id) && m.media_type === "image"),
+    [items, selectedSet],
+  );
+  const menuStack = menuItem ? stacked.byId.get(menuItem.id) : undefined;
+
+  const handleCopyToneFrom = async (mediaId: string) => {
+    try {
+      const { edit: saved } = await api.getPhotoEdit(mediaId);
+      if (!saved) {
+        toast(t("edit.noToneToCopy"), "error");
+        return;
+      }
+      setCopiedEdit(normalizeEdit(saved));
+      toast(t("edit.copiedTone"));
+    } catch (err) {
+      toast(String(err), "error");
+    }
+  };
+
+  const handleBatchPasteTone = async (imgIds: string[]) => {
+    if (!copiedEdit || imgIds.length === 0) return;
+    try {
+      const res = await api.batchApplyEdit(imgIds, copiedEdit);
+      imgIds.forEach(renewPhoto);
+      toast(t("edit.pastedToneCount", { n: res.applied }));
+    } catch (err) {
+      toast(String(err), "error");
+    }
+  };
+
+  const handleBatchRevertEdits = async (imgIds: string[]) => {
+    if (imgIds.length === 0) return;
+    try {
+      const res = await api.revertPhotoEdits(imgIds);
+      imgIds.forEach(renewPhoto);
+      toast(t("edit.revertedCount", { n: res.reverted }));
+    } catch (err) {
+      toast(String(err), "error");
+    }
+  };
+
   const contextMenu = menuItem && (
     <>
       <ContextItem onSelect={() => openLightbox(menuItem.id)}>
         <Play size={14} /> {t("lightbox.fit")}
       </ContextItem>
+      {targetImages.length >= 2 && (
+        <ContextItem onSelect={() => openCompareView(targetImages.slice(0, 4).map((m) => m.id))}>
+          <Columns2 size={14} /> {t("compare.openCount", { n: Math.min(4, targetImages.length) })}
+        </ContextItem>
+      )}
+      {menuStack && (
+        <>
+          <ContextItem onSelect={() => toggleStackExpanded(menuStack.key)}>
+            <Layers size={14} />
+            {menuStack.expanded
+              ? t("stack.collapse", { n: menuStack.count })
+              : t("stack.expand", { n: menuStack.count })}
+          </ContextItem>
+          {targetImages.length < 2 && menuStack.memberIds.length >= 2 && (
+            <ContextItem onSelect={() => openCompareView(menuStack.memberIds.slice(0, 4))}>
+              <Columns2 size={14} /> {t("stack.compare", { n: Math.min(4, menuStack.memberIds.length) })}
+            </ContextItem>
+          )}
+          <ContextItem
+            onSelect={() => setSelectedIds([...new Set([...selectedIds, ...menuStack.memberIds])])}
+          >
+            <CheckSquare size={14} /> {t("stack.selectAll", { n: menuStack.count })}
+          </ContextItem>
+        </>
+      )}
       <ContextItem onSelect={() => void revealMediaWithFeedback(menuItem.id, t)}>
         <FolderOpen size={14} /> {t("batch.reveal")}
       </ContextItem>
@@ -706,9 +994,41 @@ export const TimelineView = memo(function TimelineView({
       <ContextItem onSelect={() => onBatchAction("tags", targetIds)}>
         <Tag size={14} /> {t("tags.edit")}
       </ContextItem>
+      <ContextItem onSelect={() => onBatchAction("time", targetIds)}>
+        <Clock size={14} /> {t("batch.adjustTime")}
+      </ContextItem>
+      {menuItem.media_type !== "audio" && (
+        <ContextItem onSelect={() => onBatchAction("gps", targetIds)}>
+          <MapPin size={14} /> {t("batch.setLocation")}
+        </ContextItem>
+      )}
       {menuItem.media_type === "image" && (
         <ContextItem onSelect={() => useUi.getState().openEditor(menuItem.id)}>
           <SlidersHorizontal size={14} /> {t("edit.title")}
+        </ContextItem>
+      )}
+      {menuItem.media_type === "video" && (
+        <ContextItem onSelect={() => openVideoTrimmer(menuItem.id)}>
+          <Scissors size={14} /> {t("videoTrim.title")}
+        </ContextItem>
+      )}
+      {menuItem.media_type === "image" && menuItem.has_edit && (
+        <ContextItem onSelect={() => void handleCopyToneFrom(menuItem.id)}>
+          <Copy size={14} /> {t("edit.copyTone")}
+        </ContextItem>
+      )}
+      {copiedEdit && targetImages.length > 0 && (
+        <ContextItem onSelect={() => void handleBatchPasteTone(targetImages.map((m) => m.id))}>
+          <ClipboardPaste size={14} /> {t("edit.pasteToneCount", { n: targetImages.length })}
+        </ContextItem>
+      )}
+      {targetImages.some((m) => m.has_edit) && (
+        <ContextItem
+          onSelect={() =>
+            void handleBatchRevertEdits(targetImages.filter((m) => m.has_edit).map((m) => m.id))
+          }
+        >
+          <RotateCcw size={14} /> {t("edit.revertOriginal")}
         </ContextItem>
       )}
       {menuItem.media_type !== "audio" && (
@@ -748,24 +1068,32 @@ export const TimelineView = memo(function TimelineView({
   );
 
   const filterBar = filtered && (
-    <div className="flex shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 px-6 pb-2 text-[12.5px]">
-      <span className="flex items-center gap-1.5 font-medium text-fg">
-        {activeColors.length > 0 && (
-          <span className="inline-flex items-center gap-0.5">
-            {activeColors.map((c) => {
-              const sw = findColorSwatch(c);
-              return sw ? (
-                <span
-                  key={c}
-                  style={{ backgroundColor: sw.hex }}
-                  className="size-2.5 rounded-full ring-1 ring-line-strong"
-                />
-              ) : null;
-            })}
+    <div className="mx-6 my-2 flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 rounded-xl border border-line/70 bg-surface/50 px-3.5 py-1.5 text-[12px]">
+      <div className="flex flex-wrap items-center gap-1.5">
+        {filterChips.map((chip) => (
+          <span
+            key={chip.key}
+            className="inline-flex items-center gap-1.5 rounded-full border border-line bg-bg/80 py-0.5 pl-2.5 pr-1 text-[11.5px] font-medium text-fg"
+          >
+            {chip.swatches?.map((hex) => (
+              <span
+                key={hex}
+                style={{ backgroundColor: hex }}
+                className="size-2.5 rounded-full ring-1 ring-line-strong"
+              />
+            ))}
+            <span>{chip.label}</span>
+            <button
+              type="button"
+              aria-label={`${t("common.remove")} ${chip.label}`}
+              onClick={chip.onRemove}
+              className="inline-flex size-4 items-center justify-center rounded-full text-fg-3 transition-colors hover:bg-hover hover:text-fg"
+            >
+              <X size={10.5} />
+            </button>
           </span>
-        )}
-        {filterNames.join(" · ")}
-      </span>
+        ))}
+      </div>
       <span className="tabular text-fg-3">
         {t("category.summary", { n: items.length, size: formatSize(totalBytes) })}
       </span>
@@ -830,24 +1158,18 @@ export const TimelineView = memo(function TimelineView({
       )}
       {items.length > 0 && (
         <>
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={() => setGroupOverride(isFlat ? "day" : "flat")}
-            title={t(isFlat ? "timeline.groupByDate" : "timeline.flatView")}
-          >
-            {isFlat ? <CalendarDays size={13} /> : <LayoutGrid size={13} />}
-            {t(isFlat ? "timeline.groupByDate" : "timeline.flatView")}
-          </Button>
-          <Button
-            size="sm"
-            variant={quickSelect ? "primary" : "secondary"}
-            onClick={() => setQuickSelect(!quickSelect)}
-          >
-            <CheckSquare size={13} />
-            {t(quickSelect ? "timeline.exitQuickSelect" : "timeline.quickSelect")}
-          </Button>
-          <Button size="sm" onClick={() => setSelectedIds(items.map((m) => m.id))}>
+          {categoryFilter !== "all" && (
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => setGroupOverride(isFlat ? "day" : "flat")}
+              title={t(isFlat ? "timeline.groupByDate" : "timeline.flatView")}
+            >
+              {isFlat ? <CalendarDays size={13} /> : <LayoutGrid size={13} />}
+              {t(isFlat ? "timeline.groupByDate" : "timeline.flatView")}
+            </Button>
+          )}
+          <Button size="sm" variant="secondary" onClick={() => setSelectedIds(items.map((m) => m.id))}>
             {t("topbar.selectAll")}
           </Button>
           {selectedIds.length > 0 && selectedIds.length < items.length && (
@@ -928,7 +1250,7 @@ export const TimelineView = memo(function TimelineView({
         />
       )}
       {!filtered && quickSelect && (
-        <div className="flex shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 px-6 pb-2 text-[12.5px]">
+        <div className="mx-6 my-2 flex shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 rounded-xl border border-accent/25 bg-accent-soft/20 px-3.5 py-1.5 text-[12px]">
           <span className="font-medium text-fg">{t("timeline.quickSelect")}</span>
           <span className="min-w-0 flex-1 basis-48 text-[12px] text-fg-3">
             {t("timeline.quickSelectHint")}
@@ -1066,10 +1388,10 @@ export const TimelineView = memo(function TimelineView({
                       x={c.x}
                       y={c.y}
                       selected={selectedSet.has(c.item.id)}
-                      showCheckbox={inQuickSelect}
                       sharp={gridSize > 250 && !virtualizer.isScrolling}
                       fit={gridFit}
                       showTextBadge={showTextTools || sort === "text_desc"}
+                      stackMeta={stacked.byId.get(c.item.id)}
                       actions={tileActions}
                     />
                   ))}
@@ -1098,10 +1420,10 @@ export const TimelineView = memo(function TimelineView({
                     width={width}
                     height={height}
                     selected={selectedSet.has(item.id)}
-                    showCheckbox={inQuickSelect}
                     sharp={gridSize > 250 && !virtualizer.isScrolling}
                     fit={gridFit}
                     showTextBadge={showTextTools || sort === "text_desc"}
+                    stackMeta={stacked.byId.get(item.id)}
                     actions={tileActions}
                   />
                 ))}
@@ -1133,32 +1455,16 @@ export const TimelineView = memo(function TimelineView({
         </div>
       )}
 
-      {/* Contextual Floating Selection Action Dock */}
+      {/* Contextual Floating Selection Action Dock (compact core actions + overflow menu) */}
       {selectedIds.length > 0 && (
         <div
           data-marquee-ignore
-          className="anim-pop glass-bar fixed bottom-5 left-1/2 z-40 flex -translate-x-1/2 items-center gap-1.5 rounded-full px-3 py-1.5 shadow-pop"
+          className="anim-pop glass-bar fixed bottom-5 left-1/2 z-40 flex max-w-[calc(100vw-32px)] -translate-x-1/2 items-center gap-1 rounded-full px-3 py-1.5 shadow-pop"
         >
-          <span className="tabular whitespace-nowrap pl-1 pr-1 text-[12.5px] font-semibold text-fg">
+          <span className="tabular whitespace-nowrap pl-1 pr-1.5 text-[12.5px] font-semibold text-fg">
             {t("topbar.selectedCount", { n: selectedIds.length })}
           </span>
-          {/* Dedicated OS Drag-Out Handle: drag all selected files to Desktop / WeChat / Editors even in Quick-Select mode */}
-          <div
-            role="button"
-            tabIndex={0}
-            title={t("batch.dragOutHint", { n: selectedIds.length })}
-            aria-label={t("batch.dragOutHint", { n: selectedIds.length })}
-            draggable={false}
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              beginPointerFileDrag(e, () => useUi.getState().selectedIds, { t });
-            }}
-            className="flex h-7 cursor-grab select-none items-center gap-1 rounded-full bg-accent-soft px-2.5 text-[11.5px] font-medium text-accent transition-colors hover:bg-accent/20 active:cursor-grabbing"
-          >
-            <GripVertical size={13} className="-ml-0.5 shrink-0" />
-            <span className="whitespace-nowrap">{t("batch.dragOut")}</span>
-          </div>
-          <div className="h-4 w-px bg-line-strong" />
+          <div className="h-4 w-px shrink-0 bg-line-strong" />
           <IconButton label={t("batch.favorite")} shortcut="F" onClick={() => onToggleFavorite(selectedIds, true)}>
             <Heart size={15} />
           </IconButton>
@@ -1171,54 +1477,81 @@ export const TimelineView = memo(function TimelineView({
           <IconButton label={t("batch.addToAlbum")} onClick={() => onBatchAction("album", selectedIds)}>
             <FolderHeart size={15} />
           </IconButton>
-          {canEditManualAlbum && selectedIds.length === 1 && onSetAlbumCover && (
-            <IconButton label={t("albums.setCover")} onClick={() => onSetAlbumCover(selectedIds[0]!)}>
-              <ImageIcon size={15} />
-            </IconButton>
-          )}
-          {canEditManualAlbum && onRemoveFromAlbum && (
-            <IconButton label={t("albums.removeMedia")} onClick={() => onRemoveFromAlbum(selectedIds)}>
-              <FolderMinus size={15} />
-            </IconButton>
-          )}
-          {activePerson && onReassignPersonMedia && (
-            <IconButton label={t("people.reassignPhotos")} onClick={() => onReassignPersonMedia(selectedIds)}>
-              <UserRoundPen size={15} />
-            </IconButton>
-          )}
-          {activePerson && onUnassignPersonMedia && (
-            <IconButton label={t("people.notThisPerson")} onClick={() => onUnassignPersonMedia(selectedIds)}>
-              <UserMinus size={15} />
-            </IconButton>
-          )}
           <IconButton label={t("tags.edit")} shortcut="T" onClick={() => onBatchAction("tags", selectedIds)}>
             <Tag size={15} />
           </IconButton>
-          <IconButton label={t("studio.open")} shortcut="S" onClick={() => onOpenStudio(selectedIds)}>
-            <ImagePlus size={15} />
-          </IconButton>
-          <IconButton label={t("vlog.batch")} onClick={() => onBatchAction("vlog", selectedIds)}>
-            <Clapperboard size={15} />
-          </IconButton>
-          <IconButton label={t("slideshow.start")} onClick={() => onPlay(selectedIds)}>
-            <Play size={15} />
-          </IconButton>
-          <IconButton label={t("batch.compress")} onClick={() => onBatchAction("compress", selectedIds)}>
-            <Minimize2 size={15} />
-          </IconButton>
-          <IconButton label={t("batch.transfer")} onClick={() => onBatchAction("transfer", selectedIds)}>
-            <ArrowRightLeft size={15} />
-          </IconButton>
-          <IconButton label={t("batch.rename")} onClick={() => onBatchAction("rename", selectedIds)}>
-            <Pencil size={15} />
-          </IconButton>
-          <IconButton label={t("batch.move")} onClick={() => onBatchAction("move", selectedIds)}>
-            <FolderInput size={15} />
-          </IconButton>
-          <IconButton label={t("batch.copy")} onClick={() => onBatchAction("copy", selectedIds)}>
-            <Copy size={15} />
-          </IconButton>
-          <div className="h-4 w-px bg-line-strong" />
+          {selectedImages.length >= 2 && (
+            <IconButton
+              label={t("compare.openCount", { n: Math.min(4, selectedImages.length) })}
+              shortcut="K"
+              onClick={() => openCompareView(selectedImages.slice(0, 4).map((m) => m.id))}
+            >
+              <Columns2 size={15} />
+            </IconButton>
+          )}
+          <Menu
+            align="end"
+            trigger={
+              <IconButton label={t("batch.moreActions")}>
+                <MoreHorizontal size={16} />
+              </IconButton>
+            }
+          >
+            {canEditManualAlbum && selectedIds.length === 1 && onSetAlbumCover && (
+              <MenuItem onSelect={() => onSetAlbumCover(selectedIds[0]!)}>
+                <ImageIcon size={14} /> {t("albums.setCover")}
+              </MenuItem>
+            )}
+            {canEditManualAlbum && onRemoveFromAlbum && (
+              <MenuItem onSelect={() => onRemoveFromAlbum(selectedIds)}>
+                <FolderMinus size={14} /> {t("albums.removeMedia")}
+              </MenuItem>
+            )}
+            {activePerson && onReassignPersonMedia && (
+              <MenuItem onSelect={() => onReassignPersonMedia(selectedIds)}>
+                <UserRoundPen size={14} /> {t("people.reassignPhotos")}
+              </MenuItem>
+            )}
+            {activePerson && onUnassignPersonMedia && (
+              <MenuItem onSelect={() => onUnassignPersonMedia(selectedIds)}>
+                <UserMinus size={14} /> {t("people.notThisPerson")}
+              </MenuItem>
+            )}
+            {(canEditManualAlbum || activePerson) && <MenuSeparator />}
+            <MenuItem onSelect={() => onBatchAction("time", selectedIds)}>
+              <Clock size={14} /> {t("batch.adjustTime")}
+            </MenuItem>
+            <MenuItem onSelect={() => onBatchAction("gps", selectedIds)}>
+              <MapPin size={14} /> {t("batch.setLocation")}
+            </MenuItem>
+            <MenuSeparator />
+            <MenuItem onSelect={() => onOpenStudio(selectedIds)}>
+              <ImagePlus size={14} /> {t("studio.open")}
+            </MenuItem>
+            <MenuItem onSelect={() => onBatchAction("vlog", selectedIds)}>
+              <Clapperboard size={14} /> {t("vlog.batch")}
+            </MenuItem>
+            <MenuItem onSelect={() => onPlay(selectedIds)}>
+              <Play size={14} /> {t("slideshow.start")}
+            </MenuItem>
+            <MenuSeparator />
+            <MenuItem onSelect={() => onBatchAction("compress", selectedIds)}>
+              <Minimize2 size={14} /> {t("batch.compress")}
+            </MenuItem>
+            <MenuItem onSelect={() => onBatchAction("transfer", selectedIds)}>
+              <ArrowRightLeft size={14} /> {t("batch.transfer")}
+            </MenuItem>
+            <MenuItem onSelect={() => onBatchAction("rename", selectedIds)}>
+              <Pencil size={14} /> {t("batch.rename")}
+            </MenuItem>
+            <MenuItem onSelect={() => onBatchAction("move", selectedIds)}>
+              <FolderInput size={14} /> {t("batch.move")}
+            </MenuItem>
+            <MenuItem onSelect={() => onBatchAction("copy", selectedIds)}>
+              <Copy size={14} /> {t("batch.copy")}
+            </MenuItem>
+          </Menu>
+          <div className="h-4 w-px shrink-0 bg-line-strong" />
           <IconButton
             label={t("batch.delete")} shortcut="Delete"
             onClick={() => onBatchAction("delete", selectedIds)}
@@ -1239,8 +1572,8 @@ export const TimelineView = memo(function TimelineView({
 interface TileActions {
   click: (e: React.MouseEvent, item: GridItem) => void;
   open: (id: string) => void;
-  toggle: (id: string) => void;
   favorite: (item: GridItem) => void;
+  toggleStack: (stackKey: string) => void;
 }
 
 const Tile = memo(function Tile({
@@ -1250,10 +1583,10 @@ const Tile = memo(function Tile({
   x,
   y,
   selected,
-  showCheckbox,
   sharp,
   fit,
   showTextBadge,
+  stackMeta,
   actions,
 }: {
   item: GridItem;
@@ -1262,16 +1595,25 @@ const Tile = memo(function Tile({
   x?: number;
   y?: number;
   selected: boolean;
-  showCheckbox: boolean;
   sharp: boolean;
   fit: GridFit;
   showTextBadge: boolean;
+  stackMeta?: PhotoStackMeta;
   actions: TileActions;
 }) {
   const t = useT();
   const minEdge = Math.min(width, height);
   const micro = minEdge < 64;
   const dense = minEdge < 92;
+  const [hoverPlay, setHoverPlay] = useState(false);
+  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isVideo = item.media_type === "video" && !micro;
+
+  useEffect(() => {
+    return () => {
+      if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
+    };
+  }, []);
 
   return (
     <div
@@ -1280,6 +1622,23 @@ const Tile = memo(function Tile({
       style={x !== undefined && y !== undefined ? { width, height, left: x, top: y } : { width, height }}
       onClick={(e) => actions.click(e, item)}
       onDoubleClick={() => actions.open(item.id)}
+      onMouseEnter={
+        isVideo
+          ? () => {
+              if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
+              hoverTimerRef.current = setTimeout(() => setHoverPlay(true), 450);
+            }
+          : undefined
+      }
+      onMouseLeave={
+        isVideo
+          ? () => {
+              if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
+              hoverTimerRef.current = null;
+              setHoverPlay(false);
+            }
+          : undefined
+      }
       className={cx(
         "photo-tile group shrink-0 overflow-hidden",
         micro ? "rounded-[3px]" : dense ? "rounded-[4px]" : "rounded-[6px]",
@@ -1289,35 +1648,26 @@ const Tile = memo(function Tile({
       )}
     >
       <Thumb item={item} sharp={sharp} fit={fit} dense={dense} micro={micro} />
+      {hoverPlay && (
+        <video
+          src={mediaUrl(item.id)}
+          muted
+          playsInline
+          autoPlay
+          loop
+          preload="metadata"
+          onError={() => setHoverPlay(false)}
+          className={cx(
+            "pointer-events-none absolute inset-0 size-full",
+            fit === "contain" ? "object-contain" : "object-cover",
+          )}
+        />
+      )}
 
       {/* Subtle hover scrim */}
       {item.media_type !== "audio" && !micro && (
         <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/30 via-transparent to-black/20 opacity-0 transition-opacity group-hover:opacity-100" />
       )}
-
-      {/* Selection checkbox */}
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          actions.toggle(item.id);
-        }}
-        className={cx(
-          "absolute flex items-center justify-center rounded-full border transition-all",
-          micro ? "left-1 top-1 size-3.5" : dense ? "left-1.5 top-1.5 size-4" : "left-2 top-2 size-5",
-          selected
-            ? "border-accent bg-accent text-white opacity-100 shadow"
-            : item.media_type === "audio"
-              ? showCheckbox && !micro
-                ? "border-fg-3 bg-surface/85 text-transparent opacity-100 hover:border-fg"
-                : "border-fg-3 bg-surface/80 text-transparent opacity-0 hover:border-fg group-hover:opacity-100"
-              : showCheckbox && !micro
-                ? "border-white/85 bg-black/45 text-transparent opacity-100 hover:bg-black/65"
-                : "border-white/75 bg-black/35 text-transparent opacity-0 hover:bg-black/60 group-hover:opacity-100",
-        )}
-      >
-        <Check size={micro ? 9 : dense ? 10 : 12} strokeWidth={3} />
-      </button>
 
       {/* Favorite button (hidden on unselected micro tiles to keep tiny thumbnails unobstructed) */}
       {(!micro || item.is_favorite) && (
@@ -1358,6 +1708,44 @@ const Tile = memo(function Tile({
           )}
         >
           <div className="flex items-center gap-1">
+            {stackMeta && (!stackMeta.expanded || stackMeta.isLead) && (
+              <button
+                type="button"
+                data-marquee-ignore
+                title={
+                  stackMeta.expanded
+                    ? t("stack.collapse", { n: stackMeta.count })
+                    : t("stack.expand", { n: stackMeta.count })
+                }
+                onClick={(e) => {
+                  e.stopPropagation();
+                  actions.toggleStack(stackMeta.key);
+                }}
+                className={cx(
+                  "pointer-events-auto tabular inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold shadow-xs transition",
+                  stackMeta.expanded
+                    ? "bg-accent text-white hover:opacity-90"
+                    : "bg-black/65 text-white hover:bg-black/85",
+                )}
+              >
+                <Layers size={9} />
+                <span>
+                  {stackMeta.expanded
+                    ? `${stackMeta.count}`
+                    : stackMeta.kind === "raw_pair"
+                      ? "RAW+JPG"
+                      : `${stackMeta.count}`}
+                </span>
+              </button>
+            )}
+            {item.has_edit && !dense && (
+              <span
+                className="flex items-center rounded bg-accent/80 px-1 py-0.5 text-[9.5px] font-medium text-white opacity-0 transition-opacity group-hover:opacity-100"
+                title={t("edit.nonDestructiveBadge")}
+              >
+                <SlidersHorizontal size={9} />
+              </span>
+            )}
             {item.live && (
               <span className="flex items-center rounded bg-black/45 px-1 py-1 text-white" title="LIVE">
                 <CircleDot size={dense ? 8 : 10} />
@@ -1376,7 +1764,7 @@ const Tile = memo(function Tile({
               </span>
             )}
             {!dense && (item.format === "heic" || item.format === "raw") && (
-              <span className="rounded bg-black/45 px-1.5 py-0.5 text-[10px] font-medium uppercase text-white">
+              <span className="rounded bg-black/45 px-1.5 py-0.5 text-[10px] font-medium uppercase text-white opacity-0 transition-opacity group-hover:opacity-100">
                 {item.format}
               </span>
             )}
@@ -1386,7 +1774,7 @@ const Tile = memo(function Tile({
               </span>
             )}
             {!dense && item.has_compressed && (
-              <span className="flex items-center gap-0.5 rounded bg-black/45 px-1 py-1 text-white">
+              <span className="flex items-center gap-0.5 rounded bg-black/45 px-1 py-1 text-white opacity-0 transition-opacity group-hover:opacity-100">
                 <Sparkles size={9} />
               </span>
             )}

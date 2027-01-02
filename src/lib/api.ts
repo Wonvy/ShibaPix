@@ -2,7 +2,7 @@ import type { Edit } from "./edit";
 import type { Genre, Mood } from "./music";
 import { isTauri, isWindows } from "./platform";
 
-export type StorageKind = "local" | "nas" | "r2";
+export type StorageKind = "local" | "nas";
 export type MediaType = "image" | "video" | "audio";
 
 export interface StorageLocation {
@@ -83,11 +83,13 @@ export interface GridItem {
   live: boolean;
   /** Offline visual text-density score (`0..=100`), or `null` if not yet measured. */
   text_score: number | null;
+  /** True when non-destructive parametric adjustments are active on this image. */
+  has_edit?: boolean;
 }
 
 /** Column order of `list_media_compact` in crates/store/src/index.rs. */
 type CompactRow = [
-  string, string, 0 | 1 | 2, string, number, number, number | null, number, number, 0 | 1, 0 | 1, number | null, 0 | 1, string, number, number, number,
+  string, string, 0 | 1 | 2, string, number, number, number | null, number, number, 0 | 1, 0 | 1, number | null, 0 | 1, string, number, number, number, (0 | 1)?,
 ];
 
 const fromCompact = (r: CompactRow): GridItem => ({
@@ -108,21 +110,75 @@ const fromCompact = (r: CompactRow): GridItem => ({
   rating: r[14],
   live: r[15] > 0,
   text_score: r[16] >= 0 ? r[16] : null,
+  has_edit: r[17] === 1,
 });
 
 export interface PhotoInfo {
+  version?: number;
   iso: number | null;
   f_number: number | null;
+  max_aperture?: number | null;
   exposure_time: number | null;
   exposure_bias: number | null;
   focal_length: number | null;
   focal_length_35mm: number | null;
   light_value: number | null;
+  brightness_value?: number | null;
   exposure_program: number | null;
+  exposure_mode?: number | null;
   metering_mode: number | null;
   white_balance: number | null;
+  light_source?: number | null;
   flash_fired: boolean | null;
+  flash_code?: number | null;
+  scene_capture_type?: number | null;
+  custom_rendered?: number | null;
+  digital_zoom_ratio?: number | null;
+  subject_distance?: number | null;
+  contrast?: number | null;
+  saturation?: number | null;
+  sharpness?: number | null;
   color_space: number | null;
+  color_profile?: string | null;
+  bits_per_sample?: number | null;
+  orientation?: number | null;
+  dpi?: number | null;
+  camera_make?: string | null;
+  camera_model?: string | null;
+  body_serial?: string | null;
+  lens_make?: string | null;
+  lens_model?: string | null;
+  lens_spec?: string | null;
+  lens_serial?: string | null;
+  software?: string | null;
+  artist?: string | null;
+  copyright?: string | null;
+  description?: string | null;
+  date_time_original?: string | null;
+  subsec_time_original?: string | null;
+  offset_time_original?: string | null;
+  gps_lat?: number | null;
+  gps_lon?: number | null;
+  gps_altitude?: number | null;
+  relative_altitude?: number | null;
+  gps_direction?: number | null;
+  gps_direction_ref?: string | null;
+  gps_speed_kmh?: number | null;
+  gps_h_error?: number | null;
+  gps_dop?: number | null;
+  gps_satellites?: string | null;
+  gps_datum?: string | null;
+  gps_timestamp?: string | null;
+  temperature_c?: number | null;
+  humidity_pct?: number | null;
+  pressure_hpa?: number | null;
+  water_depth_m?: number | null;
+  elevation_angle_deg?: number | null;
+  frame_rate?: number | null;
+  pixel_format?: string | null;
+  video_profile?: string | null;
+  audio_sample_rate?: number | null;
+  audio_channels?: number | null;
   tags: { group: string; name: string; value: string }[];
 }
 
@@ -222,6 +278,8 @@ export interface MediaFilter {
   storage_id?: string | null;
   album_id?: string | null;
   person_id?: string | null;
+  person_ids?: string[] | null;
+  person_match?: "any" | "all";
   pet_id?: string | null;
   species?: Species | null;
   media_type?: string | null;
@@ -246,6 +304,10 @@ export interface MediaFilter {
   min_text_score?: number;
   max_text_score?: number;
   color?: string;
+  has_gps?: boolean;
+  edited_only?: boolean;
+  large_aperture?: boolean;
+  focal_band?: "wide" | "standard" | "tele";
   sort?: string;
   limit?: number;
   offset?: number;
@@ -438,6 +500,33 @@ export interface SpaceStats {
   storages: StorageLocation[];
 }
 
+export interface StatBucket {
+  label: string;
+  count: number;
+}
+
+export interface AltitudeRecord {
+  media_id: string;
+  file_name: string;
+  altitude_m: number;
+  location_name: string | null;
+  taken_at: number;
+}
+
+export interface PhotographyStats {
+  total_photos: number;
+  geotagged_count: number;
+  unique_places: number;
+  edited_count: number;
+  cameras: StatBucket[];
+  lenses: StatBucket[];
+  focal_buckets: StatBucket[];
+  aperture_buckets: StatBucket[];
+  iso_buckets: StatBucket[];
+  years: StatBucket[];
+  highest_altitude: AltitudeRecord | null;
+}
+
 export interface ToolStatus {
   ffmpeg_path: string | null;
   ffmpeg_version: string | null;
@@ -445,6 +534,8 @@ export interface ToolStatus {
   magick_path: string | null;
   mozjpeg_builtin: boolean;
   oxipng_builtin: boolean;
+  hw_h264_encoder?: string | null;
+  hw_h265_encoder?: string | null;
 }
 
 export type FaceModelPresetId = "buffalo_s" | "buffalo_l" | "antelopev2";
@@ -498,6 +589,99 @@ export interface SemanticHit {
   score: number;
 }
 
+export interface SpeechModel {
+  id: string;
+  name: string;
+  kind: string;
+  task: string;
+  languages: string[];
+  engine: number;
+  recommended: string[];
+  license: string;
+  license_url: string;
+  homepage: string;
+  desc: Record<string, string>;
+  size: number;
+  installed: boolean;
+  supported: boolean;
+  retired: boolean;
+  received: number | null;
+}
+
+export interface SpeechOverview {
+  models: SpeechModel[];
+  selected: string | null;
+  dir: string;
+}
+
+export interface TranscriptCue {
+  start: number;
+  end: number;
+  text: string;
+}
+
+export interface MediaTranscript {
+  media_id: string;
+  model: string;
+  full_text: string;
+  cues: TranscriptCue[];
+  duration_secs?: number | null;
+  updated_at?: number;
+}
+
+export interface TranscriptState extends MediaTranscript {
+  state: "idle" | "loading" | "running" | "done" | "failed";
+  progress: number;
+  error: string | null;
+}
+
+export type WeatherProvider = "open_meteo" | "visual_crossing" | "custom";
+export type CustomWeatherFormat = "auto" | "simple_json" | "open_meteo" | "visual_crossing";
+export type WeatherUnit = "c" | "f";
+
+export interface WeatherConfig {
+  enabled: boolean;
+  provider: WeatherProvider;
+  api_key: string;
+  custom_url: string;
+  custom_format: CustomWeatherFormat;
+  custom_header_name: string;
+  custom_header_value: string;
+  unit: WeatherUnit;
+}
+
+export interface PhotoWeather {
+  provider: WeatherProvider | string;
+  source_label: string;
+  source_url: string | null;
+  icon: string;
+  wmo_code: number | null;
+  condition: string | null;
+  temp_c: number | null;
+  feels_like_c: number | null;
+  temp_min_c: number | null;
+  temp_max_c: number | null;
+  humidity_pct: number | null;
+  precip_mm: number | null;
+  wind_kmh: number | null;
+  cloud_cover_pct: number | null;
+  pressure_hpa: number | null;
+  sunrise: string | null;
+  sunset: string | null;
+  date: string;
+  hour: number;
+  is_hourly: boolean;
+  timezone: string | null;
+  cached: boolean;
+}
+
+export interface WeatherTestResult {
+  ok: boolean;
+  weather: PhotoWeather | null;
+  error: string | null;
+  latency_ms: number;
+}
+
 export interface AppStatus {
   version: string;
   data_dir: string;
@@ -507,6 +691,8 @@ export interface AppStatus {
   tools: ToolStatus;
   face_models: FaceModelStatus;
   semantic_models?: SemanticModelStatus;
+  speech_ready?: boolean;
+  speech_selected?: string | null;
 }
 
 export interface ImageCompressOptions {
@@ -521,6 +707,7 @@ export interface VideoTranscodeOptions {
   max_height: number;
   crf: number;
   audio_bitrate_kbps: number;
+  hardware_accel?: boolean;
 }
 
 /** Access for AI assistants and scripts on this computer. */
@@ -640,7 +827,10 @@ export type CoreEvent =
   | { type: "semantic_scan_progress"; processed: number; total: number; done: boolean; error: string | null }
   | { type: "videos_unreadable"; count: number }
   | { type: "model_download_progress"; model: string; downloaded: number; total: number | null }
-  | { type: "thumb_warm_progress"; processed: number; total: number; done: boolean };
+  | { type: "thumb_warm_progress"; processed: number; total: number; done: boolean }
+  | { type: "speech_model_progress"; id: string; received: number; total: number; state: "downloading" | "installed" | "failed"; error: string | null }
+  | { type: "audio_transcript_update"; media_id: string; state: "loading" | "running" | "done" | "failed"; model: string; full_text: string; cues: TranscriptCue[]; progress: number; error: string | null }
+  | { type: "audio_batch_progress"; processed: number; total: number; current_media_id: string | null; done: boolean; error: string | null };
 
 /** Build cross-platform Tauri custom URI scheme URL for `shibapix://`. */
 function schemeOrigin(): string {
@@ -689,11 +879,11 @@ export function mapTileUrl(provider: MapTileProvider = "osm"): string {
     case "amap":
     case "amap_dark":
     case "amap_light":
-      return "https://webrd01.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}";
+      return "https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}";
     case "amap_sat":
-      return "https://webst01.is.autonavi.com/appmaptile?style=6&x={x}&y={y}&z={z}";
+      return "https://webst0{s}.is.autonavi.com/appmaptile?style=6&x={x}&y={y}&z={z}";
     case "amap_label":
-      return "https://webst01.is.autonavi.com/appmaptile?style=8&x={x}&y={y}&z={z}";
+      return "https://webst0{s}.is.autonavi.com/appmaptile?style=8&x={x}&y={y}&z={z}";
     case "esri_sat":
       return "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}";
     default:
@@ -701,11 +891,12 @@ export function mapTileUrl(provider: MapTileProvider = "osm"): string {
   }
 }
 
-export function mediaUrl(mediaId: string, converted = false, attempt = 0): string {
+export function mediaUrl(mediaId: string, converted = false, attempt = 0, original = false): string {
   if (!isTauri) return `https://picsum.photos/seed/${encodeURIComponent(mediaId)}/1600/1080`;
   const params: string[] = [];
   if (converted) params.push("converted");
-  if (versions[mediaId]) params.push(`v=${versions[mediaId]}`);
+  if (original) params.push("original=1");
+  if (!original && versions[mediaId]) params.push(`v=${versions[mediaId]}`);
   if (attempt > 0) params.push(`r=${attempt}`);
   const qs = params.length > 0 ? `?${params.join("&")}` : "";
   return `${schemeOrigin()}/media/${encodeURIComponent(mediaId)}${qs}`;
@@ -783,18 +974,71 @@ export const api = {
   },
   /** `edit` goes to crates/media/src/edit.rs; the answer names the edited photo. */
   editPhoto: (id: string, edit: Edit, replace: boolean) => rpc<{ id: string }>("media.edit", { id, edit, replace }),
+  getPhotoEdit: (id: string) => rpc<{ edit: Partial<Edit> | null }>("media.get_edit", { id }),
+  saveNonDestructiveEdit: (id: string, edit: Edit) =>
+    rpc<{ id: string }>("media.save_non_destructive_edit", { id, edit }),
+  revertPhotoEdits: (ids: string[]) => rpc<{ reverted: number }>("media.revert_edit", { ids }),
+  batchApplyEdit: (ids: string[], edit: Edit) =>
+    rpc<{ applied: number }>("media.batch_apply_edit", { ids, edit }),
+  captureVideoFrame: (id: string, at_ms: number) =>
+    rpc<{ id: string; file_name: string }>("video.capture_frame", { id, at_ms }),
+  trimVideo: (id: string, start_ms: number, end_ms: number, replace: boolean) =>
+    rpc<{ id: string }>("video.trim", { id, start_ms, end_ms, replace }),
   checkLive: (id: string) => rpc<{ live: boolean }>("media.live", { id }),
   photoInfo: (id: string) => rpc<PhotoInfo>("media.exif", { id }),
+  photoWeather: (id: string, lang: string) => rpc<PhotoWeather | null>("media.weather", { id, lang }),
+  getWeatherConfig: () => rpc<WeatherConfig>("weather.config_get"),
+  setWeatherConfig: (config: WeatherConfig) =>
+    rpc<WeatherConfig>("weather.config_set", config as unknown as Record<string, unknown>),
+  testWeatherConfig: (config: WeatherConfig, lang: string) =>
+    rpc<WeatherTestResult>("weather.test", { config, lang }),
+  clearWeatherCache: () => rpc<{ freed_bytes: number }>("weather.clear_cache"),
   categoryCounts: (storage_id?: string | null) =>
     rpc<CategoryCounts>("media.category_counts", storage_id ? { storage_id } : undefined),
   reclassifyScreenshots: () => rpc<{ promoted: number }>("media.reclassify_screenshots"),
   getMediaDetail: (id: string) =>
-    rpc<{ item: MediaItem; albums: Album[]; faces: FaceDetection[] }>("media.get", { id }),
+    rpc<{ item: MediaItem; albums: Album[]; faces: FaceDetection[]; tags?: string[] }>("media.get", { id }),
   timelineBuckets: () => rpc<TimelineBucket[]>("media.timeline_buckets"),
   listGeoPoints: (storage_id?: string | null) =>
     rpc<GeoMediaPoint[]>("media.geo_points", storage_id ? { storage_id } : undefined),
-  setMediaGps: (ids: string[], lat: number | null, lon: number | null) =>
-    rpc<{ changed: number }>("media.set_gps", { ids, lat, lon }),
+  setMediaGps: (ids: string[], lat: number | null, lon: number | null, location_name?: string | null) =>
+    rpc<{ changed: number; location_name?: string | null }>("media.set_gps", {
+      ids,
+      lat,
+      lon,
+      ...(location_name !== undefined ? { location_name } : {}),
+    }),
+  setMediaLocation: (ids: string[], location_name: string | null) =>
+    rpc<{ changed: number }>("media.set_location", { ids, location_name }),
+  adjustMediaTime: (input: {
+    ids: string[];
+    mode: "shift" | "set" | "filename";
+    offset_secs?: number;
+    base_ts?: number;
+    step_secs?: number;
+    update_mtime?: boolean;
+    dry_run?: boolean;
+  }) =>
+    rpc<{
+      updated: number;
+      skipped: number;
+      previews: { id: string; file_name: string; old_ts: number; new_ts: number }[];
+    }>("media.adjust_time", input),
+  matchGpx: (input: {
+    gpx_xml?: string;
+    gpx_path?: string;
+    ids?: string[];
+    max_gap_secs?: number;
+    camera_offset_secs?: number;
+    overwrite_existing?: boolean;
+    dry_run?: boolean;
+  }) =>
+    rpc<{
+      track_points: number;
+      candidates: number;
+      matched: number;
+      updated: number;
+    }>("media.match_gpx", input),
   setRating: (ids: string[], rating: number) => rpc<{ changed: number }>("media.set_rating", { ids, rating }),
   setFavorite: (ids: string[], favorite: boolean) =>
     rpc<{ changed: number }>("media.set_favorite", { ids, favorite }),
@@ -805,7 +1049,10 @@ export const api = {
   batchRename: (ids: string[], pattern: string) =>
     rpc<{ succeeded: number; failed: string[] }>("media.batch_rename", { ids, pattern }),
   batchDelete: (ids: string[], mode: "trash" | "index_only" | "permanent") =>
-    rpc<{ succeeded: number; failed: string[]; system_bin: number }>("media.batch_delete", { ids, mode }),
+    rpc<{ succeeded: number; failed: string[]; system_bin: number; trashed_ids?: string[] }>(
+      "media.batch_delete",
+      { ids, mode },
+    ),
 
   /** `look` also checks the trash folders themselves, which takes longer on a NAS. */
   listTrash: (look: boolean) => rpc<TrashStatus>("trash.list", { look }),
@@ -823,6 +1070,7 @@ export const api = {
   restoreBackup: (path: string) => rpc<{ ok: boolean }>("backup.restore", { path }),
 
   listAlbums: () => rpc<Album[]>("albums.list"),
+  listAlbumPersons: (album_id: string) => rpc<Person[]>("albums.persons", { album_id }),
   /** With `rules` the album fills itself with what matches. */
   createAlbum: (name: string, description = "", rules?: MediaFilter) =>
     rpc<Album>("albums.create", { name, description, rules }),
@@ -938,6 +1186,7 @@ export const api = {
 
   scanDuplicates: (max_hamming = 6) => rpc<DuplicateGroup[]>("duplicates.scan", { max_hamming }),
   spaceStats: () => rpc<SpaceStats>("stats.space"),
+  photographyStats: () => rpc<PhotographyStats>("stats.photography"),
   clearThumbCache: () => rpc<{ freed_bytes: number }>("cache.clear_thumbs"),
   cacheStats: () => rpc<CacheStats>("cache.stats"),
   prewarmThumbs: () => rpc<{ started: boolean }>("cache.prewarm_thumbs"),
@@ -984,6 +1233,21 @@ export const api = {
   writeLog: (level: "info" | "warn" | "error", source: string, message: string) =>
     rpc<{ ok: boolean }>("logs.write", { level, source, message }),
   clearLogs: () => rpc<{ freed_bytes: number }>("logs.clear"),
+
+  speechOverview: () => rpc<SpeechOverview>("speech.overview"),
+  speechDownload: (id: string) => rpc<{ started: boolean }>("speech.download", { id }),
+  speechSelect: (id: string) => rpc<SpeechOverview>("speech.select", { id }),
+  speechRemove: (id: string) => rpc<SpeechOverview>("speech.remove", { id }),
+  speechImport: (id: string, path: string) => rpc<SpeechOverview>("speech.import", { id, path }),
+
+  transcribeAudio: (id: string, force = false) => rpc<TranscriptState>("audio.transcribe", { id, force }),
+  transcribeAudioBatch: (ids?: string[], force = false) =>
+    rpc<{ started: boolean; total: number }>("audio.transcribe_batch", { ids, force }),
+  stopTranscribeAudio: (id?: string) => rpc<{ ok: boolean }>("audio.stop_transcribe", id ? { id } : {}),
+  getAudioTranscript: (id: string) => rpc<TranscriptState>("audio.transcript_get", { id }),
+  listAudioTranscripts: (ids?: string[]) => rpc<MediaTranscript[]>("audio.transcripts_list", ids ? { ids } : {}),
+  deleteAudioTranscript: (id: string) => rpc<{ deleted: boolean }>("audio.transcript_delete", { id }),
+  audioWaveform: (id: string, buckets = 180) => rpc<number[]>("audio.waveform", { id, buckets }),
 };
 
 let mockFaceInstalled: Record<FaceModelPresetId, boolean> = {
@@ -993,6 +1257,193 @@ let mockFaceInstalled: Record<FaceModelPresetId, boolean> = {
 };
 let mockFaceActive: FaceModelPresetId = "buffalo_s";
 let mockSemanticInstalled = false;
+let mockWeatherConfig: WeatherConfig = {
+  enabled: true,
+  provider: "open_meteo",
+  api_key: "",
+  custom_url: "",
+  custom_format: "auto",
+  custom_header_name: "",
+  custom_header_value: "",
+  unit: "c",
+};
+
+function buildMockWeather(cfg: WeatherConfig, lang: string, mediaId?: string): PhotoWeather {
+  const isZh = lang.startsWith("zh");
+  const isVc = cfg.provider === "visual_crossing";
+  const isCustom = cfg.provider === "custom";
+  const presets: {
+    icon: string;
+    wmo: number;
+    zh: string;
+    en: string;
+    temp: number;
+    min: number;
+    max: number;
+    hum: number;
+    precip: number;
+    wind: number;
+    clouds: number;
+    hour: number;
+  }[] = [
+    { icon: "clear-day", wmo: 0, zh: "晴朗", en: "Clear sky", temp: 22.4, min: 15.8, max: 25.2, hum: 54, precip: 0, wind: 11.2, clouds: 8, hour: 16 },
+    { icon: "rain", wmo: 63, zh: "中雨", en: "Moderate rain", temp: 18.6, min: 16.0, max: 20.1, hum: 91, precip: 4.8, wind: 22.4, clouds: 95, hour: 14 },
+    { icon: "fog", wmo: 45, zh: "晨雾", en: "Morning fog", temp: 16.2, min: 13.5, max: 21.0, hum: 96, precip: 0, wind: 6.2, clouds: 80, hour: 7 },
+    { icon: "snow", wmo: 73, zh: "中雪", en: "Moderate snow", temp: -1.4, min: -4.8, max: 0.6, hum: 84, precip: 2.6, wind: 16.8, clouds: 88, hour: 19 },
+    { icon: "partly-cloudy-day", wmo: 2, zh: "部分多云", en: "Partially cloudy", temp: 21.6, min: 16.4, max: 25.8, hum: 64, precip: 0, wind: 12.6, clouds: 42, hour: 14 },
+    { icon: "clear-night", wmo: 0, zh: "晴夜", en: "Clear night", temp: 13.8, min: 10.2, max: 19.5, hum: 68, precip: 0, wind: 8.4, clouds: 5, hour: 21 },
+  ];
+  const idx = mediaId
+    ? Math.abs(Array.from(mediaId).reduce((a, ch) => a * 31 + ch.charCodeAt(0), 0)) % presets.length
+    : 4;
+  const p = presets[idx]!;
+  return {
+    provider: cfg.provider,
+    source_label: isCustom ? "Custom API" : isVc ? "Visual Crossing Weather" : "Open-Meteo",
+    source_url: isCustom
+      ? null
+      : isVc
+        ? "https://www.visualcrossing.com/"
+        : "https://open-meteo.com/",
+    icon: p.icon,
+    wmo_code: isVc ? null : p.wmo,
+    condition: isVc || isCustom ? (isZh ? p.zh : p.en) : null,
+    temp_c: p.temp,
+    feels_like_c: +(p.temp - 0.4).toFixed(1),
+    temp_min_c: p.min,
+    temp_max_c: p.max,
+    humidity_pct: p.hum,
+    precip_mm: p.precip,
+    wind_kmh: p.wind,
+    cloud_cover_pct: p.clouds,
+    pressure_hpa: 1014.2,
+    sunrise: "05:32",
+    sunset: "18:41",
+    date: "2025-06-01",
+    hour: p.hour,
+    is_hourly: true,
+    timezone: "Asia/Shanghai",
+    cached: false,
+  };
+}
+
+interface MockPerson {
+  id: string;
+  name: string;
+  cover_face_id: string | null;
+  is_hidden: boolean;
+  group_id: string | null;
+  media_ids: string[];
+  created_at: number;
+  updated_at: number;
+}
+
+const mockNow = Math.floor(Date.now() / 1000);
+let mockPersons: MockPerson[] = [
+  { id: "person-1", name: "林小柴", cover_face_id: "face-shiba-1", is_hidden: false, group_id: null, media_ids: ["geo-01", "geo-02", "geo-06", "geo-09", "geo-11", "geo-13", "geo-15", "geo-22", "geo-24", "geo-26", "geo-28"], created_at: mockNow - 9000, updated_at: mockNow - 100 },
+  { id: "person-2", name: "苏念", cover_face_id: "face-sunian-2", is_hidden: false, group_id: null, media_ids: ["geo-01", "geo-03", "geo-06", "geo-11", "geo-15", "geo-18", "geo-22", "geo-24", "geo-28"], created_at: mockNow - 8000, updated_at: mockNow - 200 },
+  { id: "person-3", name: "妈妈", cover_face_id: "face-mom-3", is_hidden: false, group_id: null, media_ids: ["geo-03", "geo-07", "geo-09", "geo-16", "geo-26"], created_at: mockNow - 7000, updated_at: mockNow - 300 },
+  { id: "person-4", name: "Person 1", cover_face_id: "face-p1", is_hidden: false, group_id: null, media_ids: ["geo-02", "geo-05", "geo-10", "geo-17"], created_at: mockNow - 6000, updated_at: mockNow - 400 },
+  { id: "person-5", name: "Person 2", cover_face_id: "face-p2", is_hidden: false, group_id: null, media_ids: ["geo-04", "geo-08", "geo-20"], created_at: mockNow - 5000, updated_at: mockNow - 500 },
+  { id: "person-6", name: "Person 3", cover_face_id: "face-p3", is_hidden: false, group_id: null, media_ids: ["geo-12", "geo-14"], created_at: mockNow - 4000, updated_at: mockNow - 600 },
+  { id: "person-7", name: "Person 4", cover_face_id: "face-p4", is_hidden: false, group_id: null, media_ids: ["geo-19"], created_at: mockNow - 3000, updated_at: mockNow - 700 },
+  { id: "person-8", name: "Person 5", cover_face_id: "face-p5", is_hidden: false, group_id: null, media_ids: ["geo-21"], created_at: mockNow - 2000, updated_at: mockNow - 800 },
+  { id: "person-9", name: "Person 6", cover_face_id: "face-p6", is_hidden: false, group_id: null, media_ids: ["geo-25"], created_at: mockNow - 1000, updated_at: mockNow - 900 },
+];
+let mockPersonGroups: PersonGroup[] = [];
+let mockAlbums: (Album & { manual_ids: string[] })[] = [
+  {
+    id: "album-trip-2025",
+    name: "2025 旅途精选",
+    description: "东京、京都、三亚与成都",
+    cover_media_id: "geo-24",
+    item_count: 10,
+    created_at: mockNow - 5000,
+    updated_at: mockNow - 200,
+    rules: null,
+    manual_ids: ["geo-11", "geo-13", "geo-15", "geo-16", "geo-18", "geo-22", "geo-24", "geo-25", "geo-26", "geo-28"],
+  },
+];
+
+const mockRatings = new Map<string, number>();
+const mockTagsByMedia = new Map<string, string[]>();
+
+function mockMatchFilter(filter?: Record<string, unknown> | MediaFilter | null): GeoMediaPoint[] {
+  const f = (filter ?? {}) as MediaFilter;
+  let list = [...BROWSER_MOCK_GEO];
+  if (f.album_id) {
+    const album = mockAlbums.find((a) => a.id === f.album_id);
+    if (!album) return [];
+    if (album.rules) {
+      const ruleIds = new Set(mockMatchFilter(album.rules).map((m) => m.id));
+      list = list.filter((m) => ruleIds.has(m.id));
+    } else {
+      const set = new Set(album.manual_ids);
+      list = list.filter((m) => set.has(m.id));
+    }
+  }
+  if (f.person_id) {
+    const p = mockPersons.find((x) => x.id === f.person_id);
+    const set = new Set(p?.media_ids ?? []);
+    list = list.filter((m) => set.has(m.id));
+  }
+  if (f.person_ids && f.person_ids.length > 0) {
+    const sets = f.person_ids.map((pid) => new Set(mockPersons.find((x) => x.id === pid)?.media_ids ?? []));
+    if (f.person_match === "all") {
+      list = list.filter((m) => sets.every((s) => s.has(m.id)));
+    } else {
+      list = list.filter((m) => sets.some((s) => s.has(m.id)));
+    }
+  }
+  if (f.favorites_only) list = list.filter((m) => m.is_favorite);
+  if (f.media_type === "image" || f.media_type === "video") list = list.filter((m) => m.media_type === f.media_type);
+  if (f.query) {
+    const q = f.query.toLowerCase();
+    list = list.filter((m) => m.file_name.toLowerCase().includes(q) || (m.location_name ?? "").toLowerCase().includes(q));
+  }
+  return list;
+}
+
+function hydrateMockAlbum(a: Album & { manual_ids: string[] }): Album {
+  if (a.rules) {
+    const matched = mockMatchFilter(a.rules);
+    return {
+      id: a.id,
+      name: a.name,
+      description: a.description,
+      cover_media_id: matched[matched.length - 1]?.id ?? null,
+      item_count: matched.length,
+      created_at: a.created_at,
+      updated_at: a.updated_at,
+      rules: a.rules,
+    };
+  }
+  return {
+    id: a.id,
+    name: a.name,
+    description: a.description,
+    cover_media_id: a.cover_media_id ?? a.manual_ids[0] ?? null,
+    item_count: a.manual_ids.length,
+    created_at: a.created_at,
+    updated_at: a.updated_at,
+    rules: null,
+  };
+}
+
+function toMockPersonDto(p: MockPerson, mediaIdsOverride?: Set<string>): Person {
+  const count = mediaIdsOverride ? p.media_ids.filter((id) => mediaIdsOverride.has(id)).length : p.media_ids.length;
+  return {
+    id: p.id,
+    name: p.name,
+    cover_face_id: p.cover_face_id,
+    face_count: count,
+    media_count: count,
+    is_hidden: p.is_hidden,
+    group_id: p.group_id,
+    created_at: p.created_at,
+    updated_at: p.updated_at,
+  };
+}
 
 function buildMockFaceStatus(): FaceModelStatus {
   const presets = (
@@ -1088,20 +1539,76 @@ function browserMockRpc(method: string, _params?: Record<string, unknown>): unkn
   }
   if (method === "stats.space") {
     return {
-      total_items: 0,
-      image_count: 0,
-      video_count: 0,
-      audio_count: 0,
-      favorite_count: 0,
-      album_count: 0,
-      person_count: 0,
-      face_count: 0,
-      total_bytes: 0,
-      compressed_items: 0,
-      saved_bytes: 0,
-      cache_bytes: 0,
-      by_format: [],
+      trash_count: 0,
+      total_items: BROWSER_MOCK_GEO.length,
+      image_count: BROWSER_MOCK_GEO.filter((m) => m.media_type === "image").length,
+      video_count: BROWSER_MOCK_GEO.filter((m) => m.media_type === "video").length,
+      audio_count: BROWSER_MOCK_AUDIO.length,
+      favorite_count: BROWSER_MOCK_GEO.filter((m) => m.is_favorite).length,
+      album_count: mockAlbums.length,
+      person_count: mockPersons.filter((p) => !p.is_hidden).length,
+      face_count: mockPersons.reduce((acc, p) => acc + p.media_ids.length, 0),
+      total_bytes: 184_000_000,
+      compressed_items: 2,
+      saved_bytes: 46_000_000,
+      cache_bytes: 12_400_000,
+      by_format: [
+        { format: "jpeg", media_type: "image", count: 14, bytes: 96_000_000 },
+        { format: "mp4", media_type: "video", count: 2, bytes: 88_000_000 },
+      ],
       storages: [],
+    };
+  }
+  if (method === "stats.photography") {
+    const lead = BROWSER_MOCK_GEO[0]!;
+    return {
+      total_photos: 1420,
+      geotagged_count: 986,
+      unique_places: 28,
+      edited_count: 134,
+      cameras: [
+        { label: "FUJIFILM X-T5", count: 640 },
+        { label: "Apple iPhone 16 Pro", count: 520 },
+        { label: "Sony ILCE-7M4", count: 260 },
+      ],
+      lenses: [
+        { label: "XF35mmF2 R WR", count: 380 },
+        { label: "XF16-55mmF2.8 R LM WR", count: 260 },
+        { label: "FE 24-70mm F2.8 GM II", count: 220 },
+      ],
+      focal_buckets: [
+        { label: "<24mm", count: 195 },
+        { label: "24-35mm", count: 480 },
+        { label: "36-65mm", count: 410 },
+        { label: "66-120mm", count: 215 },
+        { label: ">120mm", count: 120 },
+      ],
+      aperture_buckets: [
+        { label: "≤f/1.8", count: 340 },
+        { label: "f/2-2.8", count: 520 },
+        { label: "f/3.2-5.6", count: 360 },
+        { label: "f/6.3-11", count: 170 },
+        { label: "≥f/13", count: 30 },
+      ],
+      iso_buckets: [
+        { label: "≤200", count: 690 },
+        { label: "201-800", count: 430 },
+        { label: "801-3200", count: 220 },
+        { label: ">3200", count: 80 },
+      ],
+      years: [
+        { label: "2022", count: 210 },
+        { label: "2023", count: 340 },
+        { label: "2024", count: 480 },
+        { label: "2025", count: 390 },
+      ],
+      highest_altitude: {
+        media_id: lead.id,
+        file_name: lead.file_name,
+        altitude_m: 4280.5,
+        location_name: lead.location_name ?? "中国 · 四川省",
+        taken_at: lead.taken_at,
+      },
     };
   }
   if (method === "cache.stats") {
@@ -1180,7 +1687,32 @@ function browserMockRpc(method: string, _params?: Record<string, unknown>): unkn
   }
   if (method === "logs.clear") return { freed_bytes: 0 };
   if (method === "media.list_compact") {
-    const rows = BROWSER_MOCK_GEO.map((m) => [
+    if (_params?.media_type === "audio") {
+      const q = String(_params?.query ?? "").trim().toLowerCase();
+      const rows = BROWSER_MOCK_AUDIO
+        .filter((a) => !q || a.file_name.toLowerCase().includes(q))
+        .map((a) => [
+          a.id,
+          a.file_name,
+          2,
+          a.format,
+          0,
+          0,
+          a.duration_ms,
+          a.taken_at,
+          a.size_bytes,
+          a.is_favorite ? 1 : 0,
+          0,
+          null,
+          0,
+          "",
+          a.rating,
+          0,
+          -1,
+        ]);
+      return JSON.stringify(rows);
+    }
+    const rows = mockMatchFilter(_params).map((m) => [
       m.id,
       m.file_name,
       m.media_type === "video" ? 1 : m.media_type === "audio" ? 2 : 0,
@@ -1195,7 +1727,7 @@ function browserMockRpc(method: string, _params?: Record<string, unknown>): unkn
       null,
       0,
       "",
-      m.is_favorite ? 5 : 4,
+      mockRatings.get(m.id) ?? (m.is_favorite ? 5 : 4),
       0,
       4,
     ]);
@@ -1237,7 +1769,7 @@ function browserMockRpc(method: string, _params?: Record<string, unknown>): unkn
         sha256: null,
         dhash: null,
         is_favorite: m.is_favorite,
-        rating: m.is_favorite ? 5 : 4,
+        rating: mockRatings.get(m.id) ?? (m.is_favorite ? 5 : 4),
         thumb_ready: true,
         faces_scanned: true,
         compressed_path: null,
@@ -1246,16 +1778,176 @@ function browserMockRpc(method: string, _params?: Record<string, unknown>): unkn
         color_palette: "#c63928,#e67e22,#2d4a31,#eab974,#1c1f22",
         color_buckets: (1 << 0) | (1 << 1) | (1 << 3),
       },
-      albums: [],
+      albums: mockAlbums
+        .filter((a) => (a.rules ? mockMatchFilter(a.rules).some((x) => x.id === m.id) : a.manual_ids.includes(m.id)))
+        .map(hydrateMockAlbum),
       faces: [],
+      tags: mockTagsByMedia.get(m.id) ?? [],
     };
+  }
+  if (method === "media.set_favorite") {
+    const ids = new Set(Array.isArray(_params?.ids) ? (_params.ids as string[]) : []);
+    const fav = Boolean(_params?.favorite);
+    for (const m of BROWSER_MOCK_GEO) if (ids.has(m.id)) m.is_favorite = fav;
+    return { changed: ids.size };
+  }
+  if (method === "media.set_rating") {
+    const ids = Array.isArray(_params?.ids) ? (_params.ids as string[]) : [];
+    const r = Number(_params?.rating ?? 0);
+    for (const id of ids) mockRatings.set(id, r);
+    return { changed: ids.length };
+  }
+  if (method === "media.batch_rename") {
+    const ids = Array.isArray(_params?.ids) ? (_params.ids as string[]) : [];
+    const pattern = String(_params?.pattern ?? "").trim();
+    for (const id of ids) {
+      const m = BROWSER_MOCK_GEO.find((x) => x.id === id);
+      if (m && pattern) {
+        const dot = m.file_name.lastIndexOf(".");
+        const ext = dot > 0 ? m.file_name.slice(dot) : "";
+        m.file_name = `${pattern}${ext}`;
+      }
+    }
+    return { succeeded: ids.length, failed: [] };
+  }
+  if (method === "media.adjust_time") {
+    const ids = Array.isArray(_params?.ids) ? (_params.ids as string[]) : [];
+    const baseTs = Number(_params?.base_ts ?? 0);
+    for (const id of ids) {
+      const m = BROWSER_MOCK_GEO.find((x) => x.id === id);
+      if (m && baseTs > 0) m.taken_at = baseTs;
+    }
+    return { updated: ids.length, skipped: 0, previews: [] };
+  }
+  if (method === "media.set_location") {
+    const ids = Array.isArray(_params?.ids) ? (_params.ids as string[]) : [];
+    const loc = (_params?.location_name as string | null | undefined) ?? null;
+    for (const id of ids) {
+      const m = BROWSER_MOCK_GEO.find((x) => x.id === id);
+      if (m) m.location_name = loc;
+    }
+    return { changed: ids.length };
+  }
+  if (method === "media.set_gps") {
+    const ids = Array.isArray(_params?.ids) ? (_params.ids as string[]) : [];
+    const lat = typeof _params?.lat === "number" ? _params.lat : null;
+    const lon = typeof _params?.lon === "number" ? _params.lon : null;
+    const loc = typeof _params?.location_name === "string" ? _params.location_name : null;
+    for (const id of ids) {
+      const m = BROWSER_MOCK_GEO.find((x) => x.id === id);
+      if (m) {
+        if (lat !== null && lon !== null) {
+          m.gps_lat = lat;
+          m.gps_lon = lon;
+        }
+        if (loc !== null) m.location_name = loc;
+      }
+    }
+    return { changed: ids.length, location_name: loc };
+  }
+  if (method === "tags.update") {
+    const ids = Array.isArray(_params?.ids) ? (_params.ids as string[]) : [];
+    const add = Array.isArray(_params?.add) ? (_params.add as string[]) : [];
+    const remove = new Set(Array.isArray(_params?.remove) ? (_params.remove as string[]) : []);
+    for (const id of ids) {
+      const cur = (mockTagsByMedia.get(id) ?? []).filter((t) => !remove.has(t));
+      mockTagsByMedia.set(id, Array.from(new Set([...cur, ...add])));
+    }
+    return { ok: true };
   }
   if (method === "media.geo_points") {
     return BROWSER_MOCK_GEO;
   }
+  if (method === "media.exif") {
+    const id = String(_params?.id ?? BROWSER_MOCK_GEO[0]!.id);
+    const m = BROWSER_MOCK_GEO.find((x) => x.id === id) ?? BROWSER_MOCK_GEO[0]!;
+    return {
+      version: 2,
+      iso: 200,
+      f_number: 2.0,
+      max_aperture: 2.0,
+      exposure_time: 1 / 500,
+      exposure_bias: -0.3,
+      focal_length: 35,
+      focal_length_35mm: 53,
+      light_value: 11.9,
+      brightness_value: 9.2,
+      exposure_program: 3,
+      exposure_mode: 0,
+      metering_mode: 5,
+      white_balance: 0,
+      light_source: 1,
+      flash_fired: false,
+      scene_capture_type: 1,
+      color_space: 65535,
+      color_profile: "Display P3",
+      bits_per_sample: 14,
+      orientation: 1,
+      dpi: 300,
+      camera_make: "FUJIFILM",
+      camera_model: "X-T5",
+      body_serial: "3A004821",
+      lens_make: "FUJIFILM",
+      lens_model: "XF35mmF2 R WR",
+      lens_spec: "35mm f/2",
+      software: "Digital Camera X-T5 Ver4.00",
+      offset_time_original: "+08:00",
+      subsec_time_original: "420",
+      gps_lat: m.gps_lat,
+      gps_lon: m.gps_lon,
+      gps_altitude: 1482.6,
+      relative_altitude: 86.4,
+      gps_direction: 142.5,
+      gps_direction_ref: "T",
+      gps_speed_kmh: 4.2,
+      gps_h_error: 3.8,
+      gps_satellites: "14",
+      gps_datum: "WGS-84",
+      tags: [
+        { group: "image", name: "Make", value: "FUJIFILM" },
+        { group: "image", name: "Model", value: "X-T5" },
+        { group: "image", name: "Software", value: "Digital Camera X-T5 Ver4.00" },
+        { group: "exif", name: "ExposureTime", value: "1/500 s" },
+        { group: "exif", name: "FNumber", value: "f/2.0" },
+        { group: "exif", name: "PhotographicSensitivity", value: "200" },
+        { group: "exif", name: "FocalLength", value: "35 mm" },
+        { group: "exif", name: "FocalLengthIn35mmFilm", value: "53 mm" },
+        { group: "exif", name: "LensModel", value: "XF35mmF2 R WR" },
+        { group: "gps", name: "GPSAltitude", value: "1482.6 meters above sea level" },
+        { group: "gps", name: "RelativeAltitude", value: "+86.4 m" },
+        { group: "gps", name: "GPSImgDirection", value: "142.5 degrees in true direction" },
+      ],
+    };
+  }
   if (method === "media.facets") return { tags: [], cameras: [], lenses: [] };
   if (method === "tags.of") return [];
   if (method === "media.live") return { live: false };
+  if (method === "weather.config_get") {
+    return mockWeatherConfig;
+  }
+  if (method === "weather.config_set") {
+    mockWeatherConfig = { ...mockWeatherConfig, ...(_params as Partial<WeatherConfig>) };
+    return mockWeatherConfig;
+  }
+  if (method === "weather.clear_cache") return { freed_bytes: 0 };
+  if (method === "weather.test") {
+    const cfg = (_params?.config as WeatherConfig | undefined) ?? mockWeatherConfig;
+    const lang = String(_params?.lang ?? "zh");
+    return {
+      ok: true,
+      latency_ms: 142,
+      error: null,
+      weather: buildMockWeather(cfg, lang),
+    };
+  }
+  if (method === "media.weather") {
+    if (!mockWeatherConfig.enabled || (typeof navigator !== "undefined" && navigator.onLine === false)) {
+      return null;
+    }
+    const lang = String(_params?.lang ?? "zh");
+    const mediaId = typeof _params?.id === "string" ? _params.id : undefined;
+    return buildMockWeather(mockWeatherConfig, lang, mediaId);
+  }
   if (method.startsWith("trash.")) return { items: [], days: 30, succeeded: 0, failed: [] };
   if (method === "folder_data.status") return { on: true, folders: [] };
   if (method === "backup.status") return { dir: null, files: [], error: null, recovered: null };
@@ -1276,6 +1968,60 @@ function browserMockRpc(method: string, _params?: Record<string, unknown>): unkn
     running: false, addresses: [], devices: 0, password_set: false, upload: { enabled: false, dir: null, by_month: false },
   };
   if (method === "pets.status") return { models: { ready: false, missing_bytes: 108752596 }, scanning: false, waiting: 0, species: {}, pets: [] };
+  if (method === "speech.overview") {
+    return {
+      selected: null,
+      dir: "speech/models",
+      models: [
+        {
+          id: "sense-voice-small",
+          name: "SenseVoice Small",
+          kind: "sense_voice",
+          task: "asr",
+          languages: ["zh", "yue", "en", "ja", "ko"],
+          engine: 1,
+          recommended: ["zh"],
+          license: "FunASR Model License 1.1",
+          license_url: "https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE",
+          homepage: "https://github.com/FunAudioLLM/SenseVoice",
+          desc: {
+            zh: "阿里 FunAudioLLM 的模型。中文和粤语最准，带标点，速度很快。",
+            en: "From Alibaba's FunAudioLLM. Best for Mandarin and Cantonese, adds punctuation, very fast.",
+          },
+          size: 239549735,
+          installed: false,
+          supported: true,
+          retired: false,
+          received: null,
+        },
+      ],
+    };
+  }
+  if (method === "audio.transcripts_list") return [];
+  if (method === "audio.transcript_get") {
+    return { media_id: String(_params?.id ?? ""), state: "idle", model: "", full_text: "", cues: [], progress: 0, error: null };
+  }
+  if (method === "audio.waveform") {
+    const id = String(_params?.id ?? "audio");
+    const n = Number(_params?.buckets ?? 180);
+    let h = 2166136261;
+    for (let i = 0; i < id.length; i++) {
+      h ^= id.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    const out: number[] = [];
+    let phrase = 0.4;
+    for (let i = 0; i < n; i++) {
+      h ^= h << 13;
+      h ^= h >>> 17;
+      h ^= h << 5;
+      const r = ((h >>> 0) % 1000) / 1000;
+      if (i % 14 === 0) phrase = r < 0.22 ? 0.05 : 0.25 + r * 0.72;
+      const v = phrase < 0.08 ? 0.03 + r * 0.04 : Math.max(0.05, Math.min(1, phrase * (0.45 + r * 0.75)));
+      out.push(v);
+    }
+    return out;
+  }
   if (method === "semantic.status") {
     return buildMockSemanticStatus();
   }
@@ -1283,6 +2029,130 @@ function browserMockRpc(method: string, _params?: Record<string, unknown>): unkn
   if (["pets.unnamed", "pets.sightings", "pets.suggestions", "pets.in_photo"].includes(method)) return [];
   if (method === "media.reclassify_screenshots") return { promoted: 0 };
   if (method === "settings.get" || method === "media.category_counts") return {};
+  if (method === "albums.list") {
+    return mockAlbums.map(hydrateMockAlbum);
+  }
+  if (method === "albums.create") {
+    const name = String(_params?.name ?? "").trim();
+    const description = String(_params?.description ?? "");
+    const rules = (_params?.rules as MediaFilter | undefined) ?? null;
+    if (mockAlbums.some((a) => a.name.toLowerCase() === name.toLowerCase())) {
+      throw new Error(`album already exists: ${name}`);
+    }
+    const now = Math.floor(Date.now() / 1000);
+    const created: Album & { manual_ids: string[] } = {
+      id: `album-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name,
+      description,
+      cover_media_id: null,
+      item_count: 0,
+      created_at: now,
+      updated_at: now,
+      rules,
+      manual_ids: [],
+    };
+    mockAlbums = [created, ...mockAlbums];
+    return hydrateMockAlbum(created);
+  }
+  if (method === "albums.rename") {
+    const id = String(_params?.id ?? "");
+    const name = String(_params?.name ?? "").trim();
+    const description = typeof _params?.description === "string" ? _params.description : undefined;
+    mockAlbums = mockAlbums.map((a) =>
+      a.id === id ? { ...a, name, description: description ?? a.description, updated_at: Math.floor(Date.now() / 1000) } : a,
+    );
+    const found = mockAlbums.find((a) => a.id === id);
+    return found ? hydrateMockAlbum(found) : { ok: true };
+  }
+  if (method === "albums.delete") {
+    const id = String(_params?.id ?? "");
+    mockAlbums = mockAlbums.filter((a) => a.id !== id);
+    return { ok: true };
+  }
+  if (method === "albums.add_media") {
+    const albumId = String(_params?.album_id ?? "");
+    const mediaIds = Array.isArray(_params?.media_ids) ? (_params.media_ids as string[]) : [];
+    let added = 0;
+    mockAlbums = mockAlbums.map((a) => {
+      if (a.id !== albumId) return a;
+      const before = a.manual_ids.length;
+      const next = Array.from(new Set([...a.manual_ids, ...mediaIds]));
+      added = next.length - before;
+      return { ...a, manual_ids: next, updated_at: Math.floor(Date.now() / 1000) };
+    });
+    return { added };
+  }
+  if (method === "albums.persons") {
+    const albumId = String(_params?.album_id ?? "");
+    const albumMedia = new Set(mockMatchFilter({ album_id: albumId }).map((m) => m.id));
+    return mockPersons
+      .filter((p) => !p.is_hidden)
+      .map((p) => toMockPersonDto(p, albumMedia))
+      .filter((p) => p.media_count > 0)
+      .sort((a, b) => b.media_count - a.media_count);
+  }
+  if (method === "faces.persons") {
+    const includeHidden = Boolean(_params?.include_hidden);
+    return mockPersons
+      .filter((p) => includeHidden || !p.is_hidden)
+      .map((p) => toMockPersonDto(p))
+      .sort((a, b) => b.media_count - a.media_count);
+  }
+  if (method === "faces.rename_person") {
+    const id = String(_params?.id ?? "");
+    const name = String(_params?.name ?? "").trim();
+    mockPersons = mockPersons.map((p) => (p.id === id ? { ...p, name, updated_at: Math.floor(Date.now() / 1000) } : p));
+    const found = mockPersons.find((p) => p.id === id);
+    return found ? toMockPersonDto(found) : { ok: true };
+  }
+  if (method === "faces.set_hidden") {
+    const ids = new Set(Array.isArray(_params?.ids) ? (_params.ids as string[]) : []);
+    const hidden = Boolean(_params?.hidden);
+    mockPersons = mockPersons.map((p) => (ids.has(p.id) ? { ...p, is_hidden: hidden } : p));
+    return { changed: ids.size };
+  }
+  if (method === "faces.merge_persons") {
+    const targetId = String(_params?.target_id ?? "");
+    const srcIds = new Set(Array.isArray(_params?.source_ids) ? (_params.source_ids as string[]) : []);
+    const extraMedia = mockPersons.filter((p) => srcIds.has(p.id)).flatMap((p) => p.media_ids);
+    mockPersons = mockPersons
+      .filter((p) => !srcIds.has(p.id) || p.id === targetId)
+      .map((p) => (p.id === targetId ? { ...p, media_ids: Array.from(new Set([...p.media_ids, ...extraMedia])) } : p));
+    const found = mockPersons.find((p) => p.id === targetId);
+    return found ? toMockPersonDto(found) : { ok: true };
+  }
+  if (method === "faces.groups") return mockPersonGroups;
+  if (method === "faces.create_group") {
+    const name = String(_params?.name ?? "").trim();
+    const now = Math.floor(Date.now() / 1000);
+    const g: PersonGroup = { id: `pg-${Date.now()}`, name, sort_order: mockPersonGroups.length, collapsed: false, created_at: now, updated_at: now };
+    mockPersonGroups = [...mockPersonGroups, g];
+    return g;
+  }
+  if (method === "faces.rename_group") {
+    const id = String(_params?.id ?? "");
+    const name = String(_params?.name ?? "").trim();
+    mockPersonGroups = mockPersonGroups.map((g) => (g.id === id ? { ...g, name } : g));
+    return mockPersonGroups.find((g) => g.id === id) ?? { ok: true };
+  }
+  if (method === "faces.set_group_collapsed") {
+    const id = String(_params?.id ?? "");
+    const collapsed = Boolean(_params?.collapsed);
+    mockPersonGroups = mockPersonGroups.map((g) => (g.id === id ? { ...g, collapsed } : g));
+    return { ok: true };
+  }
+  if (method === "faces.delete_group") {
+    const id = String(_params?.id ?? "");
+    mockPersonGroups = mockPersonGroups.filter((g) => g.id !== id);
+    mockPersons = mockPersons.map((p) => (p.group_id === id ? { ...p, group_id: null } : p));
+    return { ok: true };
+  }
+  if (method === "faces.set_persons_group") {
+    const ids = new Set(Array.isArray(_params?.ids) ? (_params.ids as string[]) : []);
+    const gid = (_params?.group_id as string | null | undefined) ?? null;
+    mockPersons = mockPersons.map((p) => (ids.has(p.id) ? { ...p, group_id: gid } : p));
+    return { changed: ids.size };
+  }
   if (
     method.endsWith(".list") ||
     method === "faces.persons" ||
@@ -1325,4 +2195,11 @@ const BROWSER_MOCK_GEO: GeoMediaPoint[] = [
   { id: "geo-26", file_name: "Shanghai_NewYear2026.JPG", media_type: "image", taken_at: Date.UTC(2026, 0, 15, 18, 25) / 1000, gps_lat: 31.2304, gps_lon: 121.4737, location_name: "中国 · 上海市 | Shanghai, China", width: 4000, height: 3000, is_favorite: true },
   { id: "geo-27", file_name: "Beijing_Spring2026.MP4", media_type: "video", taken_at: Date.UTC(2026, 2, 24, 14, 10) / 1000, gps_lat: 39.9042, gps_lon: 116.4074, location_name: "中国 · 北京市 | Beijing, China", width: 3840, height: 2160, is_favorite: false },
   { id: "geo-28", file_name: "Shanghai_CherryBlossom.JPG", media_type: "image", taken_at: Date.UTC(2026, 3, 18, 16, 0) / 1000, gps_lat: 31.2304, gps_lon: 121.4737, location_name: "中国 · 上海市 | Shanghai, China", width: 4000, height: 3000, is_favorite: true },
+];
+
+const BROWSER_MOCK_AUDIO = [
+  { id: "aud-01", file_name: "产品周会讨论纪要_20260418.m4a", format: "m4a", duration_ms: 184_000, size_bytes: 3_420_000, taken_at: Date.UTC(2026, 3, 18, 10, 30) / 1000, is_favorite: true, rating: 5 },
+  { id: "aud-02", file_name: "京都岚山清晨环境录音.wav", format: "wav", duration_ms: 76_000, size_bytes: 13_450_000, taken_at: Date.UTC(2026, 3, 18, 8, 15) / 1000, is_favorite: false, rating: 4 },
+  { id: "aud-03", file_name: "旅行灵感语音备忘.mp3", format: "mp3", duration_ms: 48_000, size_bytes: 980_000, taken_at: Date.UTC(2026, 2, 24, 19, 40) / 1000, is_favorite: true, rating: 0 },
+  { id: "aud-04", file_name: "吉他指弹练习_草稿.flac", format: "flac", duration_ms: 215_000, size_bytes: 21_600_000, taken_at: Date.UTC(2026, 2, 24, 16, 10) / 1000, is_favorite: false, rating: 5 },
 ];

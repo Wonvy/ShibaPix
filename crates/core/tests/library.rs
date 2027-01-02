@@ -219,4 +219,13 @@ async fn audio_files_are_indexed_filtered_deduped_and_skipped_by_visual_jobs() {
     assert_eq!(trashed[0]["is_video"], false);
     core.rpc("trash.restore", json!({ "ids": [audios[0].id] })).await.unwrap();
     assert_eq!(core.reader.lock().unwrap().list_media(&audio_filter).unwrap().len(), 2);
+
+    // Visual filter excludes audio items; audio waveform extracts real peaks.
+    let visual_filter = MediaFilter { media_type: Some("visual".into()), ..Default::default() };
+    let visuals = core.reader.lock().unwrap().list_media(&visual_filter).unwrap();
+    assert_eq!(visuals.len(), 1);
+    assert_eq!(visuals[0].media_type, "image");
+
+    let wf = core.rpc("audio.waveform", json!({ "id": audios[0].id, "buckets": 64 })).await.unwrap();
+    assert_eq!(wf.as_array().unwrap().len(), 64);
 }

@@ -417,6 +417,276 @@ pub fn reverse_geocode(lat: f64, lon: f64) -> Option<String> {
     None
 }
 
+// ---------------------------------------------------------------------------
+// Filename Capture-Time Parser & GPX Track Geotagging
+// ---------------------------------------------------------------------------
+
+/// Parse a capture timestamp (Unix seconds) from common camera, phone screenshot, and chat export
+/// filenames (e.g. `IMG_20251003_143210.jpg`, `Screenshot_2026-05-12-09-15-03.png`,
+/// `mmexport1704067200123.jpg`, `wx_camera_1704067200123.mp4`).
+pub fn parse_timestamp_from_filename(file_name: &str) -> Option<i64> {
+    use chrono::{Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
+
+    let stem = std::path::Path::new(file_name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(file_name);
+
+    // 1. Check 13-digit (ms) or 10-digit (s) Unix epoch runs in chat exports (`mmexport...`, `wx_camera_...`)
+    const MIN_EPOCH: i64 = 946_684_800; // 2000-01-01T00:00:00Z
+    const MAX_EPOCH: i64 = 4_102_444_800; // 2100-01-01T00:00:00Z
+    let bytes = stem.as_bytes();
+    let mut idx = 0;
+    while idx < bytes.len() {
+        if !bytes[idx].is_ascii_digit() {
+            idx += 1;
+            continue;
+        }
+        let start = idx;
+        while idx < bytes.len() && bytes[idx].is_ascii_digit() {
+            idx += 1;
+        }
+        let digits = &stem[start..idx];
+        if digits.len() == 13 && (digits.starts_with('1') || digits.starts_with('2')) {
+            if let Ok(ms) = digits.parse::<i64>() {
+                let sec = ms / 1000;
+                // Avoid colliding with YYYYMMDDHHMMSS (14 digits, already excluded by len==13)
+                if (MIN_EPOCH..=MAX_EPOCH).contains(&sec) {
+                    return Some(sec);
+                }
+            }
+        } else if digits.len() == 10 && (digits.starts_with('1') || digits.starts_with('2')) {
+            // Exclude YYYYMMDDHH like `2025100314` by checking if first 4 digits look like 2000..2099 with valid MM/DD
+            let looks_calendar = digits[..4]
+                .parse::<u32>()
+                .ok()
+                .zip(digits[4..6].parse::<u32>().ok())
+                .zip(digits[6..8].parse::<u32>().ok())
+                .is_some_and(|((y, m), d)| (2000..=2099).contains(&y) && (1..=12).contains(&m) && (1..=31).contains(&d));
+            if !looks_calendar {
+                if let Ok(sec) = digits.parse::<i64>() {
+                    if (MIN_EPOCH..=MAX_EPOCH).contains(&sec) {
+                        return Some(sec);
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Scan for calendar pattern: YYYY [sep?] MM [sep?] DD ( [sep] HH [sep?] MM [sep?] SS )?
+    let chars: Vec<char> = stem.chars().collect();
+    let parse_num = |slice: &[char]| -> Option<u32> {
+        if !slice.iter().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        slice.iter().collect::<String>().parse::<u32>().ok()
+    };
+    let is_sep = |c: char| matches!(c, '-' | '_' | '.' | ' ' | 'T' | 't' | ':');
+
+    for i in 0..chars.len() {
+        if i > 0 && chars[i - 1].is_ascii_digit() {
+            continue;
+        }
+        if i + 8 > chars.len() {
+            break;
+        }
+        let Some(year) = parse_num(&chars[i..i + 4]) else { continue };
+        if !(1970..=2099).contains(&year) {
+            continue;
+        }
+        let mut p = i + 4;
+        let has_date_sep = p < chars.len() && matches!(chars[p], '-' | '_' | '.');
+        if has_date_sep {
+            p += 1;
+        }
+        if p + 2 > chars.len() {
+            continue;
+        }
+        let Some(month) = parse_num(&chars[p..p + 2]) else { continue };
+        p += 2;
+        if has_date_sep {
+            if p >= chars.len() || !matches!(chars[p], '-' | '_' | '.') {
+                continue;
+            }
+            p += 1;
+        }
+        if p + 2 > chars.len() {
+            continue;
+        }
+        let Some(day) = parse_num(&chars[p..p + 2]) else { continue };
+        p += 2;
+        // Must not immediately continue with extra digits unless it's compact HHMMSS (6 digits)
+        let Some(date) = NaiveDate::from_ymd_opt(year as i32, month, day) else {
+            continue;
+        };
+
+        // Optional time component: [sep]? HH [sep]? MM ([sep]? SS)?
+        let mut time = NaiveTime::from_hms_opt(12, 0, 0).unwrap();
+        let mut q = p;
+        if q < chars.len() && is_sep(chars[q]) {
+            q += 1;
+        }
+        if q + 4 <= chars.len() {
+            if let Some(hh) = parse_num(&chars[q..q + 2]) {
+                let mut r = q + 2;
+                let has_time_sep = r < chars.len() && matches!(chars[r], '-' | '_' | '.' | ':');
+                if has_time_sep {
+                    r += 1;
+                }
+                if r + 2 <= chars.len() {
+                    if let Some(mm) = parse_num(&chars[r..r + 2]) {
+                        r += 2;
+                        let mut ss = 0u32;
+                        let mut s_pos = r;
+                        if has_time_sep && s_pos < chars.len() && matches!(chars[s_pos], '-' | '_' | '.' | ':') {
+                            s_pos += 1;
+                        }
+                        if s_pos + 2 <= chars.len() {
+                            if let Some(parsed_s) = parse_num(&chars[s_pos..s_pos + 2]) {
+                                if parsed_s < 60 && (s_pos + 2 == chars.len() || !chars[s_pos + 2].is_ascii_digit()) {
+                                    ss = parsed_s;
+                                }
+                            }
+                        }
+                        if let Some(t) = NaiveTime::from_hms_opt(hh, mm, ss) {
+                            time = t;
+                        }
+                    }
+                }
+            }
+        } else if p < chars.len() && chars[p].is_ascii_digit() {
+            continue;
+        }
+
+        let ndt = NaiveDateTime::new(date, time);
+        if let Some(dt) = Local.from_local_datetime(&ndt).earliest().or_else(|| Local.from_local_datetime(&ndt).latest()) {
+            return Some(dt.timestamp());
+        }
+    }
+    None
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GpxTrackPoint {
+    pub ts: i64,
+    pub lat: f64,
+    pub lon: f64,
+}
+
+fn extract_xml_attr(tag_head: &str, attr: &str) -> Option<f64> {
+    for quote in ['"', '\''] {
+        let needle = format!("{attr}={quote}");
+        if let Some(pos) = tag_head.find(&needle) {
+            let after = &tag_head[pos + needle.len()..];
+            if let Some(end) = after.find(quote) {
+                if let Ok(val) = after[..end].trim().parse::<f64>() {
+                    return Some(val);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Parse timestamped GPS points (`<trkpt>`, `<rtept>`, `<wpt>`) from a GPX 1.0/1.1 XML document,
+/// sorted chronologically and filtered for valid WGS-84 bounds.
+pub fn parse_gpx_points(xml: &str) -> Vec<GpxTrackPoint> {
+    let mut points = Vec::new();
+    for tag in ["trkpt", "rtept", "wpt"] {
+        let open_pat = format!("<{tag}");
+        let close_pat = format!("</{tag}>");
+        let mut rest = xml;
+        while let Some(start) = rest.find(&open_pat) {
+            let after_open = &rest[start + open_pat.len()..];
+            let Some(head_end) = after_open.find('>') else { break };
+            let head = &after_open[..head_end];
+            let is_self_closing = head.trim_end().ends_with('/');
+            let body_and_rest = &after_open[head_end + 1..];
+            let (body, next_rest) = if is_self_closing {
+                ("", body_and_rest)
+            } else if let Some(close_idx) = body_and_rest.find(&close_pat) {
+                (&body_and_rest[..close_idx], &body_and_rest[close_idx + close_pat.len()..])
+            } else {
+                break;
+            };
+            rest = next_rest;
+
+            let (Some(lat), Some(lon)) = (extract_xml_attr(head, "lat"), extract_xml_attr(head, "lon")) else {
+                continue;
+            };
+            if !lat.is_finite()
+                || !lon.is_finite()
+                || !(-90.0..=90.0).contains(&lat)
+                || !(-180.0..=180.0).contains(&lon)
+                || (lat.abs() < 0.0001 && lon.abs() < 0.0001)
+            {
+                continue;
+            }
+            if let Some(t_open) = body.find("<time>") {
+                let after_t = &body[t_open + 6..];
+                if let Some(t_close) = after_t.find("</time>") {
+                    let iso = after_t[..t_close].trim();
+                    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(iso) {
+                        points.push(GpxTrackPoint {
+                            ts: dt.timestamp(),
+                            lat,
+                            lon,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    points.sort_by_key(|p| p.ts);
+    points.dedup_by(|a, b| a.ts == b.ts);
+    points
+}
+
+/// Interpolate or snap a photo capture timestamp `ts` onto a sorted GPX track within `max_gap_secs`.
+pub fn match_timestamp_to_gpx(ts: i64, track: &[GpxTrackPoint], max_gap_secs: i64) -> Option<(f64, f64)> {
+    if track.is_empty() || max_gap_secs <= 0 {
+        return None;
+    }
+    let edge_tol = (max_gap_secs / 2).max(60);
+    match track.binary_search_by_key(&ts, |p| p.ts) {
+        Ok(idx) => Some((track[idx].lat, track[idx].lon)),
+        Err(0) => (track[0].ts - ts <= edge_tol).then_some((track[0].lat, track[0].lon)),
+        Err(n) if n >= track.len() => {
+            let last = &track[track.len() - 1];
+            (ts - last.ts <= edge_tol).then_some((last.lat, last.lon))
+        }
+        Err(idx) => {
+            let p0 = &track[idx - 1];
+            let p1 = &track[idx];
+            let span = p1.ts - p0.ts;
+            if span > 0 && span <= max_gap_secs {
+                let t = (ts - p0.ts) as f64 / span as f64;
+                let lat = p0.lat + (p1.lat - p0.lat) * t;
+                // Shortest longitudinal arc across the antimeridian
+                let mut dlon = p1.lon - p0.lon;
+                if dlon > 180.0 {
+                    dlon -= 360.0;
+                } else if dlon < -180.0 {
+                    dlon += 360.0;
+                }
+                let mut lon = p0.lon + dlon * t;
+                if lon > 180.0 {
+                    lon -= 360.0;
+                } else if lon < -180.0 {
+                    lon += 360.0;
+                }
+                Some((lat, lon))
+            } else if ts - p0.ts <= edge_tol / 2 {
+                Some((p0.lat, p0.lon))
+            } else if p1.ts - ts <= edge_tol / 2 {
+                Some((p1.lat, p1.lon))
+            } else {
+                None
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -441,5 +711,31 @@ mod tests {
         assert!(nd.contains("宁德") && nd.contains("Ningde"), "got {nd}");
         let fd = reverse_geocode(27.292, 119.955).unwrap();
         assert!(fd.contains("福鼎") && fd.contains("Fuding"), "got {fd}");
+    }
+
+    #[test]
+    fn parses_timestamps_from_common_filenames() {
+        assert!(parse_timestamp_from_filename("IMG_20251003_143210.jpg").is_some());
+        assert!(parse_timestamp_from_filename("Screenshot_2026-05-12-09-15-03.png").is_some());
+        assert_eq!(parse_timestamp_from_filename("mmexport1704067200123.jpg"), Some(1_704_067_200));
+        assert_eq!(parse_timestamp_from_filename("DSC00123.ARW"), None);
+    }
+
+    #[test]
+    fn parses_and_interpolates_gpx_tracks() {
+        let gpx = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <gpx version="1.1">
+          <trk><trkseg>
+            <trkpt lat="30.0000" lon="120.0000"><time>2026-10-03T10:00:00Z</time></trkpt>
+            <trkpt lat="30.1000" lon="120.2000"><time>2026-10-03T10:10:00Z</time></trkpt>
+          </trkseg></trk>
+        </gpx>"#;
+        let pts = parse_gpx_points(gpx);
+        assert_eq!(pts.len(), 2);
+        let mid_ts = pts[0].ts + 300; // halfway (5 min)
+        let (lat, lon) = match_timestamp_to_gpx(mid_ts, &pts, 3600).unwrap();
+        assert!((lat - 30.05).abs() < 1e-5 && (lon - 120.10).abs() < 1e-5);
+        // Far outside tolerance returns None
+        assert_eq!(match_timestamp_to_gpx(pts[1].ts + 7200, &pts, 3600), None);
     }
 }

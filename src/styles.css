@@ -241,11 +241,92 @@
     opacity: 0;
   }
 }
+@keyframes lb-enter-next {
+  from {
+    opacity: 0;
+    transform: translate3d(10px, 0, 0) scale(0.996);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+@keyframes lb-enter-prev {
+  from {
+    opacity: 0;
+    transform: translate3d(-10px, 0, 0) scale(0.996);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+@keyframes lb-exit-next {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(-8px, 0, 0) scale(0.996);
+  }
+}
+@keyframes lb-exit-prev {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(8px, 0, 0) scale(0.996);
+  }
+}
+@keyframes lb-enter-soft {
+  from {
+    opacity: 0;
+    transform: scale(0.995);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
 .anim-pop {
   animation: pop-in 0.14s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 .anim-fade {
   animation: fade-in 0.14s ease-out;
+}
+.anim-lb-enter-next {
+  animation: lb-enter-next 0.145s cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+.anim-lb-enter-prev {
+  animation: lb-enter-prev 0.145s cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+.anim-lb-exit-next {
+  animation: lb-exit-next 0.12s ease-out forwards;
+  will-change: transform, opacity;
+}
+.anim-lb-exit-prev {
+  animation: lb-exit-prev 0.12s ease-out forwards;
+  will-change: transform, opacity;
+}
+.anim-lb-enter-soft {
+  animation: lb-enter-soft 0.14s cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+@media (prefers-reduced-motion: reduce) {
+  .anim-lb-enter-next,
+  .anim-lb-enter-prev,
+  .anim-lb-enter-soft {
+    animation: fade-in 0.15s ease-out both;
+  }
+  .anim-lb-exit-next,
+  .anim-lb-exit-prev {
+    animation: fade-in 0.14s ease-out reverse forwards;
+  }
 }
 .no-scrollbar {
   scrollbar-width: none;
@@ -385,17 +466,26 @@
   border-top-color: var(--accent);
 }
 
-/* Browser-preview fallback only (Tauri pre-tints tiles once in Rust for zero zoom lag) */
-.leaflet-tile-pane .map-dark-fallback {
+/* Browser-preview fallback only (Tauri pre-tints tiles once in Rust for zero zoom lag).
+   Filter individual 256×256 tile images rather than the giant scaled .leaflet-layer container
+   so Chromium/WebView2 never drops the GPU filter surface to solid black during zoom transforms. */
+.leaflet-tile-pane .map-dark-fallback img.leaflet-tile {
   filter: invert(1) hue-rotate(180deg) saturate(0.4) brightness(0.84) contrast(0.94);
 }
-.leaflet-tile-pane .map-light-fallback {
+.leaflet-tile-pane .map-light-fallback img.leaflet-tile {
   filter: saturate(0.48) brightness(1.03) contrast(0.94);
+}
+.leaflet-tile-container {
+  backface-visibility: hidden;
+  will-change: transform;
+}
+.leaflet-zoom-anim .leaflet-zoom-animated {
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1) !important;
 }
 
 /* Make Leaflet attribution subtle and theme-matched */
 .leaflet-container {
-  background: var(--bg) !important;
+  background: var(--map-canvas-bg, var(--bg)) !important;
   font-family: var(--font-sans) !important;
 }
 .leaflet-control-attribution {

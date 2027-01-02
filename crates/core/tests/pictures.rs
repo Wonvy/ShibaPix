@@ -131,3 +131,95 @@ async fn edits_are_saved_as_a_copy_or_in_place() {
     assert_eq!(bin(&core).await[0]["original_path"], "b.jpg");
     assert!(std::fs::read_dir(root).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".part")));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn non_destructive_edits_time_adjust_and_gpx_geotagging_work() {
+    let (data, photos) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let root = photos.path();
+    picture(&root.join("IMG_20261003_180500.jpg"), [60, 60, 60]);
+    picture(&root.join("second.jpg"), [70, 70, 70]);
+    let (core, sid) = library(data.path(), root).await;
+
+    let all = items(&core);
+    let img1 = all.iter().find(|m| m.file_name.starts_with("IMG_")).unwrap().clone();
+    let img2 = all.iter().find(|m| m.file_name == "second.jpg").unwrap().clone();
+    let orig_bytes = std::fs::read(&img1.abs_path).unwrap();
+
+    // 1. Non-destructive edit + batch tone paste + revert
+    let nd_edit = json!({ "straighten": 7.5, "brightness": 55, "warmth": 20 });
+    core.rpc("media.save_non_destructive_edit", json!({ "id": img1.id, "edit": nd_edit }))
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&img1.abs_path).unwrap(), orig_bytes, "original file untouched");
+    let got = core.rpc("media.get_edit", json!({ "id": img1.id })).await.unwrap();
+    assert_eq!(got["edit"]["brightness"], json!(55.0));
+
+    let (served_edited, _) = core.resolve_media_file_opts(&img1.id, false, false).unwrap();
+    let (served_orig, _) = core.resolve_media_file_opts(&img1.id, false, true).unwrap();
+    assert_ne!(served_edited, served_orig);
+
+    let batch_res = core
+        .rpc("media.batch_apply_edit", json!({ "ids": [img2.id], "edit": nd_edit }))
+        .await
+        .unwrap();
+    assert_eq!(batch_res["applied"], 1);
+
+    let rev = core
+        .rpc("media.revert_edit", json!({ "ids": [img1.id, img2.id] }))
+        .await
+        .unwrap();
+    assert_eq!(rev["reverted"], 2);
+    assert_eq!(core.rpc("media.get_edit", json!({ "id": img1.id })).await.unwrap()["edit"], serde_json::Value::Null);
+
+    // 2. Capture time adjustment from filename & shift
+    let fn_res = core
+        .rpc("media.adjust_time", json!({ "ids": [img1.id], "mode": "filename" }))
+        .await
+        .unwrap();
+    assert_eq!(fn_res["updated"], 1);
+    let parsed_ts = core.reader.lock().unwrap().get_media(&img1.id).unwrap().taken_at;
+    core.rpc("media.adjust_time", json!({ "ids": [img1.id], "mode": "shift", "offset_secs": 3600 }))
+        .await
+        .unwrap();
+    assert_eq!(core.reader.lock().unwrap().get_media(&img1.id).unwrap().taken_at, parsed_ts + 3600);
+
+    // 3. GPX track interpolation & custom place naming
+    core.rpc("media.adjust_time", json!({ "ids": [img2.id], "mode": "set", "base_ts": 1_791_020_700 }))
+        .await
+        .unwrap();
+    let gpx = r#"<?xml version="1.0"?><gpx version="1.1"><trk><trkseg>
+        <trkpt lat="30.2500" lon="120.1200"><time>2026-10-03T09:40:00Z</time></trkpt>
+        <trkpt lat="30.2700" lon="120.1600"><time>2026-10-03T09:50:00Z</time></trkpt>
+    </trkseg></trk></gpx>"#;
+    let gpx_res = core
+        .rpc("media.match_gpx", json!({ "gpx_xml": gpx, "ids": [img2.id] }))
+        .await
+        .unwrap();
+    assert_eq!(gpx_res["updated"], 1);
+    let geotagged = core.reader.lock().unwrap().get_media(&img2.id).unwrap();
+    assert!(geotagged.gps_lat.is_some() && geotagged.location_name.as_deref().unwrap_or("").contains("杭州"));
+
+    core.rpc("media.set_location", json!({ "ids": [img2.id], "location_name": "杭州 · 西湖营地" }))
+        .await
+        .unwrap();
+    assert_eq!(
+        core.reader.lock().unwrap().get_media(&img2.id).unwrap().location_name.as_deref(),
+        Some("杭州 · 西湖营地")
+    );
+
+    // 4. Subfolder batch_move preserves exact rel_path and rating across subsequent rescans
+    core.rpc("media.set_rating", json!({ "ids": [img2.id], "rating": 5 })).await.unwrap();
+    let sub = root.join("nested/trip");
+    core.rpc(
+        "media.batch_move",
+        json!({ "ids": [img2.id], "target_dir": sub.to_string_lossy() }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        core.reader.lock().unwrap().get_media(&img2.id).unwrap().rel_path,
+        "nested/trip/second.jpg"
+    );
+    core.scan_storage(&sid).await.unwrap();
+    assert_eq!(core.reader.lock().unwrap().get_media(&img2.id).unwrap().rating, 5);
+}

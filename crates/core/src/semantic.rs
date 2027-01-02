@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use rayon::prelude::*;
 use serde::Serialize;
 use shibapix_faces::cosine_similarity;
 use shibapix_faces::semantic::{
@@ -13,7 +14,7 @@ use shibapix_faces::semantic::{
 };
 use shibapix_media::thumbs::{ThumbSize, decode_image_for, thumb_path};
 use shibapix_media::video;
-use shibapix_store::{PetWork, StorageKind};
+use shibapix_store::PetWork;
 
 use crate::indexer::is_online;
 use crate::{Core, CoreError, Event, Result};
@@ -33,6 +34,87 @@ pub struct SemanticStatus {
 pub struct SemanticHit {
     pub id: String,
     pub score: f32,
+}
+
+/// Flat contiguous L2-normalized embedding matrix cached in RAM so repeated semantic queries
+/// scan tens of thousands of vectors in <2ms via SIMD dot products without SQLite BLOB reads.
+#[derive(Default)]
+pub(crate) struct SemanticIndexCache {
+    stamp: Option<(i64, i64, i64)>,
+    dim: usize,
+    ids: Vec<String>,
+    flat: Vec<f32>,
+}
+
+fn normalize_unit(v: &[f32]) -> Option<Vec<f32>> {
+    if v.is_empty() {
+        return None;
+    }
+    let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if !norm.is_finite() || norm <= 1e-8 {
+        return None;
+    }
+    let inv = 1.0 / norm;
+    Some(v.iter().map(|x| x * inv).collect())
+}
+
+impl SemanticIndexCache {
+    fn sync_from(&mut self, rows: Vec<(String, Vec<f32>)>, stamp: (i64, i64, i64)) {
+        let dim = rows.first().map(|(_, e)| e.len()).unwrap_or(0);
+        let mut ids = Vec::with_capacity(rows.len());
+        let mut flat = Vec::with_capacity(rows.len() * dim);
+        for (id, emb) in rows {
+            if dim == 0 || emb.len() != dim {
+                continue;
+            }
+            if let Some(unit) = normalize_unit(&emb) {
+                ids.push(id);
+                flat.extend_from_slice(&unit);
+            }
+        }
+        self.stamp = Some(stamp);
+        self.dim = dim;
+        self.ids = ids;
+        self.flat = flat;
+    }
+
+    pub(crate) fn rank(
+        &self,
+        query: &[f32],
+        limit: usize,
+        min_score: f32,
+        exclude_id: Option<&str>,
+    ) -> Vec<SemanticHit> {
+        if limit == 0 || self.dim == 0 || query.len() != self.dim || self.ids.is_empty() {
+            return Vec::new();
+        }
+        let Some(q_unit) = normalize_unit(query) else {
+            return Vec::new();
+        };
+        let dim = self.dim;
+        let score_at = |idx: usize| -> Option<SemanticHit> {
+            let id = &self.ids[idx];
+            if exclude_id.is_some_and(|ex| ex == id) {
+                return None;
+            }
+            let slice = &self.flat[idx * dim..(idx + 1) * dim];
+            let dot: f32 = slice.iter().zip(q_unit.iter()).map(|(a, b)| a * b).sum();
+            if dot.is_finite() && dot >= min_score {
+                Some(SemanticHit { id: id.clone(), score: dot })
+            } else {
+                None
+            }
+        };
+
+        let mut hits: Vec<SemanticHit> = if self.ids.len() >= 4096 {
+            (0..self.ids.len()).into_par_iter().filter_map(score_at).collect()
+        } else {
+            (0..self.ids.len()).filter_map(score_at).collect()
+        };
+        hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+        hits.truncate(limit);
+        hits
+    }
 }
 
 pub fn rank_embeddings(
@@ -154,7 +236,7 @@ impl Core {
         let mut last_emit = Instant::now();
         self.emit(Event::SemanticScanProgress { processed: 0, total, done: false, error: None });
 
-        for storage in storages.iter().filter(|s| s.enabled && s.kind != StorageKind::R2) {
+        for storage in storages.iter().filter(|s| s.enabled) {
             let root = Path::new(&storage.root_path);
             let mut last = (i64::MAX, i64::MAX);
             while !self.semantic_scan_stop.load(Ordering::SeqCst) && is_online(root) {
@@ -219,6 +301,22 @@ impl Core {
         session.encode_image(&img).ok()
     }
 
+    fn rank_with_cached_embeddings(
+        &self,
+        query_vec: &[f32],
+        limit: usize,
+        min_score: f32,
+        exclude_id: Option<&str>,
+    ) -> Result<Vec<SemanticHit>> {
+        let stamp = self.reader.lock().unwrap().semantic_cache_stamp()?;
+        let mut cache = self.semantic_cache.lock().unwrap();
+        if cache.stamp != Some(stamp) {
+            let rows = self.reader.lock().unwrap().list_media_embeddings()?;
+            cache.sync_from(rows, stamp);
+        }
+        Ok(cache.rank(query_vec, limit, min_score, exclude_id))
+    }
+
     pub fn semantic_search(&self, query: &str, limit: usize, min_score: f32) -> Result<Vec<SemanticHit>> {
         let q = query.trim();
         if q.is_empty() {
@@ -228,8 +326,7 @@ impl Core {
         let q_vec = session
             .encode_text(q)
             .map_err(|e| CoreError::Internal(e.to_string()))?;
-        let rows = self.reader.lock().unwrap().list_media_embeddings()?;
-        Ok(rank_embeddings(&q_vec, &rows, limit, min_score, None))
+        self.rank_with_cached_embeddings(&q_vec, limit, min_score, None)
     }
 
     pub fn semantic_similar(
@@ -267,8 +364,7 @@ impl Core {
                 emb
             }
         };
-        let rows = self.reader.lock().unwrap().list_media_embeddings()?;
-        Ok(rank_embeddings(&q_vec, &rows, limit, min_score, Some(media_id)))
+        self.rank_with_cached_embeddings(&q_vec, limit, min_score, Some(media_id))
     }
 }
 

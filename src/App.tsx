@@ -3,6 +3,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import pkg from "../package.json";
 import { AddStorageDialog } from "./components/AddStorageDialog";
 import { AlbumsView } from "./components/AlbumsView";
+import { AudioView } from "./components/AudioView";
 import { BatchDialogs, type BatchModalState } from "./components/BatchDialogs";
 import { CloseConfirmDialog } from "./components/CloseConfirmDialog";
 import {
@@ -38,6 +39,10 @@ const TrashView = lazy(() => import("./components/TrashView").then((m) => ({ def
 const StorageView = lazy(() => import("./components/StorageView").then((m) => ({ default: m.StorageView })));
 const StudioDialog = lazy(() => import("./components/StudioDialog").then((m) => ({ default: m.StudioDialog })));
 const EditDialog = lazy(() => import("./components/EditDialog").then((m) => ({ default: m.EditDialog })));
+const VideoTrimDialog = lazy(() =>
+  import("./components/VideoTrimDialog").then((m) => ({ default: m.VideoTrimDialog })),
+);
+const CompareView = lazy(() => import("./components/CompareView").then((m) => ({ default: m.CompareView })));
 const SettingsDialog = lazy(() => import("./components/SettingsDialog").then((m) => ({ default: m.SettingsDialog })));
 const ShortcutsDialog = lazy(() => import("./components/ShortcutsDialog").then((m) => ({ default: m.ShortcutsDialog })));
 const ReassignPersonModal = lazy(() =>
@@ -75,6 +80,7 @@ import {
   syncAppIdentity,
   syncClosePolicy,
 } from "./lib/platform";
+import { useAudioPlayback } from "./lib/audioPlayback";
 import { bumpThumbEpoch, useActivityStore, useUi } from "./lib/store";
 import { initUpdater } from "./lib/updater";
 
@@ -122,10 +128,13 @@ export function App() {
   const taskDrawerOpen = useUi((s) => s.taskDrawerOpen);
   const setTaskDrawerOpen = useUi((s) => s.setTaskDrawerOpen);
   const clearSelection = useUi((s) => s.clearSelection);
+  const lightboxMediaId = useUi((s) => s.lightboxMediaId);
   const slideshow = useUi((s) => s.slideshow);
   const startSlideshow = useUi((s) => s.startSlideshow);
   const studio = useUi((s) => s.studio);
   const editing = useUi((s) => s.editing);
+  const trimmingVideoId = useUi((s) => s.trimmingVideoId);
+  const compareIds = useUi((s) => s.compareIds);
   const openStudio = useUi((s) => s.openStudio);
   const settingsOpen = useUi((s) => s.settingsOpen);
   const shortcutsOpen = useUi((s) => s.shortcutsOpen);
@@ -383,6 +392,12 @@ export function App() {
     void api.spaceStats().then(setStats);
   }, 500);
   useEffect(() => {
+    if (lightboxMediaId || slideshow) {
+      useAudioPlayback.getState().pause();
+    }
+  }, [lightboxMediaId, slideshow]);
+
+  useEffect(() => {
     if (activeView === "map") refreshGeo();
     else setMapScopeIds(null);
   }, [activeView, refreshGeo]);
@@ -486,6 +501,53 @@ export function App() {
           refreshStatus();
           if (ev.model === "ffmpeg") bumpThumbEpoch();
         }
+      } else if (ev.type === "speech_model_progress") {
+        useActivityStore.setState((s) => ({
+          speechDownloads: {
+            ...s.speechDownloads,
+            [ev.id]: {
+              received: ev.received,
+              total: ev.total,
+              state: ev.state,
+              error: ev.error,
+            },
+          },
+        }));
+        if (ev.state === "installed") {
+          refreshStatus();
+          toast(textRef.current("speech.installedToast", { name: ev.id }));
+        } else if (ev.state === "failed" && ev.error) {
+          toast(ev.error, "error");
+        }
+      } else if (ev.type === "audio_transcript_update") {
+        useActivityStore.setState((s) => ({
+          audioTranscripts: {
+            ...s.audioTranscripts,
+            [ev.media_id]: {
+              media_id: ev.media_id,
+              state: ev.state,
+              model: ev.model,
+              full_text: ev.full_text,
+              cues: ev.cues,
+              progress: ev.progress,
+              error: ev.error,
+            },
+          },
+        }));
+        if (ev.state === "failed" && ev.error) {
+          toast(ev.error, "error");
+        }
+      } else if (ev.type === "audio_batch_progress") {
+        useActivityStore.setState({
+          audioBatch: ev.done
+            ? null
+            : { processed: ev.processed, total: ev.total, currentMediaId: ev.current_media_id },
+        });
+        if (ev.error) {
+          toast(ev.error, "error");
+        } else if (ev.done && ev.total > 0) {
+          toast(textRef.current("audio.batchDone", { n: ev.processed }));
+        }
       }
     }).then((fn) => {
       if (alive) unlisten = fn;
@@ -507,7 +569,7 @@ export function App() {
     const name = picked.split(/[\\/]/).filter(Boolean).pop() || "Photos";
     try {
       await api.addStorage({ name, kind: "local", root_path: picked, config: {} });
-      toast(`${name} added (Reference Mode)`);
+      toast(t("storage.addedToast", { name }));
       refreshAll();
     } catch (err) {
       toast(String(err), "error");
@@ -529,10 +591,29 @@ export function App() {
 
   const handleRate = async (ids: string[], rating: number) => {
     const changed = new Set(ids);
+    const prevRatings = new Map<number, string[]>();
+    for (const m of items) {
+      if (!changed.has(m.id)) continue;
+      const arr = prevRatings.get(m.rating) ?? [];
+      arr.push(m.id);
+      prevRatings.set(m.rating, arr);
+    }
     lastRaw.current = undefined;
     setItems((list) => list.map((m) => (changed.has(m.id) ? { ...m, rating } : m)));
     try {
       await api.setRating(ids, rating);
+      if (ids.length > 1) {
+        toast(t("rating.set", { n: rating }), "normal", {
+          label: t("toast.undo"),
+          onClick: async () => {
+            for (const [oldRating, groupIds] of prevRatings.entries()) {
+              await api.setRating(groupIds, oldRating);
+            }
+            toast(t("toast.undone"));
+            refreshAll();
+          },
+        });
+      }
     } catch (err) {
       toast(String(err), "error");
     }
@@ -552,7 +633,7 @@ export function App() {
   }, []);
 
   const handleBatchAction = async (
-    action: "album" | "compress" | "transfer" | "rename" | "move" | "copy" | "delete" | "tags" | "vlog",
+    action: "album" | "compress" | "transfer" | "rename" | "move" | "copy" | "delete" | "tags" | "vlog" | "time" | "gps",
     ids: string[],
   ) => {
     if (ids.length === 0) return;
@@ -567,9 +648,9 @@ export function App() {
         await api.enqueueCompress(
           targets,
           { jpeg_quality: 92, convert_heic_to_jpeg: true, png_lossless: true, max_dimension: 0 },
-          { codec: "h265", max_height: 1080, crf: 21, audio_bitrate_kbps: 192 },
+          { codec: "h265", max_height: 1080, crf: 21, audio_bitrate_kbps: 192, hardware_accel: true },
         );
-        toast(`${targets.length} items queued for compression`);
+        toast(t("compress.queuedCount", { n: targets.length }));
         clearSelection();
         void api.listJobs(200).then(setJobs);
       } catch (err) {
@@ -590,7 +671,7 @@ export function App() {
       if (!target) return;
       try {
         const res = await api.batchMove(ids, target);
-        toast(`Moved ${res.succeeded} files`);
+        toast(t("batch.movedDone", { n: res.succeeded }));
         clearSelection();
         refreshAll();
       } catch (err) {
@@ -725,6 +806,10 @@ export function App() {
   }, [items, semanticSearchMode, semanticRankIds]);
 
   const editedItem = useMemo(() => (editing ? items.find((m) => m.id === editing) : undefined), [editing, items]);
+  const trimmingVideoItem = useMemo(
+    () => (trimmingVideoId ? items.find((m) => m.id === trimmingVideoId) : undefined),
+    [trimmingVideoId, items],
+  );
 
   const lightboxItems = useMemo(() => {
     if (activeView !== "map" || !mapScopeIds || mapScopeIds.length === 0) return displayedItems;
@@ -763,7 +848,7 @@ export function App() {
       openAddStorage: () => useUi.getState().setAddStorageOpen(true),
       toggleFavorite: (ids: string[], fav: boolean) => void actionsRef.current.toggleFavorite(ids, fav),
       batchAction: (
-        act: "album" | "compress" | "transfer" | "rename" | "move" | "copy" | "delete" | "tags" | "vlog",
+        act: "album" | "compress" | "transfer" | "rename" | "move" | "copy" | "delete" | "tags" | "vlog" | "time" | "gps",
         ids: string[],
       ) => void actionsRef.current.batchAction(act, ids),
       rate: (ids: string[], rating: number) => void actionsRef.current.rate(ids, rating),
@@ -797,6 +882,7 @@ export function App() {
       hasStorages={storages.length > 0}
       activeAlbum={activeAlbumObj}
       activePerson={activePersonObj}
+      persons={persons}
       onQuickAddLocal={stableActions.quickAddLocal}
       onOpenAddStorage={stableActions.openAddStorage}
       onToggleFavorite={stableActions.toggleFavorite}
@@ -852,8 +938,10 @@ export function App() {
             {activeView === "albums" ? (
               <AlbumsView
                 albums={albums}
+                persons={persons}
                 activeAlbumId={activeAlbumId}
                 onSelectAlbum={(id) => navigate("albums", { albumId: id })}
+                onOpenPerson={(id) => navigate("people", { personId: id })}
                 onRefresh={refreshAll}
               >
                 {galleryElement}
@@ -862,9 +950,11 @@ export function App() {
               <PeopleView
                 persons={persons}
                 groups={personGroups}
+                albums={albums}
                 activePersonId={activePersonId}
                 modelStatus={status?.face_models ?? null}
                 onSelectPerson={(id) => navigate("people", { personId: id })}
+                onOpenAlbum={(id) => navigate("albums", { albumId: id })}
                 onRefresh={() => {
                   refreshAll();
                   refreshStatus();
@@ -881,6 +971,20 @@ export function App() {
               >
                 {galleryElement}
               </PetsView>
+            ) : activeView === "audio" ? (
+              <AudioView
+                items={displayedItems}
+                loading={loading}
+                hasStorages={storages.length > 0}
+                storages={storages}
+                speechReady={Boolean(status?.speech_ready)}
+                speechSelected={status?.speech_selected ?? null}
+                onQuickAddLocal={stableActions.quickAddLocal}
+                onOpenAddStorage={stableActions.openAddStorage}
+                onToggleFavorite={stableActions.toggleFavorite}
+                onBatchAction={stableActions.batchAction}
+                onRate={stableActions.rate}
+              />
             ) : activeView === "map" ? (
               <Suspense fallback={ViewFallback}>
                 <MapView
@@ -890,6 +994,10 @@ export function App() {
                   onOpenLightbox={(id, scope) => {
                     setMapScopeIds(scope ?? null);
                     openLightbox(id);
+                  }}
+                  onRefresh={() => {
+                    refreshGeo();
+                    refreshAll();
                   }}
                 />
               </Suspense>
@@ -922,6 +1030,10 @@ export function App() {
                   stats={stats}
                   onAddStorage={() => setAddStorageOpen(true)}
                   onRefresh={refreshAll}
+                  onOpenPhoto={(id) => {
+                    navigate("timeline");
+                    openLightbox(id);
+                  }}
                 />
               </Suspense>
             ) : (
@@ -932,6 +1044,7 @@ export function App() {
             {(showGalleryControls || activeView === "map") && (
               <InspectorDrawer
                 storages={storages}
+                version={libraryVersion}
                 onOpenCompare={(id) => openLightbox(id, true)}
                 onConfirmCleanOriginal={(id) => void handleConfirmCleanOriginal(id)}
                 onSelectPerson={(pid) => navigate("people", { personId: pid })}
@@ -940,6 +1053,17 @@ export function App() {
                   setMapFocus({ lat, lon, mediaId: mid });
                   navigate("map");
                 }}
+                onEditTime={(id, ts) => setBatchModal({ kind: "time", ids: [id], initialTs: ts })}
+                onEditLocation={(id, lat, lon, place) =>
+                  setBatchModal({
+                    kind: "gps",
+                    ids: [id],
+                    initialLat: lat,
+                    initialLon: lon,
+                    initialPlace: place,
+                  })
+                }
+                onMatchGpx={(id) => setBatchModal({ kind: "gpx", ids: [id] })}
               />
             )}
           </div>
@@ -954,6 +1078,21 @@ export function App() {
           onDelete={(ids) => void handleBatchAction("delete", ids)}
           onRefresh={refreshAll}
           onFfmpegInstalled={refreshStatus}
+          onViewOnMap={(lat, lon, mid) => {
+            openLightbox(null);
+            setMapFocus({ lat, lon, mediaId: mid });
+            navigate("map");
+          }}
+          onEditTime={(id, ts) => setBatchModal({ kind: "time", ids: [id], initialTs: ts })}
+          onEditLocation={(id, lat, lon, place) =>
+            setBatchModal({
+              kind: "gps",
+              ids: [id],
+              initialLat: lat,
+              initialLon: lon,
+              initialPlace: place,
+            })
+          }
         />
 
         {slideshow && items.length > 0 && <Slideshow items={items} />}
@@ -968,6 +1107,24 @@ export function App() {
                 lastRaw.current = undefined;
                 refreshAll();
               }}
+            />
+          )}
+          {trimmingVideoItem && (
+            <VideoTrimDialog
+              key={trimmingVideoItem.id}
+              item={trimmingVideoItem}
+              onSaved={() => {
+                lastRaw.current = undefined;
+                refreshAll();
+              }}
+            />
+          )}
+          {compareIds && compareIds.length >= 2 && (
+            <CompareView
+              items={items}
+              onToggleFavorite={(ids, fav) => void handleToggleFavorite(ids, fav)}
+              onRate={(ids, rating) => void handleRate(ids, rating)}
+              onDelete={(ids) => void handleBatchAction("delete", ids)}
             />
           )}
           {vlogIds && <VlogTargetDialog ids={vlogIds} onClose={() => setVlogIds(null)} />}
@@ -1005,6 +1162,7 @@ export function App() {
           onClose={() => setBatchModal(null)}
           onDone={() => {
             clearSelection();
+            refreshGeo();
             refreshAll();
           }}
         />

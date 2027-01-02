@@ -5,13 +5,13 @@ use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use serde_json::{Value, json};
 use shibapix_media::compress::{ImageCompressOptions, VideoTranscodeOptions};
-use shibapix_store::{MediaFilter, NewStorage, StorageKind};
+use shibapix_store::{MediaFilter, NewStorage};
 
 use crate::{Core, CoreError, Event, Result, file_ops};
 
 impl Core {
     pub async fn rpc(self: &Arc<Self>, method: &str, params: Value) -> Result<Value> {
-        if !matches!(method, "logs.write" | "logs.read") {
+        if !matches!(method, "logs.write" | "logs.read" | "media.weather") {
             self.thumb_cache.note_ui_activity(220);
         }
         match method {
@@ -26,6 +26,7 @@ impl Core {
                     .map_err(|e| CoreError::Internal(e.to_string()))?;
                 let face_models = shibapix_faces::model_status(&self.data_dir);
                 let semantic_models = shibapix_faces::semantic::model_status(&self.data_dir);
+                let speech_selected = self.speech.selected();
                 Ok(json!({
                     "version": env!("CARGO_PKG_VERSION"),
                     "data_dir": self.data_dir.to_string_lossy(),
@@ -35,6 +36,8 @@ impl Core {
                     "tools": tools,
                     "face_models": face_models,
                     "semantic_models": semantic_models,
+                    "speech_ready": speech_selected.is_some(),
+                    "speech_selected": speech_selected,
                 }))
             }
             "tools.download_ffmpeg" => {
@@ -47,7 +50,7 @@ impl Core {
             }
 
             // ---------------------------------------------------------------
-            // Storages (Local Reference, NAS SMB, Cloudflare R2)
+            // Storages (Local Reference & NAS SMB)
             // ---------------------------------------------------------------
             "storages.list" => {
                 let list = self.in_background(|core| Ok(core.reader.lock().unwrap().list_storages()?)).await?;
@@ -191,6 +194,47 @@ impl Core {
                 let id = self.in_background(move |core| core.save_edit(&id, &edit, replace)).await?;
                 Ok(json!({ "id": id }))
             }
+            "media.get_edit" => {
+                let id = req_str(&params, "id")?;
+                let edit = self.in_background(move |core| core.get_photo_edit(&id)).await?;
+                Ok(json!({ "edit": edit }))
+            }
+            "media.save_non_destructive_edit" => {
+                let id = req_str(&params, "id")?;
+                let edit: shibapix_media::edit::Edit = serde_json::from_value(params["edit"].clone())?;
+                let id_for_bg = id.clone();
+                self.in_background(move |core| core.save_non_destructive_edit(&id_for_bg, &edit)).await?;
+                Ok(json!({ "id": id }))
+            }
+            "media.revert_edit" => {
+                let ids = req_str_vec(&params, "ids")?;
+                let reverted = self.in_background(move |core| core.revert_photo_edits(&ids)).await?;
+                Ok(json!({ "reverted": reverted }))
+            }
+            "media.batch_apply_edit" => {
+                let ids = req_str_vec(&params, "ids")?;
+                let edit: shibapix_media::edit::Edit = serde_json::from_value(params["edit"].clone())?;
+                let applied = self.in_background(move |core| core.batch_apply_light_edit(&ids, &edit)).await?;
+                Ok(json!({ "applied": applied }))
+            }
+            "video.capture_frame" => {
+                let id = req_str(&params, "id")?;
+                let at_ms = params.get("at_ms").and_then(|v| v.as_i64()).unwrap_or(0);
+                let (new_id, file_name) = self
+                    .in_background(move |core| core.capture_video_frame(&id, at_ms))
+                    .await?;
+                Ok(json!({ "id": new_id, "file_name": file_name }))
+            }
+            "video.trim" => {
+                let id = req_str(&params, "id")?;
+                let start_ms = params.get("start_ms").and_then(|v| v.as_i64()).unwrap_or(0);
+                let end_ms = params.get("end_ms").and_then(|v| v.as_i64()).unwrap_or(0);
+                let replace = params.get("replace").and_then(|v| v.as_bool()).unwrap_or(false);
+                let out_id = self
+                    .in_background(move |core| core.trim_video_clip(&id, start_ms, end_ms, replace))
+                    .await?;
+                Ok(json!({ "id": out_id }))
+            }
             "media.facets" => {
                 let facets = self.in_background(|core| Ok(core.reader.lock().unwrap().facets()?)).await?;
                 Ok(serde_json::to_value(facets)?)
@@ -237,31 +281,64 @@ impl Core {
                 let id = req_str(&params, "id")?;
                 let info = self
                     .in_background(move |core| {
-                        let (cached, item) = {
+                        use shibapix_media::exif_info::{
+                            PHOTO_INFO_VERSION, PhotoInfo, has_meaningful_photo_info, read_photo_info,
+                            read_video_info,
+                        };
+
+                        let (cached, item, custom_ffmpeg) = {
                             let store = core.reader.lock().unwrap();
                             let cached = store.get_exif_json(&id)?;
-                            if let Some(json) = cached {
-                                if json.is_empty() {
-                                    return Ok(shibapix_media::exif_info::PhotoInfo::default());
-                                }
-                                if let Ok(parsed) =
-                                    serde_json::from_str::<shibapix_media::exif_info::PhotoInfo>(&json)
-                                {
-                                    return Ok(parsed);
+                            let item = store.get_media(&id)?;
+                            let ff = core.custom_ffmpeg_locked(&store);
+                            (cached, item, ff)
+                        };
+
+                        let mut stale_fallback: Option<PhotoInfo> = None;
+                        if let Some(json) = cached {
+                            if json.is_empty() && item.media_type == "image" {
+                                return Ok(PhotoInfo::default());
+                            }
+                            if !json.is_empty() {
+                                if let Ok(parsed) = serde_json::from_str::<PhotoInfo>(&json) {
+                                    if parsed.version >= PHOTO_INFO_VERSION {
+                                        return Ok(parsed);
+                                    }
+                                    stale_fallback = Some(parsed);
                                 }
                             }
-                            (None::<String>, store.get_media(&id)?)
-                        };
-                        let _ = cached;
-                        // Legacy row indexed before EXIF caching: read once from disk and cache in SQLite.
-                        let info = shibapix_media::exif_info::read_photo_info(
-                            std::path::Path::new(&item.abs_path),
-                            &item.format,
-                        )
-                        .map_err(|e| CoreError::Internal(e.to_string()))?;
-                        let serialized = serde_json::to_string(&info).unwrap_or_default();
-                        let _ = core.store.lock().unwrap().set_exif_json(&item.id, &serialized);
-                        Ok(info)
+                        }
+
+                        let path = std::path::Path::new(&item.abs_path);
+                        if item.media_type != "image" {
+                            if !path.is_file() {
+                                return Ok(stale_fallback.unwrap_or_default());
+                            }
+                            let info = read_video_info(path, custom_ffmpeg.as_deref());
+                            if let Ok(serialized) = serde_json::to_string(&info) {
+                                let _ = core.store.lock().unwrap().set_exif_json(&item.id, &serialized);
+                            }
+                            return Ok(info);
+                        }
+
+                        match read_photo_info(path, &item.format) {
+                            Ok(info) => {
+                                let serialized = if has_meaningful_photo_info(&info) {
+                                    serde_json::to_string(&info).unwrap_or_default()
+                                } else {
+                                    String::new()
+                                };
+                                let _ = core.store.lock().unwrap().set_exif_json(&item.id, &serialized);
+                                Ok(info)
+                            }
+                            Err(e) => {
+                                if let Some(fallback) = stale_fallback {
+                                    Ok(fallback)
+                                } else {
+                                    Err(CoreError::Internal(e.to_string()))
+                                }
+                            }
+                        }
                     })
                     .await?;
                 Ok(serde_json::to_value(info)?)
@@ -316,7 +393,12 @@ impl Core {
                 let ids = req_str_vec(&params, "ids")?;
                 let lat = params.get("lat").and_then(|v| v.as_f64());
                 let lon = params.get("lon").and_then(|v| v.as_f64());
-                let loc = lat.zip(lon).and_then(|(la, lo)| crate::geo::reverse_geocode(la, lo));
+                let custom_loc = params
+                    .get("location_name")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let loc = custom_loc.or_else(|| lat.zip(lon).and_then(|(la, lo)| crate::geo::reverse_geocode(la, lo)));
                 let changed = {
                     let store = self.store.lock().unwrap();
                     let n = store.set_media_gps(&ids, lat, lon)?;
@@ -324,7 +406,164 @@ impl Core {
                     n
                 };
                 self.emit(Event::LibraryChanged);
+                Ok(json!({ "changed": changed, "location_name": loc }))
+            }
+            "media.set_location" => {
+                let ids = req_str_vec(&params, "ids")?;
+                let custom = params
+                    .get("location_name")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let changed = {
+                    let store = self.store.lock().unwrap();
+                    if let Some(ref name) = custom {
+                        store.set_media_location(&ids, Some(name))?
+                    } else {
+                        // Reset to offline reverse-geocoded place name when custom name is cleared
+                        let mut n = 0usize;
+                        for id in &ids {
+                            if let Ok(item) = store.get_media(id) {
+                                let auto = item
+                                    .gps_lat
+                                    .zip(item.gps_lon)
+                                    .and_then(|(la, lo)| crate::geo::reverse_geocode(la, lo));
+                                n += store.set_media_location(std::slice::from_ref(id), auto.as_deref())?;
+                            }
+                        }
+                        n
+                    }
+                };
+                self.emit(Event::LibraryChanged);
                 Ok(json!({ "changed": changed }))
+            }
+            "media.adjust_time" => {
+                let ids = req_str_vec(&params, "ids")?;
+                let mode = params.get("mode").and_then(|v| v.as_str()).unwrap_or("shift");
+                let offset_secs = params.get("offset_secs").and_then(|v| v.as_i64()).unwrap_or(0);
+                let base_ts = params.get("base_ts").and_then(|v| v.as_i64()).unwrap_or(0);
+                let step_secs = params.get("step_secs").and_then(|v| v.as_i64()).unwrap_or(0);
+                let update_mtime = params.get("update_mtime").and_then(|v| v.as_bool()).unwrap_or(false);
+                let dry_run = params.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false);
+
+                let mut items = self.fetch_items(&ids)?;
+                if mode == "set" {
+                    items.sort_by(|a, b| (a.taken_at, &a.file_name).cmp(&(b.taken_at, &b.file_name)));
+                }
+                let mut updates: Vec<(String, i64)> = Vec::with_capacity(items.len());
+                let mut skipped = 0usize;
+                let mut previews = Vec::new();
+                for (idx, item) in items.iter().enumerate() {
+                    let next_ts = match mode {
+                        "shift" => Some((item.taken_at + offset_secs).max(0)),
+                        "set" => (base_ts > 0).then(|| (base_ts + step_secs * (idx as i64)).max(0)),
+                        "filename" => crate::geo::parse_timestamp_from_filename(&item.file_name),
+                        _ => return Err(CoreError::BadRequest(format!("Unknown adjust_time mode: {mode}"))),
+                    };
+                    match next_ts {
+                        Some(ts) => {
+                            if previews.len() < 8 {
+                                previews.push(json!({
+                                    "id": item.id,
+                                    "file_name": item.file_name,
+                                    "old_ts": item.taken_at,
+                                    "new_ts": ts,
+                                }));
+                            }
+                            updates.push((item.id.clone(), ts));
+                        }
+                        None => skipped += 1,
+                    }
+                }
+                let updated = if dry_run || updates.is_empty() {
+                    updates.len()
+                } else {
+                    if update_mtime {
+                        let map: std::collections::HashMap<&str, i64> =
+                            updates.iter().map(|(id, ts)| (id.as_str(), *ts)).collect();
+                        for item in &items {
+                            if let Some(&ts) = map.get(item.id.as_str()) {
+                                if ts > 0 {
+                                    if let Ok(f) = std::fs::File::options().write(true).open(&item.abs_path) {
+                                        let _ = f.set_modified(
+                                            std::time::UNIX_EPOCH + std::time::Duration::from_secs(ts as u64),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let n = self.store.lock().unwrap().set_media_taken_at(&updates)?;
+                    self.emit(Event::LibraryChanged);
+                    n
+                };
+                Ok(json!({
+                    "updated": updated,
+                    "skipped": skipped,
+                    "previews": previews,
+                }))
+            }
+            "media.match_gpx" => {
+                let xml = if let Some(raw) = params.get("gpx_xml").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                    raw.to_string()
+                } else if let Some(path) = params.get("gpx_path").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                    std::fs::read_to_string(path).map_err(|e| CoreError::BadRequest(format!("Cannot read GPX file: {e}")))?
+                } else {
+                    return Err(CoreError::BadRequest("Missing gpx_xml or gpx_path".into()));
+                };
+                let track = crate::geo::parse_gpx_points(&xml);
+                if track.is_empty() {
+                    return Err(CoreError::BadRequest("No timestamped GPS trackpoints found in GPX file".into()));
+                }
+                let max_gap_secs = params.get("max_gap_secs").and_then(|v| v.as_i64()).unwrap_or(3600).max(60);
+                let camera_offset_secs = params.get("camera_offset_secs").and_then(|v| v.as_i64()).unwrap_or(0);
+                let overwrite_existing = params.get("overwrite_existing").and_then(|v| v.as_bool()).unwrap_or(false);
+                let dry_run = params.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false);
+
+                let scope_ids: Vec<String> = params
+                    .get("ids")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| arr.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                    .unwrap_or_default();
+
+                let candidates = if scope_ids.is_empty() {
+                    self.reader.lock().unwrap().list_media(&MediaFilter::default())?
+                } else {
+                    self.fetch_items(&scope_ids)?
+                };
+                let eligible: Vec<_> = candidates
+                    .into_iter()
+                    .filter(|m| m.media_type != "audio" && (overwrite_existing || m.gps_lat.is_none() || m.gps_lon.is_none()))
+                    .collect();
+                let candidate_count = eligible.len();
+
+                let mut matched: Vec<(String, f64, f64, Option<String>)> = Vec::new();
+                for item in &eligible {
+                    let adj_ts = item.taken_at + camera_offset_secs;
+                    if let Some((lat, lon)) = crate::geo::match_timestamp_to_gpx(adj_ts, &track, max_gap_secs) {
+                        let loc = crate::geo::reverse_geocode(lat, lon);
+                        matched.push((item.id.clone(), lat, lon, loc));
+                    }
+                }
+
+                let mut updated = 0usize;
+                if !dry_run && !matched.is_empty() {
+                    let store = self.store.lock().unwrap();
+                    for (id, lat, lon, loc) in &matched {
+                        let single = std::slice::from_ref(id);
+                        updated += store.set_media_gps(single, Some(*lat), Some(*lon))?;
+                        let _ = store.set_media_location(single, loc.as_deref());
+                    }
+                }
+                if !dry_run && updated > 0 {
+                    self.emit(Event::LibraryChanged);
+                }
+                Ok(json!({
+                    "track_points": track.len(),
+                    "candidates": candidate_count,
+                    "matched": matched.len(),
+                    "updated": if dry_run { matched.len() } else { updated },
+                }))
             }
             "media.set_favorite" => {
                 let ids = req_str_vec(&params, "ids")?;
@@ -399,6 +638,7 @@ impl Core {
                     "succeeded": res.trashed.iter().map(|t| &t.id).chain(&res.gone).filter(|id| ids.contains(id)).count(),
                     "failed": res.failed,
                     "system_bin": res.system_bin,
+                    "trashed_ids": res.trashed.iter().map(|t| &t.id).collect::<Vec<_>>(),
                 }))
             }
 
@@ -476,6 +716,13 @@ impl Core {
             // ---------------------------------------------------------------
             "albums.list" => {
                 let list = self.in_background(|core| Ok(core.reader.lock().unwrap().list_albums()?)).await?;
+                Ok(serde_json::to_value(list)?)
+            }
+            "albums.persons" => {
+                let album_id = req_str(&params, "album_id")?;
+                let list = self
+                    .in_background(move |core| Ok(core.reader.lock().unwrap().list_persons_in_album(&album_id)?))
+                    .await?;
                 Ok(serde_json::to_value(list)?)
             }
             "albums.create" => {
@@ -1056,9 +1303,11 @@ impl Core {
                 let media_id = req_str(&params, "media_id")?;
                 let job_id = params.get("job_id").and_then(|v| v.as_str());
                 let updated = {
+                    let _guard = self.trash_lock.lock().unwrap();
                     let store = self.store.lock().unwrap();
                     file_ops::confirm_clean_original(&store, &media_id, job_id)?
                 };
+                let _ = self.sync_trash();
                 self.emit(Event::LibraryChanged);
                 Ok(serde_json::to_value(updated)?)
             }
@@ -1068,10 +1317,11 @@ impl Core {
                     let store = self.store.lock().unwrap();
                     let item = store.get_media(&media_id)?;
                     if let Some(p) = &item.compressed_path {
-                        let _ = std::fs::remove_file(p);
+                        if !p.is_empty() {
+                            let _ = std::fs::remove_file(p);
+                        }
                     }
-                    // Clear compressed fields
-                    let _ = store.mark_media_compressed(&media_id, "", 0);
+                    let _ = store.clear_media_compressed(&media_id);
                 }
                 self.emit(Event::LibraryChanged);
                 Ok(json!({ "ok": true }))
@@ -1192,6 +1442,12 @@ impl Core {
                         let cache_bytes = core.cache_bytes(false);
                         Ok(core.reader.lock().unwrap().space_stats(cache_bytes)?)
                     })
+                    .await?;
+                Ok(serde_json::to_value(stats)?)
+            }
+            "stats.photography" => {
+                let stats = self
+                    .in_background(|core| Ok(core.reader.lock().unwrap().photography_stats()?))
                     .await?;
                 Ok(serde_json::to_value(stats)?)
             }
@@ -1327,6 +1583,33 @@ impl Core {
                 Ok(serde_json::to_value(self.ai_set(serde_json::from_value(params)?).await?)?)
             }
 
+            "media.weather" => {
+                let id = req_str(&params, "id")?;
+                let lang = params.get("lang").and_then(|v| v.as_str()).unwrap_or("zh");
+                let weather = self.photo_weather(&id, lang).await?;
+                Ok(serde_json::to_value(weather)?)
+            }
+            "weather.config_get" => {
+                let cfg = self.get_weather_config();
+                Ok(serde_json::to_value(cfg)?)
+            }
+            "weather.config_set" => {
+                let cfg: crate::weather::WeatherConfig = serde_json::from_value(params)?;
+                let saved = self.set_weather_config(cfg)?;
+                Ok(serde_json::to_value(saved)?)
+            }
+            "weather.test" => {
+                let cfg_val = params.get("config").cloned().unwrap_or_else(|| params.clone());
+                let cfg: crate::weather::WeatherConfig = serde_json::from_value(cfg_val)?;
+                let lang = params.get("lang").and_then(|v| v.as_str()).unwrap_or("zh");
+                let res = self.test_weather_config(cfg, lang).await;
+                Ok(serde_json::to_value(res)?)
+            }
+            "weather.clear_cache" => {
+                let freed = self.clear_weather_cache();
+                Ok(json!({ "freed_bytes": freed }))
+            }
+
             "settings.get" => {
                 let store = self.reader.lock().unwrap();
                 Ok(serde_json::to_value(store.get_settings()?)?)
@@ -1382,6 +1665,80 @@ impl Core {
                 Ok(json!({ "freed_bytes": freed }))
             }
 
+            // ---------------------------------------------------------------
+            // Speech Recognition Models & Audio Transcription
+            // ---------------------------------------------------------------
+            "speech.overview" => Ok(serde_json::to_value(self.speech_overview())?),
+            "speech.download" => {
+                let id = req_str(&params, "id")?;
+                self.speech_download(id)?;
+                Ok(json!({ "started": true }))
+            }
+            "speech.select" => {
+                let id = req_str(&params, "id")?;
+                Ok(serde_json::to_value(self.speech_select(&id)?)?)
+            }
+            "speech.remove" => {
+                let id = req_str(&params, "id")?;
+                Ok(serde_json::to_value(self.speech_remove(id).await?)?)
+            }
+            "speech.import" => {
+                let id = req_str(&params, "id")?;
+                let path = req_str(&params, "path")?;
+                Ok(serde_json::to_value(self.speech_import(id, path).await?)?)
+            }
+            "audio.transcribe" => {
+                let id = req_str(&params, "id")?;
+                let force = params.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
+                self.transcribe_audio(id, force)
+            }
+            "audio.transcribe_batch" => {
+                let ids = params
+                    .get("ids")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| arr.iter().filter_map(|x| x.as_str().map(String::from)).collect());
+                let force = params.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
+                self.transcribe_audio_batch(ids, force)
+            }
+            "audio.stop_transcribe" => {
+                let id = params.get("id").and_then(|v| v.as_str());
+                self.stop_speech_work(id);
+                Ok(json!({ "ok": true }))
+            }
+            "audio.transcript_get" => {
+                let id = req_str(&params, "id")?;
+                self.get_transcript_state(&id)
+            }
+            "audio.transcripts_list" => {
+                let ids: Option<Vec<String>> = params
+                    .get("ids")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| arr.iter().filter_map(|x| x.as_str().map(String::from)).collect());
+                let list = self
+                    .in_background(move |core| {
+                        Ok(core.reader.lock().unwrap().list_transcripts(ids.as_deref())?)
+                    })
+                    .await?;
+                Ok(serde_json::to_value(list)?)
+            }
+            "audio.transcript_delete" => {
+                let id = req_str(&params, "id")?;
+                self.stop_speech_work(Some(&id));
+                let deleted = self.store.lock().unwrap().delete_transcript(&id)?;
+                Ok(json!({ "deleted": deleted }))
+            }
+            "audio.waveform" => {
+                let id = req_str(&params, "id")?;
+                let buckets = params
+                    .get("buckets")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(180) as usize;
+                let peaks = self
+                    .in_background(move |core| core.audio_waveform(&id, buckets))
+                    .await?;
+                Ok(serde_json::to_value(peaks)?)
+            }
+
             _ => Err(CoreError::BadRequest(format!("Unknown RPC method: {method}"))),
         }
     }
@@ -1403,10 +1760,7 @@ impl Core {
         if self.scanning.lock().unwrap().contains_key(id) {
             return Err(CoreError::BadRequest("This folder is being scanned, try again afterwards".into()));
         }
-        let storage = self.reader.lock().unwrap().get_storage(id)?;
-        if storage.kind == StorageKind::R2 {
-            return Err(CoreError::BadRequest("Cloud storage location cannot be relocated to a local path".into()));
-        }
+        let _storage = self.reader.lock().unwrap().get_storage(id)?;
         if trimmed.is_empty() || !root.is_dir() {
             return Ok(RelocateOutcome { ok: false, reason: Some("missing") });
         }

@@ -691,16 +691,11 @@ function AddMediaModal({
                     dense
                     loading="lazy"
                   />
-                  <span
-                    className={cx(
-                      "absolute left-1.5 top-1.5 flex size-5 items-center justify-center rounded-full border text-[11px] font-semibold transition",
-                      isSelected
-                        ? "border-accent bg-accent text-white"
-                        : "border-white/70 bg-black/40 text-transparent group-hover:border-white",
-                    )}
-                  >
-                    {isSelected ? idx + 1 : <Check size={11} />}
-                  </span>
+                  {isSelected && (
+                    <span className="tabular absolute left-1.5 top-1.5 flex size-5 items-center justify-center rounded-full bg-accent text-[11px] font-semibold text-white shadow">
+                      {idx + 1}
+                    </span>
+                  )}
                   {item.media_type === "video" && (
                     <span className="tabular absolute bottom-1 right-1 flex items-center gap-0.5 rounded bg-black/65 px-1.5 py-0.5 text-[10.5px] text-white">
                       <Video size={10} />

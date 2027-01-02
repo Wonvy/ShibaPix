@@ -8,7 +8,7 @@ use std::sync::Arc;
 use serde::Serialize;
 use shibapix_media::scanner::discover_files;
 use shibapix_media::thumbs::forget_thumbs;
-use shibapix_store::{MediaItem, StorageKind, TrashItem};
+use shibapix_store::{MediaItem, TrashItem};
 
 use crate::file_ops::{self, FileOpResult, TRASH_DIR};
 use crate::{Core, Event, Result};
@@ -41,7 +41,6 @@ impl Core {
         let storages = self.reader.lock().unwrap().list_storages()?;
         Ok(storages
             .into_iter()
-            .filter(|s| s.kind != StorageKind::R2)
             .map(|s| (s.id, s.root_path.into()))
             .collect())
     }

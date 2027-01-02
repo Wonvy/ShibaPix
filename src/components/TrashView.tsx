@@ -1,5 +1,5 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ArrowLeft, AudioLines, Check, Play, RotateCcw, Trash2 } from "lucide-react";
+import { ArrowLeft, AudioLines, Play, RotateCcw, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, mediaUrl, subscribeEvents, type TrashItem, type TrashStatus } from "../lib/api";
 import { useT } from "../lib/i18n";
@@ -258,14 +258,6 @@ export function TrashView({ onRefreshLibrary }: { onRefreshLibrary: () => void }
                           dense={item.media_type === "audio"}
                           loading="lazy"
                         />
-                        <span
-                          className={cx(
-                            "absolute left-2 top-2 flex size-5 items-center justify-center rounded-full text-white transition-opacity",
-                            checked ? "bg-accent-strong" : "bg-black/40 opacity-0 group-hover:opacity-100",
-                          )}
-                        >
-                          <Check size={12} strokeWidth={3} />
-                        </span>
                         {item.is_video && (
                           <span className="tabular absolute bottom-1.5 right-1.5 flex items-center gap-1 rounded bg-black/55 px-1.5 py-0.5 text-[11px] text-white">
                             <Play size={9} fill="currentColor" /> {item.duration_ms ? formatDuration(item.duration_ms) : ""}

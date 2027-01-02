@@ -6,6 +6,9 @@ type UiState = ReturnType<typeof useUi.getState>;
 /** Filters beyond source and stars. */
 export type MoreFilters = Pick<
   MediaFilter,
+  | "person_id"
+  | "person_ids"
+  | "person_match"
   | "tag"
   | "camera"
   | "lens"
@@ -17,6 +20,10 @@ export type MoreFilters = Pick<
   | "min_text_score"
   | "max_text_score"
   | "color"
+  | "has_gps"
+  | "edited_only"
+  | "large_aperture"
+  | "focal_band"
 >;
 
 export type TextDensityPreset = "all" | "has_text" | "text_heavy" | "no_text";
@@ -64,14 +71,29 @@ export function currentFilter(s: FilterState): MediaFilter {
     album_id: (s.activeView === "albums" && s.activeAlbumId) || undefined,
     pet_id: (s.activeView === "pets" && s.activePetId) || undefined,
     species: (s.activeView === "pets" && s.activeSpecies) || undefined,
-    person_id: (s.activeView === "people" && s.activePersonId) || undefined,
+    person_id:
+      s.activeView === "people" && s.activePersonId
+        ? s.activePersonId
+        : s.moreFilters.person_id || undefined,
+    person_ids:
+      s.activeView === "people" && s.activePersonId
+        ? undefined
+        : s.moreFilters.person_ids?.length
+          ? s.moreFilters.person_ids
+          : undefined,
+    person_match:
+      s.activeView === "people" && s.activePersonId
+        ? undefined
+        : s.moreFilters.person_ids?.length
+          ? s.moreFilters.person_match
+          : undefined,
     media_type:
       s.activeView === "videos"
         ? "video"
         : s.activeView === "audio"
           ? "audio"
-          : s.mediaTypeFilter === "all"
-            ? undefined
+          : s.mediaTypeFilter === "all" || s.mediaTypeFilter === "audio"
+            ? "visual"
             : s.mediaTypeFilter,
     format: s.formatFilter === "all" ? undefined : s.formatFilter,
     category: s.categoryFilter === "all" ? undefined : s.categoryFilter,

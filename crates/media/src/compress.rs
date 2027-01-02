@@ -46,6 +46,9 @@ pub struct VideoTranscodeOptions {
     /// Audio bitrate in kbps (default: 192 per PRD)
     #[serde(default = "default_audio_kbps")]
     pub audio_bitrate_kbps: u32,
+    /// Use GPU hardware acceleration (NVENC / QSV / AMF / VideoToolbox) when available, with CPU fallback
+    #[serde(default = "default_true")]
+    pub hardware_accel: bool,
 }
 
 impl Default for VideoTranscodeOptions {
@@ -55,6 +58,7 @@ impl Default for VideoTranscodeOptions {
             max_height: 1080,
             crf: 21,
             audio_bitrate_kbps: 192,
+            hardware_accel: true,
         }
     }
 }
@@ -152,10 +156,11 @@ pub fn compress_image(
         });
     }
 
-    // Default JPEG / HEIC -> MozJPEG
+    // Default JPEG / HEIC -> MozJPEG (preserving original EXIF & ICC color profile)
     let out_path = output_dir.join(format!("{media_id}.jpg"));
     let rgb = img.to_rgb8();
-    let encoded = encode_mozjpeg(&rgb, opts.jpeg_quality.clamp(40, 100))?;
+    let raw_jpeg = encode_mozjpeg(&rgb, opts.jpeg_quality.clamp(40, 100))?;
+    let encoded = crate::edit::preserve_jpeg_metadata(raw_jpeg, src_path, format);
     std::fs::write(&out_path, &encoded)?;
     Ok(CompressOutcome {
         output_path: out_path,
@@ -190,48 +195,67 @@ pub fn transcode_video(
     let vf = format!(
         "scale=-2:'min({max_h},ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2"
     );
-    let crf_str = opts.crf.clamp(14, 35).to_string();
+    let is_hevc = !opts.codec.eq_ignore_ascii_case("h264");
+    let sw_encoder = if is_hevc { "libx265" } else { "libx264" };
+    let hw_encoder = if opts.hardware_accel {
+        crate::detect_hw_encoder(&ffmpeg, is_hevc)
+    } else {
+        None
+    };
     let audio_br = format!("{}k", opts.audio_bitrate_kbps.clamp(64, 320));
 
-    let mut cmd = crate::tool_command(&ffmpeg);
-    cmd.args(["-nostats", "-progress", "pipe:1", "-y", "-i"]).arg(src_path).args(["-vf", &vf]);
-
-    if opts.codec.eq_ignore_ascii_case("h264") {
-        cmd.args(["-c:v", "libx264", "-preset", "medium", "-crf", &crf_str]);
-    } else {
+    let run_with_encoder = |encoder: &str| -> std::io::Result<Option<std::process::Output>> {
+        let mut cmd = crate::tool_command(&ffmpeg);
+        cmd.args(["-nostats", "-progress", "pipe:1", "-y", "-i"])
+            .arg(src_path)
+            .args(["-vf", &vf]);
+        let enc_args = crate::video_encoder_args(encoder, is_hevc, opts.crf, false);
+        cmd.args(&enc_args);
         cmd.args([
-            "-c:v",
-            "libx265",
-            "-preset",
-            "medium",
-            "-crf",
-            &crf_str,
-            "-tag:v",
-            "hvc1",
-        ]);
+            "-map_metadata",
+            "0",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            &audio_br,
+            "-movflags",
+            "+faststart+use_metadata_tags",
+        ])
+        .arg(&part);
+
+        crate::run_stoppable(cmd, &|line| {
+            let done_us = line
+                .and_then(|l| l.strip_prefix("out_time_us="))
+                .and_then(|v| v.trim().parse::<f64>().ok());
+            let whole_us = duration_ms.filter(|ms| *ms > 0).map(|ms| ms as f64 * 1000.0);
+            keep_going(done_us.zip(whole_us).map(|(done, whole)| (done / whole).clamp(0.0, 1.0) as f32))
+        })
+    };
+
+    let primary = hw_encoder.unwrap_or(sw_encoder);
+    let mut output = match run_with_encoder(primary)? {
+        Some(out) => out,
+        None => {
+            let _ = std::fs::remove_file(&part);
+            return Ok(None);
+        }
+    };
+
+    // Transparent fallback to software encoder if GPU hardware encoder rejects an unusual stream/profile.
+    if !output.status.success() && primary != sw_encoder {
+        let _ = std::fs::remove_file(&part);
+        tracing::warn!(encoder = primary, fallback = sw_encoder, "GPU video encode failed; retrying on CPU");
+        output = match run_with_encoder(sw_encoder)? {
+            Some(out) => out,
+            None => {
+                let _ = std::fs::remove_file(&part);
+                return Ok(None);
+            }
+        };
     }
 
-    cmd.args([
-        "-pix_fmt",
-        "yuv420p",
-        "-c:a",
-        "aac",
-        "-b:a",
-        &audio_br,
-        "-movflags",
-        "+faststart",
-    ])
-    .arg(&part);
-
-    let output = crate::run_stoppable(cmd, &|line| {
-        let done_us = line.and_then(|l| l.strip_prefix("out_time_us=")).and_then(|v| v.trim().parse::<f64>().ok());
-        let whole_us = duration_ms.filter(|ms| *ms > 0).map(|ms| ms as f64 * 1000.0);
-        keep_going(done_us.zip(whole_us).map(|(done, whole)| (done / whole).clamp(0.0, 1.0) as f32))
-    });
-    let Some(output) = output? else {
-        let _ = std::fs::remove_file(&part);
-        return Ok(None);
-    };
     if !output.status.success() {
         let _ = std::fs::remove_file(&part);
         let stderr = String::from_utf8_lossy(&output.stderr);

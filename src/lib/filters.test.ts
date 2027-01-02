@@ -18,13 +18,13 @@ const base: FilterState = {
 };
 
 test("only what is set ends up in the filter", () => {
-  assert.deepEqual(currentFilter({ ...base, activePetId: "p" }), {}, "only on the pets page");
-  assert.deepEqual(currentFilter({ ...base, activeView: "pets", activeSpecies: "cat" }), { species: "cat" });
-  assert.deepEqual(currentFilter(base), {});
-  assert.deepEqual(currentFilter({ ...base, activeView: "albums", moreFilters: { tag: "trip" } }), { album_id: "a", tag: "trip" });
+  assert.deepEqual(currentFilter({ ...base, activePetId: "p" }), { media_type: "visual" }, "only on the pets page");
+  assert.deepEqual(currentFilter({ ...base, activeView: "pets", activeSpecies: "cat" }), { species: "cat", media_type: "visual" });
+  assert.deepEqual(currentFilter(base), { media_type: "visual" });
+  assert.deepEqual(currentFilter({ ...base, activeView: "albums", moreFilters: { tag: "trip" } }), { album_id: "a", tag: "trip", media_type: "visual" });
   assert.deepEqual(currentFilter({ ...base, activeView: "videos", ratingFilter: 3 }), { media_type: "video", min_rating: 3 });
   assert.deepEqual(currentFilter({ ...base, activeView: "audio", ratingFilter: 3 }), { media_type: "audio", min_rating: 3 });
-  assert.deepEqual(currentFilter({ ...base, mediaTypeFilter: "audio" }), { media_type: "audio" });
+  assert.deepEqual(currentFilter({ ...base, mediaTypeFilter: "audio" }), { media_type: "visual" });
   assert.deepEqual(currentFilter({ ...base, activeView: "map", ratingFilter: 3 }), {});
 });
 

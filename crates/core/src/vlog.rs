@@ -422,7 +422,7 @@ impl Core {
             return Err(bad("a vlog needs photos or a period"));
         }
         let mut items = self.reader.lock().unwrap().list_media(&filter)?;
-        items.retain(|m| !m.abs_path.starts_with("r2://") && m.media_type != "audio");
+        items.retain(|m| m.media_type != "audio");
         if items.is_empty() {
             return Err(bad("there are no photos or videos on this computer to use"));
         }
@@ -468,10 +468,6 @@ impl Core {
                 problems.push(format!("shot {}: no longer in the library", i + 1));
                 continue;
             };
-            if item.abs_path.starts_with("r2://") {
-                problems.push(format!("{}: only in cloud storage", item.file_name));
-                continue;
-            }
             if item.media_type == "audio" {
                 problems.push(format!("{}: audio files cannot be used as video shots", item.file_name));
                 continue;

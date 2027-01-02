@@ -1,15 +1,21 @@
 import { create } from "zustand";
 import { useUi } from "../lib/store";
 
+export interface ToastAction {
+  label: string;
+  onClick: () => void | Promise<void>;
+}
+
 interface ToastItem {
   id: number;
   text: string;
   tone?: "normal" | "error";
+  action?: ToastAction;
 }
 
 interface ToastState {
   items: ToastItem[];
-  push: (text: string, tone?: "normal" | "error") => void;
+  push: (text: string, tone?: "normal" | "error", action?: ToastAction) => void;
   dismiss: (id: number) => void;
 }
 
@@ -17,18 +23,21 @@ let seq = 1;
 
 export const useToast = create<ToastState>()((set) => ({
   items: [],
-  push: (text, tone = "normal") => {
+  push: (text, tone = "normal", action) => {
     const id = seq++;
-    set((s) => ({ items: [...s.items.slice(-3), { id, text, tone }] }));
-    setTimeout(() => {
-      set((s) => ({ items: s.items.filter((i) => i.id !== id) }));
-    }, 3600);
+    set((s) => ({ items: [...s.items.slice(-3), { id, text, tone, action }] }));
+    setTimeout(
+      () => {
+        set((s) => ({ items: s.items.filter((i) => i.id !== id) }));
+      },
+      action ? 6000 : 3600,
+    );
   },
   dismiss: (id) => set((s) => ({ items: s.items.filter((i) => i.id !== id) })),
 }));
 
-export function toast(text: string, tone: "normal" | "error" = "normal") {
-  useToast.getState().push(text, tone);
+export function toast(text: string, tone: "normal" | "error" = "normal", action?: ToastAction) {
+  useToast.getState().push(text, tone, action);
 }
 
 export function ToastHost() {
@@ -48,11 +57,24 @@ export function ToastHost() {
           onClick={() => dismiss(item.id)}
           className={
             item.tone === "error"
-              ? "anim-pop pointer-events-auto cursor-pointer rounded-lg bg-surface px-3.5 py-2 text-[13px] text-danger shadow-pop"
-              : "anim-pop pointer-events-auto cursor-pointer rounded-lg bg-surface px-3.5 py-2 text-[13px] text-fg shadow-pop"
+              ? "anim-pop pointer-events-auto flex cursor-pointer items-center gap-2.5 rounded-lg border border-line bg-surface px-3.5 py-2 text-[13px] text-danger shadow-pop"
+              : "anim-pop pointer-events-auto flex cursor-pointer items-center gap-2.5 rounded-lg border border-line bg-surface px-3.5 py-2 text-[13px] text-fg shadow-pop"
           }
         >
-          {item.text}
+          <span>{item.text}</span>
+          {item.action && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                dismiss(item.id);
+                void item.action?.onClick();
+              }}
+              className="rounded-md bg-accent-soft px-2 py-0.5 text-[12px] font-semibold text-accent transition-colors hover:bg-accent hover:text-white"
+            >
+              {item.action.label}
+            </button>
+          )}
         </div>
       ))}
     </div>

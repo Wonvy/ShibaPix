@@ -112,7 +112,7 @@ pub fn run_stoppable(
     Ok(Some(std::process::Output { status, stdout: Vec::new(), stderr: errors.join().unwrap_or_default() }))
 }
 
-/// Detect installed external media tools (ffmpeg, ffprobe, magick).
+/// Detect installed external media tools (ffmpeg, ffprobe, magick) and usable GPU video encoders.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ToolStatus {
     pub ffmpeg_path: Option<String>,
@@ -121,6 +121,10 @@ pub struct ToolStatus {
     pub magick_path: Option<String>,
     pub mozjpeg_builtin: bool,
     pub oxipng_builtin: bool,
+    #[serde(default)]
+    pub hw_h264_encoder: Option<String>,
+    #[serde(default)]
+    pub hw_h265_encoder: Option<String>,
 }
 
 pub fn resolve_binary(custom: Option<&str>, name: &str) -> Option<PathBuf> {
@@ -200,6 +204,120 @@ pub fn resolve_binary(custom: Option<&str>, name: &str) -> Option<PathBuf> {
     None
 }
 
+/// Probe and cache whether a real hardware video encoder (NVENC / VideoToolbox / QSV / AMF) works
+/// on this machine for the given FFmpeg binary. Tested with a 1-frame 256x256 encode so drivers
+/// without matching GPU hardware are cleanly skipped.
+pub fn detect_hw_encoder(ffmpeg: & std::path::Path, is_hevc: bool) -> Option<&'static str> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    static CACHE: OnceLock<Mutex<HashMap<(PathBuf, bool), Option<&'static str>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = (ffmpeg.to_path_buf(), is_hevc);
+    if let Some(&cached) = cache.lock().unwrap().get(&key) {
+        return cached;
+    }
+
+    let listed = tool_command(ffmpeg)
+        .args(["-hide_banner", "-encoders"])
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+
+    let candidates: &[&'static str] = if cfg!(target_os = "macos") {
+        if is_hevc { &["hevc_videotoolbox"] } else { &["h264_videotoolbox"] }
+    } else if is_hevc {
+        &["hevc_nvenc", "hevc_qsv", "hevc_amf"]
+    } else {
+        &["h264_nvenc", "h264_qsv", "h264_amf"]
+    };
+
+    let mut found = None;
+    for &enc in candidates {
+        if !listed.contains(enc) {
+            continue;
+        }
+        // 256x256 satisfies NVENC's >=146x146 minimum frame dimension requirement.
+        let ok = tool_command(ffmpeg)
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=256x256:d=0.04",
+                "-frames:v",
+                "1",
+                "-c:v",
+                enc,
+                "-pix_fmt",
+                "yuv420p",
+                "-f",
+                "null",
+                "-",
+            ])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if ok {
+            found = Some(enc);
+            break;
+        }
+    }
+
+    cache.lock().unwrap().insert(key, found);
+    found
+}
+
+/// Build FFmpeg `-c:v ...` encoder arguments for either a probed GPU encoder or CPU `libx264`/`libx265`.
+pub fn video_encoder_args(encoder: &str, is_hevc: bool, crf: u8, fast: bool) -> Vec<String> {
+    let crf_clamped = crf.clamp(14, 35);
+    let crf_s = crf_clamped.to_string();
+    let mut args = vec!["-c:v".to_string(), encoder.to_string()];
+    if encoder.contains("nvenc") {
+        args.extend([
+            "-preset".into(),
+            (if fast { "p2" } else { "p4" }).into(),
+            "-rc".into(),
+            "vbr".into(),
+            "-cq".into(),
+            crf_s,
+        ]);
+    } else if encoder.contains("qsv") {
+        args.extend([
+            "-preset".into(),
+            (if fast { "veryfast" } else { "medium" }).into(),
+            "-global_quality".into(),
+            crf_s,
+        ]);
+    } else if encoder.contains("amf") {
+        args.extend([
+            "-rc".into(),
+            "cqp".into(),
+            "-qp_i".into(),
+            crf_s.clone(),
+            "-qp_p".into(),
+            crf_s,
+        ]);
+    } else if encoder.contains("videotoolbox") {
+        // VideoToolbox `-q:v` uses 1..100 where higher = better quality (CRF 21 -> ~68).
+        let vt_q = (100i32 - (i32::from(crf_clamped) - 14) * 3).clamp(38, 86);
+        args.extend(["-q:v".into(), vt_q.to_string()]);
+    } else {
+        args.extend([
+            "-preset".into(),
+            (if fast { "veryfast" } else { "medium" }).into(),
+            "-crf".into(),
+            crf_s,
+        ]);
+    }
+    if is_hevc {
+        args.extend(["-tag:v".into(), "hvc1".into()]);
+    }
+    args
+}
+
 pub fn probe_tools(custom_ffmpeg: Option<&str>) -> ToolStatus {
     let ffmpeg = resolve_binary(custom_ffmpeg, "ffmpeg");
     let ffprobe = ffmpeg
@@ -214,6 +332,14 @@ pub fn probe_tools(custom_ffmpeg: Option<&str>) -> ToolStatus {
         let s = String::from_utf8_lossy(&out.stdout);
         s.lines().next().map(|l| l.trim().to_string())
     });
+    let hw_h264_encoder = ffmpeg
+        .as_ref()
+        .and_then(|bin| detect_hw_encoder(bin, false))
+        .map(String::from);
+    let hw_h265_encoder = ffmpeg
+        .as_ref()
+        .and_then(|bin| detect_hw_encoder(bin, true))
+        .map(String::from);
 
     ToolStatus {
         ffmpeg_path: ffmpeg.map(|p| p.to_string_lossy().to_string()),
@@ -222,6 +348,8 @@ pub fn probe_tools(custom_ffmpeg: Option<&str>) -> ToolStatus {
         magick_path: magick.map(|p| p.to_string_lossy().to_string()),
         mozjpeg_builtin: true,
         oxipng_builtin: true,
+        hw_h264_encoder,
+        hw_h265_encoder,
     }
 }
 

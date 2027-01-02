@@ -43,7 +43,7 @@ pub fn compute_missing_sha256s(candidates: &[(String, String)]) -> Vec<(String, 
 pub fn hash_duplicate_candidates(items: &mut [MediaItem]) -> Vec<(String, String)> {
     let mut by_size: HashMap<i64, Vec<usize>> = HashMap::new();
     for (i, m) in items.iter().enumerate() {
-        if m.size_bytes > 0 && !m.abs_path.starts_with("r2://") {
+        if m.size_bytes > 0 {
             by_size.entry(m.size_bytes).or_default().push(i);
         }
     }

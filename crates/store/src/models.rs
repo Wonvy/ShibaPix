@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 pub enum StorageKind {
     Local,
     Nas,
-    R2,
 }
 
 impl StorageKind {
@@ -13,14 +12,12 @@ impl StorageKind {
         match self {
             Self::Local => "local",
             Self::Nas => "nas",
-            Self::R2 => "r2",
         }
     }
 
     pub fn from_str(s: &str) -> Self {
         match s {
             "nas" => Self::Nas,
-            "r2" => Self::R2,
             _ => Self::Local,
         }
     }
@@ -107,6 +104,12 @@ pub struct MediaFilter {
     pub storage_id: Option<String>,
     pub album_id: Option<String>,
     pub person_id: Option<String>,
+    /// Multiple people filter for co-occurrence ("all") or union ("any") smart albums.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person_ids: Option<Vec<String>>,
+    /// `"all"` (every person in `person_ids` appears in the photo) or `"any"` (default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person_match: Option<String>,
     pub pet_id: Option<String>,
     /// "cat" | "dog"
     pub species: Option<String>,
@@ -146,6 +149,18 @@ pub struct MediaFilter {
     /// `pink`, `brown`, `white`, `gray`, `black`, or comma-separated list).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    /// Only items carrying valid GPS coordinates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_gps: Option<bool>,
+    /// Only photos with active non-destructive parametric edits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edited_only: Option<bool>,
+    /// Only wide-aperture shots (`<= f/2.8`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub large_aperture: Option<bool>,
+    /// 35mm-equivalent focal length band: `"wide"` (`<35mm`), `"standard"` (`35-70mm`), `"tele"` (`>70mm`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focal_band: Option<String>,
     /// "taken_desc" | "taken_asc" | "size_desc" | "name_asc" | "text_desc"
     pub sort: Option<String>,
     pub limit: Option<i64>,
@@ -305,4 +320,34 @@ pub struct SpaceStats {
     pub cache_bytes: i64,
     pub by_format: Vec<FormatBreakdown>,
     pub storages: Vec<StorageLocation>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StatBucket {
+    pub label: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AltitudeRecord {
+    pub media_id: String,
+    pub file_name: String,
+    pub altitude_m: f64,
+    pub location_name: Option<String>,
+    pub taken_at: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PhotographyStats {
+    pub total_photos: i64,
+    pub geotagged_count: i64,
+    pub unique_places: i64,
+    pub edited_count: i64,
+    pub cameras: Vec<StatBucket>,
+    pub lenses: Vec<StatBucket>,
+    pub focal_buckets: Vec<StatBucket>,
+    pub aperture_buckets: Vec<StatBucket>,
+    pub iso_buckets: Vec<StatBucket>,
+    pub years: Vec<StatBucket>,
+    pub highest_altitude: Option<AltitudeRecord>,
 }

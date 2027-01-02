@@ -2,7 +2,7 @@ import * as Popover from "@radix-ui/react-popover";
 import { ListFilter, Sparkles, Star } from "lucide-react";
 import { useEffect, useState } from "react";
 import { findAlbumByName, isDuplicateAlbumError } from "../lib/albums";
-import { type Album, api, type CategoryCounts, type Facets } from "../lib/api";
+import { type Album, api, type CategoryCounts, type Facets, type Person } from "../lib/api";
 import {
   currentFilter,
   dayStart,
@@ -32,15 +32,33 @@ export function FilterPanel({ categoryCounts }: { categoryCounts: CategoryCounts
   const navigate = useUi((s) => s.navigate);
   const [open, setOpen] = useState(false);
   const [facets, setFacets] = useState<Facets>({ tags: [], cameras: [], lenses: [] });
+  const [persons, setPersons] = useState<Person[]>([]);
   const [existingAlbums, setExistingAlbums] = useState<Album[]>([]);
   const [name, setName] = useState<string | null>(null);
+  const foldedPersonIds = useUi((s) => s.foldedPersonIds);
+  const shownPersonIds = useUi((s) => s.shownPersonIds);
 
   useEffect(() => {
     if (!open) return;
     setName(null);
     void api.facets().then(setFacets).catch(console.error);
+    void api.listPersons(false).then(setPersons).catch(console.error);
     void api.listAlbums().then(setExistingAlbums).catch(console.error);
   }, [open]);
+
+  const sortedPersons = (() => {
+    const folded = new Set(foldedPersonIds);
+    const shown = new Set(shownPersonIds);
+    const autoRe = /^Person \d+$/;
+    const isFolded = (p: Person) =>
+      folded.has(p.id) || (!shown.has(p.id) && !p.group_id && autoRe.test(p.name.trim()));
+    return [...persons].sort((a, b) => {
+      const af = Number(isFolded(a));
+      const bf = Number(isFolded(b));
+      if (af !== bf) return af - bf;
+      return b.media_count - a.media_count;
+    });
+  })();
 
   const duplicateAlbum = name !== null ? findAlbumByName(existingAlbums, name) : undefined;
 
@@ -148,6 +166,30 @@ export function FilterPanel({ categoryCounts }: { categoryCounts: CategoryCounts
               )}
             </div>
           </Row>
+          <Row label={t("filter.person")}>
+            <Select
+              className="w-full"
+              aria-label={t("filter.person")}
+              disabled={sortedPersons.length === 0 && !more.person_id}
+              value={more.person_id ?? ""}
+              onChange={(e) =>
+                setMore({
+                  person_id: e.target.value || undefined,
+                  person_ids: undefined,
+                  person_match: undefined,
+                })
+              }
+            >
+              <option value="">
+                {t(sortedPersons.length === 0 ? "filter.nothing" : "filter.any")}
+              </option>
+              {sortedPersons.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({p.media_count})
+                </option>
+              ))}
+            </Select>
+          </Row>
           {pick("tag", t("filter.tag"), facets.tags)}
           {pick("camera", t("filter.camera"), facets.cameras)}
           {pick("lens", t("filter.lens"), facets.lenses)}
@@ -183,6 +225,52 @@ export function FilterPanel({ categoryCounts }: { categoryCounts: CategoryCounts
                 </option>
               ))}
             </Select>
+          </Row>
+          <Row label={t("filter.focalBand")}>
+            <Select
+              className="w-full"
+              aria-label={t("filter.focalBand")}
+              value={more.focal_band ?? ""}
+              onChange={(e) =>
+                setMore({
+                  focal_band: (e.target.value || undefined) as "wide" | "standard" | "tele" | undefined,
+                })
+              }
+            >
+              <option value="">{t("filter.any")}</option>
+              <option value="wide">{t("filter.focalWide")}</option>
+              <option value="standard">{t("filter.focalStandard")}</option>
+              <option value="tele">{t("filter.focalTele")}</option>
+            </Select>
+          </Row>
+          <Row label={t("filter.photoProps")}>
+            <div className="flex flex-wrap gap-1.5 py-1">
+              {(
+                [
+                  ["large_aperture", t("filter.largeAperture")],
+                  ["has_gps", t("filter.hasGps")],
+                  ["edited_only", t("filter.editedOnly")],
+                ] as const
+              ).map(([key, label]) => {
+                const on = Boolean(more[key]);
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-pressed={on}
+                    onClick={() => setMore({ [key]: on ? undefined : true })}
+                    className={cx(
+                      "rounded-md border px-2 py-1 text-[11.5px] font-medium transition-colors",
+                      on
+                        ? "border-accent/50 bg-accent-soft text-accent"
+                        : "border-line bg-hover/60 text-fg-2 hover:text-fg",
+                    )}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
           </Row>
           <Row label={t("filter.text")}>
             <Select

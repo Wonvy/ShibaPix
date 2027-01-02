@@ -14,16 +14,14 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
-use shibapix_media::scanner::{classify_extension, discover_files, read_metadata};
+use shibapix_media::scanner::{discover_files, read_metadata};
 use shibapix_media::thumbs::{
     ThumbSize, ensure_thumbnail_with_facts, forget_thumbs, read_color_facts,
     read_thumb_facts_with_tall_fallback, thumb_path,
 };
-use shibapix_storage::R2Client;
 use shibapix_store::{
-    FoundFile, MediaItem, MetaUpdate, StorageKind, StorageLocation, ThumbUpdate,
+    FoundFile, MetaUpdate, StorageKind, StorageLocation, ThumbUpdate,
 };
-use uuid::Uuid;
 
 use crate::{Core, CoreError, Event, Result, ScanPhase};
 
@@ -154,9 +152,6 @@ impl Core {
 
     async fn scan_storage_inner(self: &Arc<Self>, storage_id: &str) -> Result<usize> {
         let storage = self.store.lock().unwrap().get_storage(storage_id)?;
-        if storage.kind == StorageKind::R2 {
-            return self.scan_r2_storage(&storage).await;
-        }
         let core = Arc::clone(self);
         tokio::task::spawn_blocking(move || {
             let changed = core.list_files(&storage)?;
@@ -342,7 +337,7 @@ impl Core {
         let pool = pool(THUMB_THREADS)?;
         let cache_dir = self.cache_dir();
         let (mut processed, mut made) = (0usize, 0usize);
-        for storage in storages.iter().filter(|s| s.enabled && s.kind != StorageKind::R2) {
+        for storage in storages.iter().filter(|s| s.enabled) {
             let root = Path::new(&storage.root_path);
             loop {
                 let work = self.store.lock().unwrap().list_thumb_work(&storage.id, THUMB_BATCH)?;
@@ -521,7 +516,7 @@ impl Core {
         }
         let watch_local = self.watch_local_enabled();
         let storages = self.reader.lock().unwrap().list_storages()?;
-        for storage in storages.iter().filter(|s| s.enabled && s.kind != StorageKind::R2) {
+        for storage in storages.iter().filter(|s| s.enabled) {
             if !is_online(Path::new(&storage.root_path)) {
                 continue;
             }
@@ -646,100 +641,6 @@ impl Core {
             promoted += self.store.lock().unwrap().apply_thumbs(&updates)?;
         }
         Ok(promoted)
-    }
-
-    pub(crate) async fn scan_r2_storage(
-        self: &Arc<Self>,
-        storage: &shibapix_store::StorageLocation,
-    ) -> Result<usize> {
-        let client = R2Client::from_json(&storage.config)
-            .map_err(|e| CoreError::Internal(e.to_string()))?;
-        let objects = client
-            .list_objects(None)
-            .await
-            .map_err(|e| CoreError::Internal(e.to_string()))?;
-
-        let total = objects.len();
-        let mut seen = HashSet::new();
-        let mut count = 0usize;
-        let now = chrono::Utc::now().timestamp();
-
-        {
-            let store = self.store.lock().unwrap();
-            for obj in objects {
-                let ext = Path::new(&obj.key)
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("");
-                let Some((media_type, format, mime_type)) = classify_extension(ext) else {
-                    continue;
-                };
-                let file_name = Path::new(&obj.key)
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_else(|| obj.key.clone());
-                let ts = chrono::DateTime::parse_from_rfc3339(&obj.last_modified)
-                    .map(|d| d.timestamp())
-                    .unwrap_or(now);
-                let item = MediaItem {
-                    id: Uuid::new_v4().to_string(),
-                    storage_id: storage.id.clone(),
-                    rel_path: obj.key.clone(),
-                    abs_path: format!("r2://{}/{}", storage.root_path, obj.key),
-                    file_name,
-                    media_type: media_type.into(),
-                    format: format.into(),
-                    mime_type: mime_type.into(),
-                    size_bytes: obj.size,
-                    width: 0,
-                    height: 0,
-                    duration_ms: None,
-                    taken_at: ts,
-                    modified_at: ts,
-                    created_at: now,
-                    camera_make: None,
-                    camera_model: None,
-                    lens_model: None,
-                    iso: None,
-                    aperture: None,
-                    shutter_speed: None,
-                    focal_length: None,
-                    gps_lat: None,
-                    gps_lon: None,
-                    location_name: None,
-                    video_codec: None,
-                    audio_codec: None,
-                    bitrate: None,
-                    sha256: None,
-                    dhash: None,
-                    is_favorite: false,
-                    rating: 0,
-                    thumb_ready: false,
-                    faces_scanned: false,
-                    compressed_path: None,
-                    compressed_size: None,
-                    original_cleaned: false,
-                    color_palette: None,
-                    color_buckets: None,
-                };
-                seen.insert(item.rel_path.clone());
-                let _ = store.upsert_media(&item);
-                count += 1;
-            }
-            let _ = store.prune_missing_in_storage(&storage.id, &seen);
-            let _ = store.pair_live_photos(&storage.id);
-            let _ = store.update_storage_scanned(&storage.id);
-        }
-
-        self.emit(Event::ScanProgress {
-            storage_id: storage.id.clone(),
-            scanned: count,
-            total,
-            phase: ScanPhase::List,
-            done: true,
-        });
-        self.emit(Event::LibraryChanged);
-        Ok(count)
     }
 }
 

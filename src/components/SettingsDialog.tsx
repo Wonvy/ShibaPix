@@ -1,8 +1,10 @@
 import {
   AlertTriangle,
   ArrowUpCircle,
+  AudioLines,
   Bot,
   Check,
+  CloudSun,
   Copy,
   DatabaseBackup,
   Download,
@@ -47,6 +49,8 @@ import { bumpThumbEpoch, type CloseBehavior, type LangPref, type SettingsTab, ty
 import { checkForUpdate, useUpdater } from "../lib/updater";
 import { AiSettings } from "./AiSettings";
 import { BackupSettings } from "./BackupSettings";
+import { SpeechSettings } from "./SpeechSettings";
+import { WeatherSettings } from "./WeatherSettings";
 import { toast } from "./Toast";
 import { ReleaseNotesView } from "./UpdateDialog";
 import {
@@ -92,6 +96,8 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
   const setCloseBehavior = useUi((s) => s.setCloseBehavior);
   const lang = useUi((s) => s.lang);
   const setLang = useUi((s) => s.setLang);
+  const timeRuler = useUi((s) => s.timeRuler);
+  const setTimeRuler = useUi((s) => s.setTimeRuler);
 
   const packs = useLangPacks((s) => s.packs);
   const addPack = useLangPacks((s) => s.add);
@@ -169,7 +175,9 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
     { id: "appearance", label: t("settings.appearance"), icon: Palette },
     { id: "language", label: t("settings.language"), icon: Languages },
     { id: "media", label: t("settings.media"), icon: Film },
+    { id: "weather", label: t("settings.weather"), icon: CloudSun },
     { id: "faces", label: t("settings.faces"), icon: ScanFace },
+    { id: "speech", label: t("settings.speech"), icon: AudioLines },
     { id: "ai", label: t("ai.title"), icon: Bot },
     { id: "backup", label: t("backup.title"), icon: DatabaseBackup },
     { id: "cache", label: t("settings.cache"), icon: HardDrive },
@@ -330,6 +338,14 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
                   />
                 </SettingRow>
               )}
+
+              <SettingRow label={t("timeRuler.setting")} hint={t("timeRuler.settingHint")}>
+                <Switch
+                  label={t("timeRuler.setting")}
+                  checked={timeRuler}
+                  onChange={setTimeRuler}
+                />
+              </SettingRow>
             </div>
           )}
 
@@ -450,21 +466,38 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
                 />
               </SettingRow>
               <SettingRow label="MozJPEG & oxipng">
-                <Badge tone="success">Built-in (Rust Native)</Badge>
+                <Badge tone="success">{t("settings.toolBuiltin")}</Badge>
               </SettingRow>
               <SettingRow label="ImageMagick (HEIC / RAW)">
                 <Badge tone={status?.tools.magick_path ? "success" : "neutral"}>
-                  {status?.tools.magick_path ? "Detected" : "Optional"}
+                  {status?.tools.magick_path ? t("settings.toolDetected") : t("settings.toolOptional")}
                 </Badge>
               </SettingRow>
-              <SettingRow
-                label={t("settings.ffmpegPath")}
-                hint={status?.tools.ffmpeg_version || t("settings.ffmpegHint")}
-              >
-                <div className="flex flex-wrap items-center justify-end gap-1.5">
-                  <Badge tone={status?.tools.ffmpeg_path ? "success" : "warning"}>
-                    {status?.tools.ffmpeg_path ? t("settings.ffmpegReady") : t("settings.ffmpegMissing")}
+              {status?.tools.ffmpeg_path && (
+                <SettingRow label={t("settings.hwEncoder")} hint={t("settings.hwEncoderHint")}>
+                  <Badge
+                    tone={
+                      status.tools.hw_h265_encoder || status.tools.hw_h264_encoder
+                        ? "success"
+                        : "neutral"
+                    }
+                  >
+                    {[status.tools.hw_h265_encoder, status.tools.hw_h264_encoder]
+                      .filter(Boolean)
+                      .join(" · ") || t("settings.hwEncoderNone")}
                   </Badge>
+                </SettingRow>
+              )}
+              <div className="space-y-2.5 border-b border-line py-3 last:border-b-0">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="text-[13px] font-medium text-fg">
+                      {t("settings.ffmpegPath")}
+                    </span>
+                    <Badge tone={status?.tools.ffmpeg_path ? "success" : "warning"}>
+                      {status?.tools.ffmpeg_path ? t("settings.ffmpegReady") : t("settings.ffmpegMissing")}
+                    </Badge>
+                  </div>
                   {!status?.tools.ffmpeg_path && (
                     <Button
                       size="sm"
@@ -493,8 +526,13 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
                         : t("settings.ffmpegDownload")}
                     </Button>
                   )}
+                </div>
+                <div className="text-[12px] leading-relaxed text-fg-3">
+                  {status?.tools.ffmpeg_version || t("settings.ffmpegHint")}
+                </div>
+                <div className="flex items-center gap-1.5">
                   <TextInput
-                    className="w-48 font-mono text-[12px]"
+                    className="min-w-0 flex-1 font-mono text-[12px]"
                     value={ffmpegPath}
                     onChange={(e) => setFfmpegPath(e.target.value)}
                     placeholder="ffmpeg"
@@ -512,7 +550,7 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
                     {t("common.save")}
                   </Button>
                 </div>
-              </SettingRow>
+              </div>
             </div>
           )}
 
@@ -871,6 +909,10 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
               </div>
             );
           })()}
+
+          {tab === "speech" && <SpeechSettings onChanged={onRefreshStatus} />}
+
+          {tab === "weather" && <WeatherSettings />}
 
           {tab === "ai" && <AiSettings />}
 

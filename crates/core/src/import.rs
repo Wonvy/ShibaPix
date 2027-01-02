@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use shibapix_media::scanner::{discover_files, look_at_file};
 use shibapix_storage::files::{Placed, copy_into};
-use shibapix_store::{FoundFile, Job, StorageKind, StorageLocation};
+use shibapix_store::{FoundFile, Job, StorageLocation};
 
 use crate::export::MAX_PROBLEMS;
 use crate::lan_upload::month_folder;
@@ -111,7 +111,7 @@ fn find(paths: &[String], problems: &mut Vec<String>) -> Vec<Found> {
 impl Core {
     fn folders(&self) -> Result<Vec<StorageLocation>> {
         let storages = self.reader.lock().unwrap().list_storages()?;
-        Ok(storages.into_iter().filter(|s| s.enabled && s.kind != StorageKind::R2).collect())
+        Ok(storages.into_iter().filter(|s| s.enabled).collect())
     }
 
     /// What was chosen last, or else the folder that phones add to, or else the first of the library.

@@ -13,7 +13,7 @@ use shibapix_faces::{Seen, cosine_similarity, keep_distinct};
 use image::DynamicImage;
 use shibapix_media::thumbs::{ThumbSize, decode_image_for, fast_resize_fit, save_face_crop, thumb_path};
 use shibapix_media::video;
-use shibapix_store::{NewSighting, Pet, PetWork, Sighting, SpeciesCount, StorageKind};
+use shibapix_store::{NewSighting, Pet, PetWork, Sighting, SpeciesCount};
 use uuid::Uuid;
 
 use crate::{Core, CoreError, Event, Result};
@@ -127,7 +127,7 @@ impl Core {
         let told = Mutex::new(Instant::now());
         let mut last_pets_emit = Instant::now();
         self.emit(Event::PetScanProgress { processed: 0, total, found, done: false, error: None });
-        for storage in storages.iter().filter(|s| s.enabled && s.kind != StorageKind::R2) {
+        for storage in storages.iter().filter(|s| s.enabled) {
             let root = Path::new(&storage.root_path);
             let mut last = (i64::MAX, i64::MAX);
             while !self.pet_scan_stop.load(Ordering::SeqCst) {

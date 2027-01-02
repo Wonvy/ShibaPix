@@ -1,7 +1,7 @@
 import * as Dialog from "@radix-ui/react-dialog";
-import { FlipHorizontal2, RotateCw, X } from "lucide-react";
+import { ClipboardPaste, Copy, FlipHorizontal2, RotateCcw, RotateCw, X } from "lucide-react";
 import { type PointerEvent as ReactPointerEvent, useEffect, useMemo, useRef, useState } from "react";
-import { api, type GridItem, mediaUrl, renewPhoto, thumbUrl } from "../lib/api";
+import { api, type GridItem, mediaUrl, renewPhoto } from "../lib/api";
 import { loadPicture } from "../lib/compose";
 import {
   applyLight,
@@ -10,16 +10,19 @@ import {
   type CropHandle,
   dragCrop,
   type Edit,
+  hasLightChanges,
   isEdited,
   LIGHT,
   mirror,
   NO_EDIT,
+  normalizeEdit,
+  straightenZoom,
   turn,
 } from "../lib/edit";
 import { useT } from "../lib/i18n";
 import { useUi } from "../lib/store";
 import { toast } from "./Toast";
-import { Button, cx, IconButton, Slider, Spinner } from "./ui";
+import { Badge, Button, cx, IconButton, Slider, Spinner } from "./ui";
 
 const PREVIEW_EDGE = 1400;
 const SHAPES = { free: null, "1:1": 1, "4:3": 4 / 3, "3:4": 3 / 4, "16:9": 16 / 9, "9:16": 9 / 16 } as const;
@@ -35,7 +38,10 @@ const CORNERS: [CropHandle, string][] = [
 export function EditDialog({ item, onSaved }: { item: GridItem; onSaved: (id: string) => void }) {
   const t = useT();
   const close = useUi((s) => s.closeEditor);
+  const copiedEdit = useUi((s) => s.copiedEdit);
+  const setCopiedEdit = useUi((s) => s.setCopiedEdit);
   const [edit, setEdit] = useState<Edit>(NO_EDIT);
+  const [hadSavedEdit, setHadSavedEdit] = useState(Boolean(item.has_edit));
   const [shape, setShape] = useState<Shape>("free");
   const [picture, setPicture] = useState<HTMLImageElement | null>(null);
   const [comparing, setComparing] = useState(false);
@@ -46,11 +52,22 @@ export function EditDialog({ item, onSaved }: { item: GridItem; onSaved: (id: st
   const stageRef = useRef<HTMLDivElement>(null);
   const drag = useRef<{ handle: CropHandle; x: number; y: number; crop: Crop } | null>(null);
 
+  // Always load untouched original pixels (`original=true`) + any saved non-destructive parameters!
   useEffect(() => {
     let alive = true;
-    loadPicture(thumbUrl(item.id, "lg"), mediaUrl(item.id))
+    loadPicture(mediaUrl(item.id, false, 0, true))
       .then((img) => alive && setPicture(img))
       .catch(() => alive && toast(t("studio.loadFailed", { n: 1 }), "error"));
+    void api
+      .getPhotoEdit(item.id)
+      .then(({ edit: saved }) => {
+        if (!alive) return;
+        if (saved) {
+          setEdit(normalizeEdit(saved));
+          setHadSavedEdit(true);
+        }
+      })
+      .catch(() => {});
     return () => {
       alive = false;
     };
@@ -64,22 +81,29 @@ export function EditDialog({ item, onSaved }: { item: GridItem; onSaved: (id: st
     return () => ro.disconnect();
   }, []);
 
-  // Turned and mirrored pixels; light and colour are applied on top at every change.
+  // Turned, mirrored, and fine-angle straightened pixels; light and colour are applied on top at every change.
   const base = useMemo(() => {
     if (!picture) return null;
     const scale = Math.min(1, PREVIEW_EDGE / Math.max(picture.naturalWidth, picture.naturalHeight));
     const w = Math.round(picture.naturalWidth * scale);
     const h = Math.round(picture.naturalHeight * scale);
     const sideways = edit.rotate % 180 !== 0;
+    const outW = sideways ? h : w;
+    const outH = sideways ? w : h;
     const canvas = document.createElement("canvas");
-    [canvas.width, canvas.height] = sideways ? [h, w] : [w, h];
+    [canvas.width, canvas.height] = [outW, outH];
     const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
-    ctx.translate(canvas.width / 2, canvas.height / 2);
+    ctx.translate(outW / 2, outH / 2);
+    if (!comparing && Math.abs(edit.straighten) > 0.01) {
+      const z = straightenZoom(outW, outH, edit.straighten);
+      ctx.scale(z, z);
+      ctx.rotate((edit.straighten * Math.PI) / 180);
+    }
     ctx.rotate((edit.rotate * Math.PI) / 180);
     if (edit.flip) ctx.scale(-1, 1);
     ctx.drawImage(picture, -w / 2, -h / 2, w, h);
     return ctx.getImageData(0, 0, canvas.width, canvas.height);
-  }, [picture, edit.rotate, edit.flip]);
+  }, [picture, edit.rotate, edit.flip, edit.straighten, comparing]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -130,6 +154,77 @@ export function EditDialog({ item, onSaved }: { item: GridItem; onSaved: (id: st
     drag.current = null;
   };
 
+  const copyAdjustments = () => {
+    setCopiedEdit({ ...edit });
+    toast(t("edit.copiedTone"));
+  };
+
+  const pasteAdjustments = () => {
+    if (!copiedEdit) return;
+    setEdit((prev) => ({
+      ...prev,
+      brightness: copiedEdit.brightness,
+      contrast: copiedEdit.contrast,
+      highlights: copiedEdit.highlights,
+      shadows: copiedEdit.shadows,
+      saturation: copiedEdit.saturation,
+      warmth: copiedEdit.warmth,
+    }));
+    toast(t("edit.pastedTone"));
+  };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "c") {
+        e.preventDefault();
+        setCopiedEdit({ ...edit });
+        toast(t("edit.copiedTone"));
+      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "v" && copiedEdit) {
+        e.preventDefault();
+        setEdit((prev) => ({
+          ...prev,
+          brightness: copiedEdit.brightness,
+          contrast: copiedEdit.contrast,
+          highlights: copiedEdit.highlights,
+          shadows: copiedEdit.shadows,
+          saturation: copiedEdit.saturation,
+          warmth: copiedEdit.warmth,
+        }));
+        toast(t("edit.pastedTone"));
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [edit, copiedEdit, setCopiedEdit, t]);
+
+  const saveNonDestructive = async () => {
+    setBusy(true);
+    try {
+      await api.saveNonDestructiveEdit(item.id, edit);
+      renewPhoto(item.id);
+      toast(t("edit.savedNonDestructive"));
+      close();
+      onSaved(item.id);
+    } catch (err) {
+      toast(String(err), "error");
+      setBusy(false);
+    }
+  };
+
+  const revertToOriginal = async () => {
+    setBusy(true);
+    try {
+      await api.revertPhotoEdits([item.id]);
+      renewPhoto(item.id);
+      toast(t("edit.reverted"));
+      close();
+      onSaved(item.id);
+    } catch (err) {
+      toast(String(err), "error");
+      setBusy(false);
+    }
+  };
+
   const save = async (replace: boolean) => {
     setBusy(true);
     try {
@@ -160,6 +255,7 @@ export function EditDialog({ item, onSaved }: { item: GridItem; onSaved: (id: st
             <div className="flex h-12 shrink-0 items-center gap-3 px-5">
               <Dialog.Title className="text-[14px] font-semibold">{t("edit.title")}</Dialog.Title>
               <span className="truncate text-[12.5px] text-fg-3">{item.file_name}</span>
+              {hadSavedEdit && <Badge tone="accent">{t("edit.nonDestructiveBadge")}</Badge>}
             </div>
             <div ref={stageRef} className="relative m-6 mt-2 flex min-h-0 flex-1 items-center justify-center">
               {!base && <Spinner size={22} />}
@@ -205,13 +301,30 @@ export function EditDialog({ item, onSaved }: { item: GridItem; onSaved: (id: st
             </div>
             <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-5 pb-5">
               <section className="space-y-3">
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   <Button size="sm" onClick={rotate}>
                     <RotateCw size={14} /> {t("edit.rotate")}
                   </Button>
                   <Button size="sm" onClick={() => setEdit(mirror)}>
                     <FlipHorizontal2 size={14} /> {t("edit.mirror")}
                   </Button>
+                </div>
+                <div onDoubleClick={() => setEdit((e) => ({ ...e, straighten: 0 }))} title={t("edit.resetOne")}>
+                  <div className="mb-1.5 flex justify-between text-[12.5px]">
+                    <span className="text-fg-2">{t("edit.straighten")}</span>
+                    <span className="tabular text-fg-3">
+                      {edit.straighten > 0 ? `+${edit.straighten.toFixed(1)}°` : `${edit.straighten.toFixed(1)}°`}
+                    </span>
+                  </div>
+                  <Slider
+                    className="w-full"
+                    label={t("edit.straighten")}
+                    min={-45}
+                    max={45}
+                    step={0.5}
+                    value={edit.straighten}
+                    onChange={(v) => setEdit((e) => ({ ...e, straighten: v }))}
+                  />
                 </div>
                 <div className="flex flex-wrap gap-0.5" role="group" aria-label={t("edit.crop")}>
                   {(Object.keys(SHAPES) as Shape[]).map((key) => (
@@ -248,7 +361,15 @@ export function EditDialog({ item, onSaved }: { item: GridItem; onSaved: (id: st
                   </div>
                 ))}
               </section>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-1.5">
+                <Button size="sm" variant="secondary" disabled={!hasLightChanges(edit)} onClick={copyAdjustments}>
+                  <Copy size={13} /> {t("edit.copyTone")}
+                </Button>
+                <Button size="sm" variant="secondary" disabled={!copiedEdit} onClick={pasteAdjustments}>
+                  <ClipboardPaste size={13} /> {t("edit.pasteTone")}
+                </Button>
+              </div>
+              <div className="flex flex-wrap gap-2">
                 <Button
                   size="sm"
                   variant="ghost"
@@ -270,6 +391,11 @@ export function EditDialog({ item, onSaved }: { item: GridItem; onSaved: (id: st
                 >
                   {t("edit.compare")}
                 </Button>
+                {hadSavedEdit && (
+                  <Button size="sm" variant="ghost" className="text-warning" disabled={busy} onClick={() => void revertToOriginal()}>
+                    <RotateCcw size={13} /> {t("edit.revertOriginal")}
+                  </Button>
+                )}
               </div>
             </div>
             <div className="space-y-2 p-5 pt-3">
@@ -287,12 +413,22 @@ export function EditDialog({ item, onSaved }: { item: GridItem; onSaved: (id: st
                 </>
               ) : (
                 <>
-                  <Button variant="primary" className="w-full" disabled={!changed || busy} onClick={() => void save(false)}>
-                    {busy && <Spinner />} {t("edit.saveCopy")}
+                  <Button
+                    variant="primary"
+                    className="w-full"
+                    disabled={(!changed && !hadSavedEdit) || busy}
+                    onClick={() => void saveNonDestructive()}
+                  >
+                    {busy && <Spinner />} {t("edit.saveNonDestructive")}
                   </Button>
-                  <Button variant="ghost" className="w-full" disabled={!changed || busy} onClick={() => setAsking(true)}>
-                    {t("edit.replace")}
-                  </Button>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <Button variant="secondary" size="sm" disabled={!changed || busy} onClick={() => void save(false)}>
+                      {t("edit.saveCopy")}
+                    </Button>
+                    <Button variant="ghost" size="sm" disabled={!changed || busy} onClick={() => setAsking(true)}>
+                      {t("edit.replace")}
+                    </Button>
+                  </div>
                 </>
               )}
             </div>

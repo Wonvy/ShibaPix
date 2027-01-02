@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde::Serialize;
 use serde_json::json;
-use shibapix_store::{Merge, StorageKind, StorageLocation, folder_data_digest, write_folder_data};
+use shibapix_store::{Merge, StorageLocation, folder_data_digest, write_folder_data};
 
 use crate::backup::{TempCopy, copy_whole};
 use crate::indexer::is_online;
@@ -103,7 +103,7 @@ fn seconds(time: Option<SystemTime>) -> Option<i64> {
 
 fn takes_part(storage: &StorageLocation) -> bool {
     // Before the first complete scan the photos are not known, so there is nothing to tell.
-    storage.enabled && storage.kind != StorageKind::R2 && storage.last_scanned_at.is_some()
+    storage.enabled && storage.last_scanned_at.is_some()
 }
 
 impl Core {
@@ -266,7 +266,7 @@ impl Core {
         let states = self.folder_states.lock().unwrap();
         let folders = storages
             .iter()
-            .filter(|s| s.enabled && s.kind != StorageKind::R2)
+            .filter(|s| s.enabled)
             .map(|s| {
                 let state = states.get(&s.id);
                 FolderDataFolder {
@@ -358,7 +358,7 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use shibapix_store::NewStorage;
+    use shibapix_store::{NewStorage, StorageKind};
 
     #[tokio::test(flavor = "multi_thread")]
     async fn what_waits_for_a_scan_is_saved_later() {

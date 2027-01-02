@@ -160,8 +160,8 @@ async fn backup_moves_the_library_to_another_computer() {
     core.back_up(true).unwrap();
     assert!(core.backup_status().unwrap().files.is_empty(), "an empty library is not worth a backup");
     let sid = add(&core, StorageKind::Local, &old_root.to_string_lossy(), json!({}));
-    let r2 = json!({ "bucket": "b", "secret_access_key": "TOP-SECRET-KEY" });
-    let cloud = add(&core, StorageKind::R2, "r2://b", r2);
+    let nas_cfg = json!({ "host": "192.168.1.10", "secret_access_key": "TOP-SECRET-KEY" });
+    let nas_id = add(&core, StorageKind::Nas, &old_root.to_string_lossy(), nas_cfg);
     core.scan_storage(&sid).await.unwrap();
     let id = items(&core)[0].id.clone();
     core.store.lock().unwrap().set_rating(&[id.clone()], 5).unwrap();
@@ -183,7 +183,7 @@ async fn backup_moves_the_library_to_another_computer() {
     core.store.lock().unwrap().set_rating(&[id.clone()], 1).unwrap();
     core.rpc("backup.restore", json!({ "path": file })).await.unwrap();
     assert_eq!(core.reader.lock().unwrap().get_media(&id).unwrap().rating, 5);
-    let config = core.reader.lock().unwrap().get_storage(&cloud).unwrap().config;
+    let config = core.reader.lock().unwrap().get_storage(&nas_id).unwrap().config;
     assert_eq!(config["secret_access_key"], "TOP-SECRET-KEY");
     assert_eq!(core.reader.lock().unwrap().get_settings().unwrap()["lan_password"], json!(hash));
     assert!(core.reader.lock().unwrap().list_jobs(10).unwrap().is_empty(), "old tasks do not run again");

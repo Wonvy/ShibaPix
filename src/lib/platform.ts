@@ -23,7 +23,7 @@ export async function openExternal(url: string): Promise<void> {
 export async function revealInDir(path: string): Promise<boolean> {
   const trimmed = path.trim();
   if (!trimmed) return false;
-  if (/^(r2|https?):\/\//i.test(trimmed)) {
+  if (/^https?:\/\//i.test(trimmed)) {
     throw new Error("CLOUD_STORAGE_UNSUPPORTED");
   }
   if (!isTauri) return false;

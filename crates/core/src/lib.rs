@@ -23,10 +23,12 @@ mod pets;
 mod pick;
 mod recognise;
 pub mod semantic;
+pub mod speech;
 mod tiles;
 mod trash_bin;
 pub mod vlog;
 mod watcher;
+pub mod weather;
 
 pub use export::{Export, Photos};
 pub use import::Import;
@@ -145,6 +147,29 @@ pub enum Event {
         total: usize,
         done: bool,
     },
+    SpeechModelProgress {
+        id: String,
+        received: u64,
+        total: u64,
+        state: String,
+        error: Option<String>,
+    },
+    AudioTranscriptUpdate {
+        media_id: String,
+        state: String,
+        model: String,
+        full_text: String,
+        cues: Vec<shibapix_store::TranscriptCue>,
+        progress: f64,
+        error: Option<String>,
+    },
+    AudioBatchProgress {
+        processed: usize,
+        total: usize,
+        current_media_id: Option<String>,
+        done: bool,
+        error: Option<String>,
+    },
 }
 
 /// Large enough for a face across the room.
@@ -175,8 +200,11 @@ pub struct Core {
     pub(crate) pet_scan_stop: AtomicBool,
     pub(crate) semantic_vision: Mutex<Option<Arc<shibapix_faces::semantic::SemanticVisionSession>>>,
     pub(crate) semantic_text: Mutex<Option<Arc<shibapix_faces::semantic::SemanticTextSession>>>,
+    pub(crate) semantic_cache: Mutex<semantic::SemanticIndexCache>,
     pub(crate) semantic_scanning: AtomicBool,
     pub(crate) semantic_scan_stop: AtomicBool,
+    pub speech: Arc<shibapix_speech::Speech>,
+    pub(crate) speech_runtime: Mutex<speech::SpeechRuntime>,
     pub(crate) face_scanning: AtomicBool,
     pub(crate) face_scan_stop: AtomicBool,
     pub(crate) recognising: AtomicBool,
@@ -234,6 +262,10 @@ impl Core {
         let reader = Store::open(&db_path)?;
         let bg_reader = Store::open(&db_path)?;
         let _ = store.recover_interrupted_jobs();
+        let speech = Arc::new(
+            shibapix_speech::Speech::new(data_dir.join("speech"))
+                .map_err(|e| CoreError::Internal(e.to_string()))?,
+        );
 
         let (tx, _) = broadcast::channel(256);
         let core = Arc::new(Self {
@@ -255,8 +287,11 @@ impl Core {
             pet_scan_stop: AtomicBool::new(false),
             semantic_vision: Mutex::new(None),
             semantic_text: Mutex::new(None),
+            semantic_cache: Mutex::new(semantic::SemanticIndexCache::default()),
             semantic_scanning: AtomicBool::new(false),
             semantic_scan_stop: AtomicBool::new(false),
+            speech,
+            speech_runtime: Mutex::new(speech::SpeechRuntime::default()),
             face_scanning: AtomicBool::new(false),
             face_scan_stop: AtomicBool::new(false),
             recognising: AtomicBool::new(false),
@@ -462,14 +497,29 @@ impl Core {
         let _viewer = self.thumb_cache.viewer_waiting();
         let _slot = self.thumb_cache.acquire_decode_slot();
 
-        let (item, custom_ffmpeg) = {
+        let (item, edit_json, custom_ffmpeg) = {
             let store = self.reader.lock().unwrap();
             let item = store.get_media(media_id)?;
+            let edit_json = store.get_media_edit(media_id)?;
             let ff = self.custom_ffmpeg_locked(&store);
-            (item, ff)
+            (item, edit_json, ff)
         };
 
-        let out_path = if matches!(size, ThumbSize::Sm) && !item.thumb_ready {
+        let out_path = if item.media_type == "image"
+            && let Some(ref ej) = edit_json
+            && let Ok(edited_jpg) = self.ensure_edited_image_cached(&item, ej, custom_ffmpeg.as_deref())
+        {
+            ensure_thumbnail(
+                &cache_dir,
+                &item.id,
+                &edited_jpg,
+                "image",
+                "jpeg",
+                size,
+                custom_ffmpeg.as_deref(),
+            )
+            .map_err(|e| CoreError::Internal(e.to_string()))?
+        } else if matches!(size, ThumbSize::Sm) && !item.thumb_ready {
             // Single-pass decode: reads the original file ONCE to generate the `Sm` thumbnail AND
             // extract sha256, dhash, colors, text density, and chat-screenshot signals in memory.
             let (ok, facts) = ensure_thumbnail_with_facts(
@@ -528,18 +578,12 @@ impl Core {
     /// mark it deleted in SQLite, drop cached thumbnails, and notify the UI so externally deleted
     /// "ghost" files disappear immediately instead of sticking around forever.
     pub(crate) fn prune_if_externally_deleted(&self, item: &shibapix_store::MediaItem) -> bool {
-        if item.abs_path.starts_with("r2://") {
-            return false;
-        }
         if !matches!(Path::new(&item.abs_path).try_exists(), Ok(false)) {
             return false;
         }
         let Ok(storage) = self.reader.lock().unwrap().get_storage(&item.storage_id) else {
             return false;
         };
-        if storage.kind == shibapix_store::StorageKind::R2 {
-            return false;
-        }
         let root = Path::new(&storage.root_path);
         let root_ready = match storage.kind {
             shibapix_store::StorageKind::Local => indexer::is_online(root),
@@ -547,7 +591,6 @@ impl Core {
                 // Require at least one entry in a NAS share so an empty unmounted mountpoint never prunes.
                 std::fs::read_dir(root).is_ok_and(|mut it| it.next().is_some())
             }
-            shibapix_store::StorageKind::R2 => false,
         };
         if !root_ready {
             return false;
@@ -569,19 +612,38 @@ impl Core {
     /// For HEIC/RAW images, returns a high-res cached JPEG preview for cross-platform WebView rendering.
     /// For non-web-native audio formats (or when `converted` is requested), transcodes to cached AAC `.m4a`.
     pub fn resolve_media_file(&self, media_id: &str) -> Result<(PathBuf, String)> {
-        self.resolve_media_file_with(media_id, false)
+        self.resolve_media_file_opts(media_id, false, false)
     }
 
     pub fn resolve_media_file_with(&self, media_id: &str, converted: bool) -> Result<(PathBuf, String)> {
+        self.resolve_media_file_opts(media_id, converted, false)
+    }
+
+    pub fn resolve_media_file_opts(
+        &self,
+        media_id: &str,
+        converted: bool,
+        original: bool,
+    ) -> Result<(PathBuf, String)> {
         self.thumb_cache.note_ui_activity(240);
-        let (item, custom_ffmpeg) = {
+        let (item, edit_json, custom_ffmpeg) = {
             let store = self.reader.lock().unwrap();
             let item = store.get_media(media_id)?;
+            let edit_json = if !original && item.media_type == "image" {
+                store.get_media_edit(media_id)?
+            } else {
+                None
+            };
             let ff = self.custom_ffmpeg_locked(&store);
-            (item, ff)
+            (item, edit_json, ff)
         };
         if self.prune_if_externally_deleted(&item) {
             return Err(CoreError::BadRequest("File was removed from disk".into()));
+        }
+        if let Some(ref ej) = edit_json {
+            if let Ok(edited_jpg) = self.ensure_edited_image_cached(&item, ej, custom_ffmpeg.as_deref()) {
+                return Ok((edited_jpg, "image/jpeg".into()));
+            }
         }
         if item.media_type == "image" && matches!(item.format.as_str(), "heic" | "raw") {
             let preview = ensure_preview(

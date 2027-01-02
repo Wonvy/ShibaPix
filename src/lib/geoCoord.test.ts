@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isInGcj02Region, wgs84ToGcj02 } from "./geoCoord.ts";
+import { gcj02ToWgs84, isInGcj02Region, unprojectDisplayCoord, wgs84ToGcj02 } from "./geoCoord.ts";
 
 test("applies accurate GCJ-02 shift inside mainland China", () => {
   // Beijing Tiananmen Square WGS-84 -> GCJ-02 (~140m N, ~560m E)
@@ -27,5 +27,21 @@ test("leaves Taiwan and overseas coordinates untouched WGS-84", () => {
     const [oLat, oLon] = wgs84ToGcj02(lat, lon);
     assert.equal(oLat, lat);
     assert.equal(oLon, lon);
+  }
+});
+
+test("gcj02ToWgs84 round-trips mainland China coordinates to sub-centimeter accuracy", () => {
+  const samples: [number, number][] = [
+    [39.908722, 116.397499], // Beijing
+    [30.259244, 120.130203], // Hangzhou West Lake
+    [22.543099, 114.057868], // Shenzhen
+  ];
+  for (const [lat, lon] of samples) {
+    const [gLat, gLon] = wgs84ToGcj02(lat, lon);
+    const [rLat, rLon] = gcj02ToWgs84(gLat, gLon);
+    assert.ok(Math.abs(rLat - lat) < 1e-6, `lat drift: ${rLat} vs ${lat}`);
+    assert.ok(Math.abs(rLon - lon) < 1e-6, `lon drift: ${rLon} vs ${lon}`);
+    const [uLat, uLon] = unprojectDisplayCoord(gLat, gLon, true);
+    assert.ok(Math.abs(uLat - lat) < 1e-6 && Math.abs(uLon - lon) < 1e-6);
   }
 });

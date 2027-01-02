@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { applyLight, centredCrop, type Crop, dragCrop, type Edit, isEdited, mirror, NO_EDIT, tables, turn } from "./edit.ts";
+import { applyLight, centredCrop, type Crop, dragCrop, type Edit, isEdited, mirror, NO_EDIT, straightenZoom, tables, turn } from "./edit.ts";
 
 const near = (a: Crop | null, b: Crop) => a!.forEach((v, i) => assert.ok(Math.abs(v - b[i]!) < 1e-9, `${a} is not ${b}`));
 
@@ -36,4 +36,12 @@ test("a crop stays inside the picture and keeps its shape", () => {
   }
   near(centredCrop(0.5), [0.25, 0, 0.5, 1]);
   near(centredCrop(2), [0, 0.25, 1, 0.5]);
+});
+
+test("straightenZoom guarantees inscribed bounds and mirror inverts tilt", () => {
+  assert.equal(straightenZoom(1600, 1200, 0), 1);
+  assert.ok(straightenZoom(1600, 1200, 5) > 1.09);
+  const tilted: Edit = { ...NO_EDIT, straighten: 7.5 };
+  assert.ok(isEdited(tilted));
+  assert.equal(mirror(tilted).straighten, -7.5);
 });

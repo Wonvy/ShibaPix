@@ -63,6 +63,7 @@ export function CompressView({
     max_height: 1080,
     crf: 21,
     audio_bitrate_kbps: 192,
+    hardware_accel: true,
   });
   const [cleanTarget, setCleanTarget] = useState<{ mediaId: string; jobId: string } | null>(null);
   const [cleanAllOpen, setCleanAllOpen] = useState(false);
@@ -349,12 +350,32 @@ export function CompressView({
                   value={String(imgOpts.max_dimension)}
                   onChange={(e) => setImgOpts((o) => ({ ...o, max_dimension: Number(e.target.value) }))}
                 >
-                  <option value="0">Original (0)</option>
+                  <option value="0">{t("compress.dimOriginal")}</option>
                   <option value="4096">4096 px</option>
                   <option value="2560">2560 px</option>
                   <option value="1920">1920 px</option>
                 </Select>
               </Field>
+              <div className="flex items-center justify-between pt-1">
+                <div>
+                  <div className="text-[12.5px] text-fg-2">{t("compress.hwAccel")}</div>
+                  <div className="text-[11px] text-fg-3">
+                    {(vidOpts.codec === "h264" ? status?.tools.hw_h264_encoder : status?.tools.hw_h265_encoder)
+                      ? t("compress.hwAccelDetected", {
+                          encoder:
+                            (vidOpts.codec === "h264"
+                              ? status?.tools.hw_h264_encoder
+                              : status?.tools.hw_h265_encoder) ?? "",
+                        })
+                      : t("compress.hwAccelCpu")}
+                  </div>
+                </div>
+                <Switch
+                  label={t("compress.hwAccel")}
+                  checked={vidOpts.hardware_accel !== false}
+                  onChange={(v) => setVidOpts((o) => ({ ...o, hardware_accel: v }))}
+                />
+              </div>
             </div>
           </div>
           <div className="mt-6">
@@ -387,8 +408,8 @@ export function CompressView({
                     value={String(vidOpts.max_height)}
                     onChange={(e) => setVidOpts((o) => ({ ...o, max_height: Number(e.target.value) }))}
                   >
-                    <option value="1080">1080P (Recommended)</option>
-                    <option value="2160">4K (2160P)</option>
+                    <option value="1080">{t("compress.res1080")}</option>
+                    <option value="2160">{t("compress.res4k")}</option>
                     <option value="720">720P</option>
                   </Select>
                 </Field>
@@ -410,11 +431,31 @@ export function CompressView({
                   value={String(vidOpts.audio_bitrate_kbps)}
                   onChange={(e) => setVidOpts((o) => ({ ...o, audio_bitrate_kbps: Number(e.target.value) }))}
                 >
-                  <option value="192">AAC 192 kbps (Recommended)</option>
+                  <option value="192">{t("compress.aac192")}</option>
                   <option value="128">AAC 128 kbps</option>
                   <option value="256">AAC 256 kbps</option>
                 </Select>
               </Field>
+              <div className="flex items-center justify-between pt-1">
+                <div>
+                  <div className="text-[12.5px] text-fg-2">{t("compress.hwAccel")}</div>
+                  <div className="text-[11px] text-fg-3">
+                    {(vidOpts.codec === "h264" ? status?.tools.hw_h264_encoder : status?.tools.hw_h265_encoder)
+                      ? t("compress.hwAccelDetected", {
+                          encoder:
+                            (vidOpts.codec === "h264"
+                              ? status?.tools.hw_h264_encoder
+                              : status?.tools.hw_h265_encoder) ?? "",
+                        })
+                      : t("compress.hwAccelCpu")}
+                  </div>
+                </div>
+                <Switch
+                  label={t("compress.hwAccel")}
+                  checked={vidOpts.hardware_accel !== false}
+                  onChange={(v) => setVidOpts((o) => ({ ...o, hardware_accel: v }))}
+                />
+              </div>
             </div>
           </div>
           <div className="mt-6">

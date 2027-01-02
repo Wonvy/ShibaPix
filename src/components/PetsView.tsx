@@ -953,7 +953,14 @@ function CropGrid({
       {items.map((s) => {
         const on = selected.includes(s.id);
         return (
-          <div key={s.id} data-sighting-id={s.id} className="group relative aspect-square overflow-hidden rounded-lg bg-hover">
+          <div
+            key={s.id}
+            data-sighting-id={s.id}
+            className={cx(
+              "group relative aspect-square overflow-hidden rounded-lg bg-hover transition",
+              on && "ring-2 ring-accent",
+            )}
+          >
             <button
               type="button"
               aria-pressed={on}
@@ -972,11 +979,6 @@ function CropGrid({
             {s.at_ms !== null && (
               <span className="tabular pointer-events-none absolute bottom-1.5 left-1.5 flex items-center gap-1 rounded-md bg-black/50 px-1.5 py-0.5 text-[11px] text-white">
                 <Play size={9} fill="currentColor" /> {formatDuration(s.at_ms)}
-              </span>
-            )}
-            {on && (
-              <span className="pointer-events-none absolute left-2 top-2 flex size-5 items-center justify-center rounded-full bg-accent text-white">
-                <Check size={11} strokeWidth={3} />
               </span>
             )}
             <button

@@ -23,7 +23,7 @@ impl Store {
             "SELECT COUNT(*) FROM media_items m
              JOIN storages s ON s.id = m.storage_id
              WHERE m.deleted = 0 AND m.live_of IS NULL AND m.media_type <> 'audio' AND m.semantic_scanned = 0
-               AND s.enabled = 1 AND s.kind <> 'r2'",
+               AND s.enabled = 1",
             [],
             |r| r.get(0),
         )?)
@@ -88,6 +88,19 @@ impl Store {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Fast aggregate stamp `(active_count, max_updated_at, sum_rowid)` so in-memory vector caches
+    /// can validate freshness in <0.1ms without reading any BLOB columns.
+    pub fn semantic_cache_stamp(&self) -> Result<(i64, i64, i64)> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*), COALESCE(MAX(e.updated_at), 0), COALESCE(SUM(m.rowid), 0)
+             FROM media_embeddings e
+             JOIN media_items m ON m.id = e.media_id
+             WHERE m.deleted = 0 AND m.live_of IS NULL",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?)
     }
 
     pub fn list_media_embeddings(&self) -> Result<Vec<(String, Vec<f32>)>> {

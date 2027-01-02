@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.6.12 - 2027-01-03
+
+### English
+- **Historical Shooting Weather, Adaptive Weather Visualization & 24-Hour Capture Time Ruler**: shows historical weather at each geotagged photo's capture location and hour in the Spacebar preview info panel when online (silently hidden offline with local RAM+disk caching); switch freely between **Open-Meteo** (free no-key 1940+ archive with recent forecast fallback), **Visual Crossing** (free no-key or personal API key), and **Custom API** URL templates with optional headers, format auto-detection, and live endpoint testing in **Settings → Weather API**. Added **Weather View** (`W`, enabled by default) overlaying real-time Canvas weather animations fused with each photo's **Scene EV100**, **Exposure Compensation**, and **Color Temperature / Palette** (sunshowers, indoor softening, neon-night highlights, monochrome silver weather), plus an optional **24-Hour Capture Time Ruler** (`R`, hidden by default) at the top of Spacebar preview with solar sunrise/sunset horizon bar and clickable same-day photo markers.
+- **Offline Speech Recognition & Audio Transcription Workspace**: added the `shibapix-speech` local ASR engine with downloadable ONNX models (**Settings → Speech Recognition**), a dedicated **Audio** view with list/card layouts, interactive waveform playback (`AudioWaveform`), single and batch offline audio-to-text transcription, timestamped cues, and inspector transcript copy.
+- **Non-Destructive Photo Editing, Tone Copy/Paste, Video Trimmer & Frame Capture**: upgraded `EditDialog` to support non-destructive parametric adjustments with hold-to-compare original (`\`), copy/paste tone across photos, and one-click revert; added interactive **Video Trimmer** (`E`) and **Capture Video Frame** (`C`) right inside Lightbox.
+- **Multi-Photo Compare View (`K`) & RAW+JPEG / Burst Stacking**: added synchronized 2–4 photo side-by-side **Compare** light table (`CompareView`) and collapsible RAW+JPEG twin & rapid-burst photo stacking in Timeline.
+- **Optical Exposure Gauges, Complete EXIF/Altitude/Compass Info & GPX / Batch Time Tools**: added visual camera gauges (`PhotoExposureVisual`: aperture iris, shutter speed arc, focal-length FOV cone, ISO meter, EV bias ruler, and Scene EV100 meter), expanded EXIF/GPS altitude/compass/environmental telemetry, batch capture-time adjustment (offset, fixed time, or filename timestamp parsing), manual map coordinate picking, and GPX track geotagging (`GeoTimeDialogs`).
+- **People Groups, Person Smart Albums, Customizable Sidebar & GPU Hardware Video Compression**: added person grouping & folding in **People**, person-linked smart albums & in-album people filters in **Albums**, customizable sidebar order/visibility in `NavRail`, GPU hardware-accelerated video transcoding (`NVENC` / `QSV` / `AMF` / `VideoToolbox`) with automatic CPU fallback and EXIF/ICC preservation on MozJPEG compression, and streamlined storage exclusively around local folders and NAS.
+
+### 中文
+- **拍摄时历史天气、光影自适应天气视图与 24 小时时间标尺**：联网且照片含 GPS 时，在空格预览右侧信息面板自动展示拍摄当时的历史天气（本地内存 + 磁盘缓存，离线静默隐藏零干扰）；在「设置 → 拍摄天气接口」支持自由切换 **Open-Meteo**（免 Key 支持 1940 年至今历史天气，近 5 天自动切换预报接口）、**Visual Crossing**（支持免费免 Key 或自填 Key）及**自定义天气接口**（支持 URL 占位符模板、自定义请求头、多格式自动识别与一键测试接口）。新增默认开启的**天气视图**（快捷键 `W`），实时 Canvas 渲染雨雪、光束、云雾、星夜、雷电与风流，并结合照片的**场景 EV100、曝光补偿与色温色卡**智能适配（支持太阳雨、室内柔化、霓虹夜雨与黑白银盐色调）；新增默认隐藏的预览顶部 **24 小时时间标尺**（快捷键 `R`），内置日出/日落昼夜光带、平滑滑动指针及同日其他照片快捷跳转圆点。
+- **离线语音转文字与音频工作区**：新增 `shibapix-speech` 纯本地语音识别引擎与「设置 → 语音识别」模型管理，升级独立**音频视图**（列表/卡片双布局、交互式波形播放器 `AudioWaveform`），支持单条与批量离线转写、带时间轴字幕与信息栏一键复制文本。
+- **无损参数调色、色调复制粘贴、视频剪辑与截帧**：调色编辑器支持无损参数保存、按住 `\` 对比原图、跨照片复制/粘贴色调及一键还原原图；空格预览视频新增交互式**视频裁剪**（快捷键 `E`）与**截取当前帧**（快捷键 `C`）。
+- **多图同步对比视图（`K`）与 RAW+JPEG / 连拍叠放**：新增 2–4 张照片同步缩放/平移**对比灯箱**（`CompareView`），时间轴新增 RAW+JPEG 配对与高速连拍自动折叠叠放。
+- **光学曝光可视化仪表、完整 EXIF/海拔/朝向与批量改时间 / GPX 轨迹匹配**：信息面板新增可视化光学参数卡（光圈叶片、快门速度盘、焦段视角扇形、ISO 增益条、曝光补偿尺与场景 EV100 光照条），完整解析海拔、相对高度、拍摄朝向与环境传感器数据；新增批量校准拍摄时间（偏移/指定/文件名解析）、地图手动标注位置与 GPX 轨迹自动匹配坐标。
+- **人物分组与智能相册、自定义侧边栏与 GPU 硬件加速压缩**：人物页支持分组管理与折叠，相册页支持按人物生成智能相册与相册内人物筛选；左侧导航支持自定义排序与显隐；视频压缩新增 GPU 硬件编码加速（`NVENC` / `QSV` / `AMF` / `VideoToolbox`，失败自动回退 CPU），MozJPEG 压缩完整保留 EXIF 与 ICC 色彩配置，并聚焦本机目录与 NAS 存储（移除原 Cloudflare R2 模块）。
+
 ## 0.6.11 - 2027-01-03
 
 ### English

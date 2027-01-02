@@ -5,7 +5,7 @@
 # ShibaPix（小柴相册）
 
 **Your Photos, Your Memories · 小柴相册，让每一份回忆井井有条。**  
-一款本地优先的跨平台个人照片、视频与音频管理中心，统一管理本地文件夹、NAS 与 Cloudflare R2 —— 基于 **Tauri 2**、**Rust** 与 **React** 构建。
+一款本地优先的跨平台个人照片、视频与音频管理中心，统一管理本地文件夹与 NAS —— 基于 **Tauri 2**、**Rust** 与 **React** 构建。
 
 <p>
   <a href="https://github.com/Wonvy/ShibaPix/releases/latest">
@@ -121,7 +121,7 @@
 - **Vlog 制作**：把一次出游或选中的照片和视频自动串联成短片，支持自动挑片、8 种转场效果、标题字幕、缓慢推近，以及本地配乐或内置免费音乐库检索试听（Kevin MacLeod，incompetech.com，CC BY 4.0，片尾自动署名）；Windows 开箱即用，其他平台需 FFmpeg。
 
 ### 引用存储、隐私保护、极致性能与局域网访问
-- **文件夹「引用」模式与多存储管理**：以只读引用方式统一管理本地文件夹、NAS（SMB / UNC / 挂载目录）与 **Cloudflare R2**（原生 AWS SigV4 S3 API），绝不擅自复制或改写原始文件；支持跨存储复制、归档备份与迁移，以及格式分布与压缩节省空间统计。
+- **文件夹「引用」模式与多存储管理**：以只读引用方式统一管理本地文件夹与 NAS（SMB / UNC / 挂载目录），绝不擅自复制或改写原始文件；支持跨存储复制、归档备份与迁移，以及格式分布与压缩节省空间统计。
 - **整理成果跟着照片走 & 数据目录安全迁移**：星级、标签、相册、人物和宠物名称同步写入照片目录旁的 `.shibapix`，多台电脑打开同一文件夹或 NAS 即刻共享；支持回收站恢复、每日自动备份，以及数据/缓存目录安全迁移（含异常自动回滚）。
 - **两级重复检测与批量工具**：SHA-256 精确查重 + 64 位 dHash 视觉相似查重，一键「保留最佳」；支持模板化批量重命名（实时预览）、移动、复制与安全删除确认。
 - **三级缩略图缓存与零卡顿体验**：WebView 不可变缓存（L0）+ 64 MB 内存 LRU 缓存（L1，零 SQLite 锁、零硬盘读取）+ 本机 SSD 独立缓存（L2）+ 扫描单次读盘生成缩略图、增量快跳过（`size+mtime`）、Singleflight 去重与并发解码限流，大容量机械盘/NAS 依然保持 60fps 流畅浏览。
@@ -198,7 +198,7 @@ Invoke-RestMethod "$($a.url)/v1/tools/search_media" `
 | **前端界面** | React 19、TypeScript、Tailwind CSS v4、Radix UI、TanStack Virtual、Zustand、Leaflet |
 | **图像与视频引擎** | `mozjpeg`、`oxipng`、`fast_image_resize`、`kamadak-exif`、Windows Media Foundation / FFmpeg |
 | **离线 AI 推理** | 纯 Rust `tract-onnx`（SCRFD + ArcFace / MobileFaceNet、YOLOX-tiny + DINOv2、Chinese-CLIP） |
-| **数据库与云存储** | 内嵌 SQLite（`rusqlite` bundled）、原生 AWS SigV4 S3 兼容 API（Cloudflare R2） |
+| **数据库与本地存储** | 内嵌 SQLite（`rusqlite` bundled）、本地磁盘与 NAS（SMB / UNC）引用存储 |
 
 ---
 

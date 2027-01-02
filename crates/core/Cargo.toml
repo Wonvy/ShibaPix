@@ -9,6 +9,7 @@ license.workspace = true
 shibapix-store = { workspace = true }
 shibapix-media = { workspace = true }
 shibapix-faces = { workspace = true }
+shibapix-speech = { workspace = true }
 shibapix-storage = { workspace = true }
 
 serde = { workspace = true }

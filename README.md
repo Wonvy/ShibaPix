@@ -5,7 +5,7 @@
 # ShibaPix
 
 **Your Photos, Your Memories.**  
-A local-first, cross-platform photo, video & audio management center for local folders, NAS, and Cloudflare R2 — powered by **Tauri 2**, **Rust**, and **React**.
+A local-first, cross-platform photo, video & audio management center for local folders and NAS — powered by **Tauri 2**, **Rust**, and **React**.
 
 <p>
   <a href="https://github.com/Wonvy/ShibaPix/releases/latest">
@@ -121,7 +121,7 @@ Replay your entire travel history in chronological order with location arrival c
 - **Vlog Studio** — Turns an outing or selection into a short film with best-shot picking, 8 transitions, titles & location captions, slow zooms, and your own music or free in-app searchable tracks by mood, genre, tempo, and duration (Kevin MacLeod, incompetech.com, CC BY 4.0, auto-credited). Built in on Windows; uses FFmpeg elsewhere.
 
 ### Storage, Privacy, Performance & Sync
-- **Non-Destructive Reference Mode & Multi-Storage** — Manage local folders, NAS (SMB / UNC / mounted), and **Cloudflare R2** (S3-compatible API with native AWS SigV4 signing) without moving or mutating originals, plus cross-storage Copy, Archive, and Migrate jobs and format/savings analytics.
+- **Non-Destructive Reference Mode & Multi-Storage** — Manage local folders and NAS (SMB / UNC / mounted) without moving or mutating originals, plus cross-storage Copy, Archive, and Migrate jobs and format/savings analytics.
 - **Portable `.shibapix` Metadata & Safe Migration** — Stars, tags, albums, and people/pet names are mirrored into a `.shibapix` sidecar next to your photos so other computers sharing the same folder or NAS see them immediately. Includes Recycle Bin restore, daily automated backups, and safe data/cache directory migration with rollback protection.
 - **Two-Tier Duplicate Finder & Batch File Tools** — Exact SHA-256 + 64-bit perceptual dHash detection with one-click *Keep Best*, plus template-based batch rename (live preview), move, copy, and confirmed safe deletion.
 - **3-Tier Zero-Jank Thumbnail Cache** — Browser immutable cache (`L0`) + bounded 64 MB in-memory LRU (`L1`, zero SQLite lock / zero disk I/O) + local SSD cache (`L2`) + single-pass scan thumbnailing, incremental `size+mtime` fast-skip, singleflight request deduplication, and bounded decode concurrency for smooth 60fps browsing on huge HDD/NAS libraries.
@@ -198,7 +198,7 @@ curl -H "Authorization: Bearer $(jq -r .token ai-access.json)" \
 | **Frontend UI** | React 19, TypeScript, Tailwind CSS v4, Radix UI, TanStack Virtual, Zustand, Leaflet |
 | **Media & Video** | `mozjpeg`, `oxipng`, `fast_image_resize`, `kamadak-exif`, Windows Media Foundation / FFmpeg |
 | **Local AI Inference** | Pure-Rust `tract-onnx` (SCRFD + ArcFace / MobileFaceNet, YOLOX-tiny + DINOv2, Chinese-CLIP) |
-| **Database & Cloud** | Embedded SQLite (`rusqlite` bundled), S3-compatible API with native AWS SigV4 (Cloudflare R2) |
+| **Database & Storage** | Embedded SQLite (`rusqlite` bundled), local disk & NAS (SMB / UNC) reference storage |
 
 ---
 

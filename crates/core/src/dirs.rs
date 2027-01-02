@@ -28,11 +28,11 @@ const DATA_SUBFOLDER: &str = "ShibaPixData";
 const CACHE_SUBFOLDER: &str = "ShibaPixCache";
 
 /// Subdirectories inside `data_dir` owned exclusively by ShibaPix.
-const DATA_MANAGED_DIRS: &[&str] = &["models", "bin", "backups", "compressed", "music", "logs"];
+const DATA_MANAGED_DIRS: &[&str] = &["models", "speech", "bin", "backups", "compressed", "music", "logs"];
 /// Top-level files inside `data_dir` owned exclusively by ShibaPix.
 const DATA_MANAGED_FILES: &[&str] = &["shibapix.db", "shibapix.db-wal", "shibapix.db-shm", "ai-access.json"];
 /// Subdirectories inside `cache_dir` owned exclusively by ShibaPix.
-const CACHE_MANAGED_DIRS: &[&str] = &["thumbs", "faces", "audio", "map", "vlog_music", "tmp", "r2"];
+const CACHE_MANAGED_DIRS: &[&str] = &["thumbs", "faces", "audio", "map", "vlog_music", "tmp", "video", "edited", "weather"];
 /// Top-level files inside `cache_dir` owned exclusively by ShibaPix.
 const CACHE_MANAGED_FILES: &[&str] = &["music.json"];
 
@@ -570,10 +570,12 @@ impl Core {
             self.face_scan_stop.store(true, Ordering::SeqCst);
             self.pet_scan_stop.store(true, Ordering::SeqCst);
             self.semantic_scan_stop.store(true, Ordering::SeqCst);
+            self.stop_speech_work(None);
             let deadline = Instant::now() + Duration::from_secs(5);
             while (self.face_scanning.load(Ordering::SeqCst)
                 || self.pet_scanning.load(Ordering::SeqCst)
                 || self.semantic_scanning.load(Ordering::SeqCst)
+                || self.is_speech_busy()
                 || self.warming.load(Ordering::SeqCst))
                 && Instant::now() < deadline
             {
@@ -788,7 +790,7 @@ impl Core {
 
         // 4. Immediately reclaim space from unlocked heavy directories (models, cache, backups, compressed, music).
         let mut freed_bytes = 0u64;
-        for sub in ["models", "bin", "backups", "compressed", "music"] {
+        for sub in ["models", "speech", "bin", "backups", "compressed", "music"] {
             let (f, _) = remove_dir_measure(&old_data.join(sub));
             freed_bytes += f;
         }

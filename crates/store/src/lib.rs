@@ -8,6 +8,7 @@ pub mod models;
 mod pets;
 mod semantic;
 mod tags;
+mod transcripts;
 mod trash;
 mod vlogs;
 
@@ -24,6 +25,7 @@ pub use live::{LIVE_CLIP, LIVE_EMBEDDED};
 pub use models::*;
 pub use pets::{NewSighting, Pet, PetWork, Position, Sighting, SpeciesCount};
 pub use tags::{Facets, NameCount};
+pub use transcripts::{MediaTranscript, TranscriptCue};
 pub use trash::{TrashItem, Trashed};
 pub use vlogs::{Moment, VlogRow};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -229,6 +231,9 @@ impl Store {
                 key TEXT PRIMARY KEY,
                 value_json TEXT NOT NULL
             );
+
+            DELETE FROM storages WHERE kind = 'r2';
+            UPDATE media_items SET compressed_path = NULL, compressed_size = NULL WHERE compressed_path = '';
             "#,
         )?;
         self.migrate_tags()?;
@@ -237,6 +242,7 @@ impl Store {
         self.migrate_vlogs()?;
         self.migrate_person_groups()?;
         self.migrate_semantic()?;
+        self.migrate_transcripts()?;
         self.migrate_folder_data()
     }
 
@@ -600,6 +606,28 @@ impl Store {
         Ok(changed)
     }
 
+    /// Batch-update capture timestamps (`taken_at`) and keep any paired Live Photo clips in sync.
+    pub fn set_media_taken_at(&self, updates: &[(String, i64)]) -> Result<usize> {
+        if updates.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let mut changed = 0usize;
+        {
+            let mut stmt = tx.prepare_cached("UPDATE media_items SET taken_at = ?2 WHERE id = ?1")?;
+            let mut clip_stmt = tx.prepare_cached("UPDATE media_items SET taken_at = ?2 WHERE live_of = ?1")?;
+            for (id, ts) in updates {
+                changed += stmt.execute(params![id, ts])?;
+                let _ = clip_stmt.execute(params![id, ts]);
+            }
+        }
+        tx.commit()?;
+        for (id, _) in updates {
+            let _ = self.note_taken_at(id);
+        }
+        Ok(changed)
+    }
+
     /// Manually assign or update GPS coordinates for a media item (e.g. from Map View or Inspector).
     pub fn set_media_gps(&self, ids: &[String], lat: Option<f64>, lon: Option<f64>) -> Result<usize> {
         let mut changed = 0;
@@ -662,10 +690,17 @@ impl Store {
     }
 
     pub fn update_media_path(&self, id: &str, storage_id: &str, rel_path: &str, abs_path: &str, file_name: &str) -> Result<()> {
-        self.conn.execute(
+        let tx = self.conn.unchecked_transaction()?;
+        // Clear any previously soft-deleted tombstone at the destination slot so UNIQUE(storage_id, rel_path) succeeds.
+        tx.execute(
+            "DELETE FROM media_items WHERE storage_id = ?1 AND rel_path = ?2 AND deleted = 1 AND id <> ?3",
+            params![storage_id, rel_path, id],
+        )?;
+        tx.execute(
             "UPDATE media_items SET storage_id = ?1, rel_path = ?2, abs_path = ?3, file_name = ?4 WHERE id = ?5",
             params![storage_id, rel_path, abs_path, file_name, id],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -676,7 +711,7 @@ impl Store {
             "UPDATE media_items SET rel_path = ?2, abs_path = ?3, file_name = ?4, format = ?5, mime_type = ?6,
                 size_bytes = ?7, modified_at = ?8, indexed = 0, thumb_ready = 0, thumb_attempts = 0, sha256 = NULL,
                 head_hash = NULL, dhash = NULL, exif_json = NULL, live_checked = 0, text_score = NULL,
-                color_palette = NULL, color_buckets = NULL,
+                color_palette = NULL, color_buckets = NULL, edit_json = NULL,
                 compressed_path = NULL, compressed_size = NULL, original_cleaned = 0
              WHERE id = ?1",
             params![id, file.rel_path, file.abs_path, file.file_name, file.format, file.mime_type, file.size_bytes, file.modified_at],
@@ -691,6 +726,28 @@ impl Store {
             )?;
         }
         tx.commit()?;
+        Ok(())
+    }
+
+    pub fn get_media_edit(&self, id: &str) -> Result<Option<String>> {
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT edit_json FROM media_items WHERE id = ?1",
+                params![id],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(raw.filter(|s| !s.trim().is_empty()))
+    }
+
+    pub fn set_media_edit(&self, id: &str, edit_json: Option<&str>) -> Result<()> {
+        let clean = edit_json.map(str::trim).filter(|s| !s.is_empty());
+        self.conn.execute(
+            "UPDATE media_items SET edit_json = ?2 WHERE id = ?1",
+            params![id, clean],
+        )?;
         Ok(())
     }
 
@@ -719,11 +776,48 @@ impl Store {
         Ok(())
     }
 
-    pub fn mark_original_cleaned(&self, id: &str, new_abs_path: &str, new_rel_path: &str, new_file_name: &str, new_size: i64) -> Result<()> {
+    pub fn clear_media_compressed(&self, id: &str) -> Result<()> {
         self.conn.execute(
-            "UPDATE media_items SET abs_path = ?1, rel_path = ?2, file_name = ?3, size_bytes = ?4, original_cleaned = 1, compressed_path = NULL WHERE id = ?5",
-            params![new_abs_path, new_rel_path, new_file_name, new_size, id],
+            "UPDATE media_items SET compressed_path = NULL, compressed_size = NULL WHERE id = ?1",
+            params![id],
         )?;
+        Ok(())
+    }
+
+    pub fn mark_original_cleaned(
+        &self,
+        id: &str,
+        new_abs_path: &str,
+        new_rel_path: &str,
+        new_file_name: &str,
+        new_size: i64,
+        new_modified_at: i64,
+        new_format: &str,
+        new_mime_type: &str,
+    ) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM media_items WHERE storage_id = (SELECT storage_id FROM media_items WHERE id = ?1)
+               AND rel_path = ?2 AND deleted = 1 AND id <> ?1",
+            params![id, new_rel_path],
+        )?;
+        tx.execute(
+            "UPDATE media_items SET abs_path = ?1, rel_path = ?2, file_name = ?3, size_bytes = ?4,
+                modified_at = ?5, format = ?6, mime_type = ?7, sha256 = NULL, head_hash = NULL,
+                original_cleaned = 1, compressed_path = NULL
+             WHERE id = ?8",
+            params![
+                new_abs_path,
+                new_rel_path,
+                new_file_name,
+                new_size,
+                new_modified_at,
+                new_format,
+                new_mime_type,
+                id,
+            ],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -1038,6 +1132,36 @@ impl Store {
             params![media_id, now, album_id],
         )?;
         self.get_album(album_id)
+    }
+
+    /// Return non-hidden people appearing in an album (works for both manual and smart albums),
+    /// ordered by photo count inside that album.
+    pub fn list_persons_in_album(&self, album_id: &str) -> Result<Vec<Person>> {
+        let probe = MediaFilter {
+            album_id: Some(album_id.to_string()),
+            ..Default::default()
+        };
+        let (filter, rules) = self.resolve_album(&probe)?;
+        let (id_sql, values) = media_query("m.id", &filter, rules.as_ref());
+        let sql = format!(
+            r#"
+            SELECT p.id, p.name,
+                   COALESCE(p.cover_face_id, (SELECT f2.id FROM faces f2 WHERE f2.person_id = p.id ORDER BY f2.confidence DESC LIMIT 1)) AS cover_id,
+                   COUNT(f.id) AS face_count,
+                   COUNT(DISTINCT f.media_id) AS media_count,
+                   p.is_hidden, p.group_id, p.created_at, p.updated_at
+            FROM faces f
+            JOIN persons p ON p.id = f.person_id
+            WHERE f.media_id IN ({id_sql})
+              AND p.is_hidden = 0
+            GROUP BY p.id
+            HAVING media_count > 0
+            ORDER BY media_count DESC, p.name ASC
+            "#
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(values), row_to_person)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     pub fn albums_for_media(&self, media_id: &str) -> Result<Vec<Album>> {
@@ -1542,6 +1666,59 @@ impl Store {
             "UPDATE persons SET group_id = COALESCE(group_id, ?1), updated_at = ?2 WHERE id = ?3",
             params![target_group, now, target_id],
         )?;
+        // Keep person-linked smart albums in sync when source persons are merged into target_id.
+        let src_set: std::collections::HashSet<&str> = source_ids
+            .iter()
+            .map(String::as_str)
+            .filter(|s| *s != target_id)
+            .collect();
+        if !src_set.is_empty() {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id, rules FROM albums WHERE rules IS NOT NULL")?;
+            let rows: Vec<(String, String)> = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            drop(stmt);
+            for (aid, rules_json) in rows {
+                let Ok(mut mf) = serde_json::from_str::<MediaFilter>(&rules_json) else {
+                    continue;
+                };
+                let mut changed = false;
+                if let Some(ref mut pid) = mf.person_id {
+                    if src_set.contains(pid.as_str()) {
+                        *pid = target_id.to_string();
+                        changed = true;
+                    }
+                }
+                if let Some(ref mut pids) = mf.person_ids {
+                    let mut next = Vec::with_capacity(pids.len());
+                    for pid in pids.iter() {
+                        let mapped = if src_set.contains(pid.as_str()) {
+                            changed = true;
+                            target_id.to_string()
+                        } else {
+                            pid.clone()
+                        };
+                        if !next.contains(&mapped) {
+                            next.push(mapped);
+                        }
+                    }
+                    if next.len() != pids.len() {
+                        changed = true;
+                    }
+                    *pids = next;
+                }
+                if changed {
+                    if let Ok(updated) = serde_json::to_string(&mf) {
+                        self.conn.execute(
+                            "UPDATE albums SET rules = ?1, updated_at = ?2 WHERE id = ?3",
+                            params![updated, now, aid],
+                        )?;
+                    }
+                }
+            }
+        }
         self.get_person(target_id)
     }
 
@@ -1970,6 +2147,226 @@ impl Store {
         })
     }
 
+    /// Aggregate personal photography gear, focal-length, aperture, ISO, capture-year and
+    /// highest-altitude footprint statistics directly from SQLite.
+    pub fn photography_stats(&self) -> Result<PhotographyStats> {
+        let mut stats = PhotographyStats::default();
+        let mut cameras: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
+        let mut lenses: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
+        let mut places: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut years: std::collections::BTreeMap<i32, i64> = std::collections::BTreeMap::new();
+
+        let mut focal_counts = [0i64; 5]; // <24, 24-35, 36-65, 66-120, >120
+        let mut aperture_counts = [0i64; 5]; // <=1.8, 2.0-2.8, 3.2-5.6, 6.3-11, >=13
+        let mut iso_counts = [0i64; 4]; // <=200, 201-800, 801-3200, >3200
+
+        #[derive(serde::Deserialize)]
+        struct ExifSnippet {
+            #[serde(default)]
+            focal_length: Option<f64>,
+            #[serde(default)]
+            focal_length_35mm: Option<f64>,
+            #[serde(default)]
+            f_number: Option<f64>,
+            #[serde(default)]
+            gps_altitude: Option<f64>,
+        }
+
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT id, file_name, taken_at,
+                   camera_make, camera_model, lens_model,
+                   focal_length, aperture, iso,
+                   gps_lat, gps_lon, location_name,
+                   edit_json, exif_json,
+                   CAST(strftime('%Y', taken_at, 'unixepoch', 'localtime') AS INTEGER) AS yr
+            FROM media_items
+            WHERE deleted = 0 AND live_of IS NULL AND media_type = 'image'
+            "#,
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            stats.total_photos += 1;
+            let id: String = r.get(0)?;
+            let file_name: String = r.get(1)?;
+            let taken_at: i64 = r.get(2)?;
+            let cam_make: Option<String> = r.get(3)?;
+            let cam_model: Option<String> = r.get(4)?;
+            let lens_model: Option<String> = r.get(5)?;
+            let focal_str: Option<String> = r.get(6)?;
+            let ap_str: Option<String> = r.get(7)?;
+            let iso: Option<i32> = r.get(8)?;
+            let gps_lat: Option<f64> = r.get(9)?;
+            let gps_lon: Option<f64> = r.get(10)?;
+            let location_name: Option<String> = r.get(11)?;
+            let edit_json: Option<String> = r.get(12)?;
+            let exif_json: Option<String> = r.get(13)?;
+            let yr: Option<i32> = r.get(14)?;
+
+            if let Some(y) = yr.filter(|&y| (1970..=2100).contains(&y)) {
+                *years.entry(y).or_insert(0) += 1;
+            }
+            if edit_json.as_deref().is_some_and(|s| !s.is_empty()) {
+                stats.edited_count += 1;
+            }
+            if gps_lat.is_some() && gps_lon.is_some() {
+                stats.geotagged_count += 1;
+            }
+            if let Some(loc) = location_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                places.insert(loc.to_string());
+            }
+            if let Some(model) = cam_model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let display = match cam_make.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(make) if !model.to_ascii_lowercase().starts_with(&make.split_whitespace().next().unwrap_or("").to_ascii_lowercase()) => {
+                        format!("{make} {model}")
+                    }
+                    _ => model.to_string(),
+                };
+                *cameras.entry(display).or_insert(0) += 1;
+            }
+            if let Some(lens) = lens_model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                *lenses.entry(lens.to_string()).or_insert(0) += 1;
+            }
+
+            let snippet = exif_json
+                .as_deref()
+                .filter(|s| s.starts_with('{'))
+                .and_then(|s| serde_json::from_str::<ExifSnippet>(s).ok());
+
+            let focal_mm = snippet
+                .as_ref()
+                .and_then(|s| s.focal_length_35mm.filter(|v| *v > 0.0).or(s.focal_length.filter(|v| *v > 0.0)))
+                .or_else(|| {
+                    focal_str
+                        .as_deref()
+                        .and_then(|s| s.trim_end_matches("mm").trim().parse::<f64>().ok())
+                        .filter(|v| *v > 0.0)
+                });
+            if let Some(mm) = focal_mm {
+                let idx = if mm < 24.0 {
+                    0
+                } else if mm <= 35.0 {
+                    1
+                } else if mm <= 65.0 {
+                    2
+                } else if mm <= 120.0 {
+                    3
+                } else {
+                    4
+                };
+                focal_counts[idx] += 1;
+            }
+
+            let fnum = snippet
+                .as_ref()
+                .and_then(|s| s.f_number.filter(|v| *v > 0.0))
+                .or_else(|| {
+                    ap_str.as_deref().and_then(|s| {
+                        let cleaned = s.trim().trim_start_matches(['f', 'F', '/']).trim();
+                        cleaned.parse::<f64>().ok().filter(|v| *v > 0.0)
+                    })
+                });
+            if let Some(f) = fnum {
+                let idx = if f <= 1.85 {
+                    0
+                } else if f <= 2.85 {
+                    1
+                } else if f <= 5.65 {
+                    2
+                } else if f <= 11.5 {
+                    3
+                } else {
+                    4
+                };
+                aperture_counts[idx] += 1;
+            }
+
+            if let Some(iso_val) = iso.filter(|&v| v > 0) {
+                let idx = if iso_val <= 200 {
+                    0
+                } else if iso_val <= 800 {
+                    1
+                } else if iso_val <= 3200 {
+                    2
+                } else {
+                    3
+                };
+                iso_counts[idx] += 1;
+            }
+
+            if let Some(alt) = snippet
+                .as_ref()
+                .and_then(|s| s.gps_altitude)
+                .filter(|a| a.is_finite() && *a > -1500.0 && *a < 100_000.0)
+            {
+                let is_higher = stats
+                    .highest_altitude
+                    .as_ref()
+                    .is_none_or(|cur| alt > cur.altitude_m);
+                if is_higher {
+                    stats.highest_altitude = Some(AltitudeRecord {
+                        media_id: id,
+                        file_name,
+                        altitude_m: alt,
+                        location_name,
+                        taken_at,
+                    });
+                }
+            }
+        }
+
+        stats.unique_places = places.len() as i64;
+
+        let mut cam_vec: Vec<_> = cameras.into_iter().map(|(label, count)| StatBucket { label, count }).collect();
+        cam_vec.sort_by(|a, b| b.count.cmp(&a.count).then(a.label.cmp(&b.label)));
+        cam_vec.truncate(6);
+        stats.cameras = cam_vec;
+
+        let mut lens_vec: Vec<_> = lenses.into_iter().map(|(label, count)| StatBucket { label, count }).collect();
+        lens_vec.sort_by(|a, b| b.count.cmp(&a.count).then(a.label.cmp(&b.label)));
+        lens_vec.truncate(6);
+        stats.lenses = lens_vec;
+
+        const FOCAL_LABELS: [&str; 5] = ["<24mm", "24-35mm", "36-65mm", "66-120mm", ">120mm"];
+        if focal_counts.iter().any(|&c| c > 0) {
+            stats.focal_buckets = FOCAL_LABELS
+                .iter()
+                .zip(focal_counts)
+                .map(|(l, count)| StatBucket { label: (*l).into(), count })
+                .collect();
+        }
+
+        const APERTURE_LABELS: [&str; 5] = ["≤f/1.8", "f/2-2.8", "f/3.2-5.6", "f/6.3-11", "≥f/13"];
+        if aperture_counts.iter().any(|&c| c > 0) {
+            stats.aperture_buckets = APERTURE_LABELS
+                .iter()
+                .zip(aperture_counts)
+                .map(|(l, count)| StatBucket { label: (*l).into(), count })
+                .collect();
+        }
+
+        const ISO_LABELS: [&str; 4] = ["≤200", "201-800", "801-3200", ">3200"];
+        if iso_counts.iter().any(|&c| c > 0) {
+            stats.iso_buckets = ISO_LABELS
+                .iter()
+                .zip(iso_counts)
+                .map(|(l, count)| StatBucket { label: (*l).into(), count })
+                .collect();
+        }
+
+        stats.years = years
+            .into_iter()
+            .rev()
+            .take(8)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|(y, count)| StatBucket { label: y.to_string(), count })
+            .collect();
+
+        Ok(stats)
+    }
+
     // -----------------------------------------------------------------------
     // Key-Value Settings
     // -----------------------------------------------------------------------
@@ -2050,6 +2447,23 @@ fn add_conditions(filter: &MediaFilter, conds: &mut Vec<String>, values: &mut Ve
             values.push(value.clone().into());
         }
     }
+    if let Some(pids) = &filter.person_ids {
+        let clean: Vec<&String> = pids.iter().filter(|id| !id.is_empty()).collect();
+        if !clean.is_empty() {
+            if filter.person_match.as_deref() == Some("all") {
+                for pid in clean {
+                    conds.push("m.id IN (SELECT media_id FROM faces WHERE person_id = ?)".to_string());
+                    values.push(pid.clone().into());
+                }
+            } else {
+                conds.push(
+                    "m.id IN (SELECT media_id FROM faces WHERE person_id IN (SELECT value FROM json_each(?)))"
+                        .to_string(),
+                );
+                values.push(serde_json::json!(clean).to_string().into());
+            }
+        }
+    }
     for (sql, value) in [("m.taken_at >= ?", filter.taken_from), ("m.taken_at < ?", filter.taken_to)] {
         if let Some(value) = value {
             conds.push(sql.to_string());
@@ -2061,7 +2475,9 @@ fn add_conditions(filter: &MediaFilter, conds: &mut Vec<String>, values: &mut Ve
         values.push(storage_id.clone().into());
     }
     if let Some(media_type) = &filter.media_type {
-        if !media_type.is_empty() && media_type != "all" {
+        if media_type == "visual" {
+            conds.push("m.media_type <> 'audio'".to_string());
+        } else if !media_type.is_empty() && media_type != "all" {
             conds.push("m.media_type = ?".to_string());
             values.push(media_type.clone().into());
         }
@@ -2119,6 +2535,27 @@ fn add_conditions(filter: &MediaFilter, conds: &mut Vec<String>, values: &mut Ve
     if filter.favorites_only == Some(true) {
         conds.push("m.is_favorite = 1".to_string());
     }
+    if filter.has_gps == Some(true) {
+        conds.push("m.gps_lat IS NOT NULL AND m.gps_lon IS NOT NULL".to_string());
+    }
+    if filter.edited_only == Some(true) {
+        conds.push("m.edit_json IS NOT NULL AND m.edit_json != ''".to_string());
+    }
+    if filter.large_aperture == Some(true) {
+        conds.push(
+            "m.aperture IS NOT NULL AND CAST(REPLACE(LOWER(m.aperture), 'f/', '') AS REAL) > 0 AND CAST(REPLACE(LOWER(m.aperture), 'f/', '') AS REAL) <= 2.85"
+                .to_string(),
+        );
+    }
+    if let Some(band) = filter.focal_band.as_deref() {
+        let expr = "CASE WHEN m.exif_json LIKE '{%' AND json_valid(m.exif_json) THEN COALESCE(CAST(json_extract(m.exif_json, '$.focal_length_35mm') AS REAL), CAST(json_extract(m.exif_json, '$.focal_length') AS REAL), CAST(m.focal_length AS REAL)) ELSE CAST(m.focal_length AS REAL) END";
+        match band {
+            "wide" => conds.push(format!("({expr}) > 0 AND ({expr}) < 35.0")),
+            "standard" => conds.push(format!("({expr}) >= 35.0 AND ({expr}) <= 70.0")),
+            "tele" => conds.push(format!("({expr}) > 70.0")),
+            _ => {}
+        }
+    }
     if let Some(min) = filter.min_rating.filter(|n| *n > 0) {
         conds.push("m.rating >= ?".to_string());
         values.push(min.into());
@@ -2128,10 +2565,10 @@ fn add_conditions(filter: &MediaFilter, conds: &mut Vec<String>, values: &mut Ve
         if !trimmed.is_empty() {
             let pattern = format!("%{trimmed}%");
             conds.push(
-                "(m.file_name LIKE ? OR m.rel_path LIKE ? OR COALESCE(m.camera_model,'') LIKE ? OR COALESCE(m.camera_make,'') LIKE ? OR COALESCE(m.location_name,'') LIKE ? OR EXISTS (SELECT 1 FROM faces f JOIN persons p ON p.id = f.person_id WHERE f.media_id = m.id AND p.name LIKE ?) OR m.id IN (SELECT media_id FROM media_tags WHERE tag LIKE ?) OR m.id IN (SELECT s.media_id FROM pet_sightings s JOIN pets p ON p.id = s.pet_id WHERE p.name LIKE ?))"
+                "(m.file_name LIKE ? OR m.rel_path LIKE ? OR COALESCE(m.camera_model,'') LIKE ? OR COALESCE(m.camera_make,'') LIKE ? OR COALESCE(m.location_name,'') LIKE ? OR EXISTS (SELECT 1 FROM faces f JOIN persons p ON p.id = f.person_id WHERE f.media_id = m.id AND p.name LIKE ?) OR m.id IN (SELECT media_id FROM media_tags WHERE tag LIKE ?) OR m.id IN (SELECT s.media_id FROM pet_sightings s JOIN pets p ON p.id = s.pet_id WHERE p.name LIKE ?) OR EXISTS (SELECT 1 FROM media_transcripts mt WHERE mt.media_id = m.id AND mt.full_text LIKE ?))"
                     .to_string(),
             );
-            for _ in 0..8 {
+            for _ in 0..9 {
                 values.push(pattern.clone().into());
             }
         }

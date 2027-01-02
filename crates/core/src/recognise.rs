@@ -14,7 +14,7 @@ use shibapix_media::thumbs::{
     save_face_crop, save_thumbnail_from_image, thumb_path,
 };
 use shibapix_media::video;
-use shibapix_store::{NewFace, NewSighting, PetWork, StorageKind, ThumbUpdate, UnifiedAiWork};
+use shibapix_store::{NewFace, NewSighting, PetWork, ThumbUpdate, UnifiedAiWork};
 use uuid::Uuid;
 
 use crate::indexer::is_online;
@@ -204,7 +204,7 @@ impl Core {
         let mut last_pets_emit = Instant::now();
         let mut last_progress = Instant::now();
 
-        'storages: for storage in storages.iter().filter(|s| s.enabled && s.kind != StorageKind::R2) {
+        'storages: for storage in storages.iter().filter(|s| s.enabled) {
             let root = Path::new(&storage.root_path);
             let mut last = (i64::MAX, i64::MAX);
             while is_online(root) && self.auto_recognise() {
@@ -522,7 +522,7 @@ impl Core {
     fn count_faces_waiting(&self) -> Result<i64> {
         let store = self.bg_reader.lock().unwrap();
         let mut waiting = 0;
-        for storage in store.list_storages()?.iter().filter(|s| s.enabled && s.kind != StorageKind::R2) {
+        for storage in store.list_storages()?.iter().filter(|s| s.enabled) {
             waiting += store.count_face_work(&storage.id)?;
         }
         Ok(waiting)
@@ -559,7 +559,7 @@ impl Core {
             progress(0, 0, false);
         }
 
-        'storages: for storage in storages.iter().filter(|s| s.enabled && s.kind != StorageKind::R2) {
+        'storages: for storage in storages.iter().filter(|s| s.enabled) {
             let root = Path::new(&storage.root_path);
             let mut last = (i64::MAX, i64::MAX);
             while !self.face_scan_stop.load(Ordering::SeqCst) && is_online(root) {

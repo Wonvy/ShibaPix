@@ -1,43 +1,56 @@
 import {
   ArrowLeft,
-  Check,
   CheckSquare,
   ChevronDown,
   ChevronRight,
   Download,
+  ExternalLink,
+  Eye,
   EyeOff,
+  FolderHeart,
   FolderInput,
   FolderPlus,
+  FoldVertical,
   GitMerge,
+  Images,
   Pencil,
+  Pin,
   RefreshCw,
   RotateCcw,
   ScanFace,
+  Sparkles,
   Square,
   Trash2,
   Upload,
   Users,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { findAlbumByName, isDuplicateAlbumError } from "../lib/albums";
 import {
+  type Album,
   api,
   type FaceClusterMode,
   type FaceModelPresetId,
   type FaceModelStatus,
   faceUrl,
+  type MediaFilter,
   type Person,
   type PersonGroup,
 } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { formatSize, pickFile } from "../lib/platform";
-import { useActivityStore } from "../lib/store";
+import { useActivityStore, useUi } from "../lib/store";
 import { MarqueeOverlay, useMarqueeSelect } from "./MarqueeOverlay";
 import { toast } from "./Toast";
 import {
   Badge,
   Button,
+  ContextItem,
+  ContextMenu,
+  ContextSeparator,
   cx,
   EmptyState,
+  Field,
   IconButton,
   Modal,
   PageHeader,
@@ -48,16 +61,31 @@ import {
 
 const AUTO_NAME_RE = /^Person \d+$/;
 const isAutoName = (name: string) => AUTO_NAME_RE.test(name.trim());
-const UNGROUPED_DROP = "__ungrouped__";
+const VISIBLE_DROP = "__visible__";
+const FOLDED_DROP = "__folded__";
 
 interface PeopleViewProps {
   persons: Person[];
   groups: PersonGroup[];
+  albums: Album[];
   activePersonId: string | null;
   modelStatus: FaceModelStatus | null;
   onSelectPerson: (id: string | null) => void;
+  onOpenAlbum: (albumId: string) => void;
   onRefresh: () => void;
   children?: React.ReactNode;
+}
+
+interface SmartAlbumDraft {
+  personIds: string[];
+  match: "any" | "all";
+  name: string;
+  desc: string;
+}
+
+interface AddToAlbumDraft {
+  personIds: string[];
+  label: string;
 }
 
 interface DragState {
@@ -74,15 +102,20 @@ interface DragState {
 export function PeopleView({
   persons,
   groups,
+  albums,
   activePersonId,
   modelStatus,
   onSelectPerson,
+  onOpenAlbum,
   onRefresh,
   children,
 }: PeopleViewProps) {
   const t = useT();
   const faceScan = useActivityStore((s) => s.faceScan);
   const modelDownload = useActivityStore((s) => s.modelDownload);
+  const foldedPersonIds = useUi((s) => s.foldedPersonIds);
+  const shownPersonIds = useUi((s) => s.shownPersonIds);
+  const setPeopleFolded = useUi((s) => s.setPeopleFolded);
   const [tab, setTab] = useState<"active" | "excluded">("active");
   const [selectMode, setSelectMode] = useState(false);
   const [downloadingPreset, setDownloadingPreset] = useState<FaceModelPresetId | null>(null);
@@ -101,13 +134,22 @@ export function PeopleView({
 
   // Collapsible groups state (optimistic local copy synced with SQLite)
   const [collapsedMap, setCollapsedMap] = useState<Record<string, boolean>>({});
-  const [ungroupedCollapsed, setUngroupedCollapsed] = useState(false);
+  // Unimportant / unnamed / folded people stay collapsed by default.
+  const [foldedCollapsed, setFoldedCollapsed] = useState(true);
+  const [foldedFilter, setFoldedFilter] = useState<"all" | "frequent" | "named">("all");
   const [groupModal, setGroupModal] = useState<{ mode: "create" } | { mode: "rename"; group: PersonGroup } | null>(null);
   const [groupNameInput, setGroupNameInput] = useState("");
   const [deletingGroup, setDeletingGroup] = useState<PersonGroup | null>(null);
   const [moveGroupIds, setMoveGroupIds] = useState<string[] | null>(null);
   const [moveGroupTarget, setMoveGroupTarget] = useState<string>("");
   const [moveNewGroupName, setMoveNewGroupName] = useState("");
+
+  // People -> Albums linkage modals
+  const [smartAlbumDraft, setSmartAlbumDraft] = useState<SmartAlbumDraft | null>(null);
+  const [addToAlbumDraft, setAddToAlbumDraft] = useState<AddToAlbumDraft | null>(null);
+  const [targetAlbumId, setTargetAlbumId] = useState<string>("__new__");
+  const [newManualAlbumName, setNewManualAlbumName] = useState("");
+  const [albumBusy, setAlbumBusy] = useState(false);
 
   // Pointer drag state (works reliably in Tauri WebView2 alongside dragDropEnabled: true)
   const dragRef = useRef<DragState | null>(null);
@@ -170,21 +212,221 @@ export function PeopleView({
     });
   }, [shownPersons]);
 
+  const foldedSet = useMemo(() => new Set(foldedPersonIds), [foldedPersonIds]);
+  const shownSet = useMemo(() => new Set(shownPersonIds), [shownPersonIds]);
+  const groupIdSet = useMemo(() => new Set(groups.map((g) => g.id)), [groups]);
+
+  const isPersonFolded = (p: Person): boolean => {
+    if (foldedSet.has(p.id)) return true;
+    if (shownSet.has(p.id)) return false;
+    if (p.group_id && groupIdSet.has(p.group_id)) return false;
+    return isAutoName(p.name);
+  };
+
+  const manualAlbums = useMemo(() => albums.filter((a) => !a.rules), [albums]);
+
+  const linkedAlbumByPersonId = useMemo(() => {
+    const map = new Map<string, Album>();
+    for (const album of albums) {
+      const r = album.rules;
+      if (!r) continue;
+      if (r.person_id && !map.has(r.person_id)) {
+        map.set(r.person_id, album);
+      } else if (r.person_ids && r.person_ids.length === 1 && !map.has(r.person_ids[0]!)) {
+        map.set(r.person_ids[0]!, album);
+      }
+    }
+    return map;
+  }, [albums]);
+
   const groupMembersMap = useMemo(() => {
     const map = new Map<string, Person[]>();
     for (const g of groups) map.set(g.id, []);
-    const ungrouped: Person[] = [];
+    const visibleUngrouped: Person[] = [];
+    const folded: Person[] = [];
     for (const p of activePersons) {
-      if (p.group_id && map.has(p.group_id)) {
+      if (isPersonFolded(p)) {
+        folded.push(p);
+      } else if (p.group_id && map.has(p.group_id)) {
         map.get(p.group_id)!.push(p);
       } else {
-        ungrouped.push(p);
+        visibleUngrouped.push(p);
       }
     }
-    return { map, ungrouped };
-  }, [activePersons, groups]);
+    return { map, visibleUngrouped, folded };
+  }, [activePersons, groups, foldedSet, shownSet, groupIdSet]);
+
+  const filteredFoldedPersons = useMemo(() => {
+    if (foldedFilter === "frequent") return groupMembersMap.folded.filter((p) => p.media_count >= 3);
+    if (foldedFilter === "named") return groupMembersMap.folded.filter((p) => !isAutoName(p.name));
+    return groupMembersMap.folded;
+  }, [groupMembersMap.folded, foldedFilter]);
 
   const activePerson = persons.find((p) => p.id === activePersonId);
+
+  const suggestAlbumName = (base: string) => {
+    const trimmed = base.trim() || t("people.tabActive");
+    if (!findAlbumByName(albums, trimmed)) return trimmed;
+    const alt = `${trimmed} · ${t("smart.badge")}`;
+    if (!findAlbumByName(albums, alt)) return alt;
+    for (let i = 2; i < 100; i++) {
+      const candidate = `${trimmed} (${i})`;
+      if (!findAlbumByName(albums, candidate)) return candidate;
+    }
+    return `${trimmed} ${Date.now() % 1000}`;
+  };
+
+  const handleQuickCreateSmartAlbum = async (person: Person) => {
+    if (findAlbumByName(albums, person.name)) {
+      setSmartAlbumDraft({
+        personIds: [person.id],
+        match: "any",
+        name: suggestAlbumName(person.name),
+        desc: "",
+      });
+      return;
+    }
+    try {
+      const created = await api.createAlbum(person.name, "", { person_id: person.id });
+      onRefresh();
+      toast(t("people.smartAlbumCreated", { name: created.name }), "normal", {
+        label: t("people.openAlbumAction"),
+        onClick: () => onOpenAlbum(created.id),
+      });
+    } catch (err) {
+      if (isDuplicateAlbumError(err)) {
+        setSmartAlbumDraft({
+          personIds: [person.id],
+          match: "any",
+          name: suggestAlbumName(person.name),
+          desc: "",
+        });
+      } else {
+        toast(String(err), "error");
+      }
+    }
+  };
+
+  const openSmartAlbumModal = (
+    personIds: string[],
+    match: "any" | "all" = "all",
+    customName?: string,
+  ) => {
+    if (personIds.length === 0) return;
+    const names = personIds
+      .map((id) => persons.find((p) => p.id === id)?.name)
+      .filter((n): n is string => Boolean(n));
+    const baseName =
+      customName ??
+      (names.length === 1
+        ? names[0]!
+        : names.slice(0, 3).join(" & ") + (names.length > 3 ? ` +${names.length - 3}` : ""));
+    setSmartAlbumDraft({
+      personIds,
+      match,
+      name: suggestAlbumName(baseName),
+      desc: "",
+    });
+  };
+
+  const submitSmartAlbum = async () => {
+    if (!smartAlbumDraft || !smartAlbumDraft.name.trim()) return;
+    const trimmed = smartAlbumDraft.name.trim();
+    if (findAlbumByName(albums, trimmed)) {
+      toast(t("albums.nameDuplicate"), "error");
+      return;
+    }
+    setAlbumBusy(true);
+    try {
+      const rules: MediaFilter =
+        smartAlbumDraft.personIds.length === 1
+          ? { person_id: smartAlbumDraft.personIds[0] }
+          : { person_ids: smartAlbumDraft.personIds, person_match: smartAlbumDraft.match };
+      const created = await api.createAlbum(trimmed, smartAlbumDraft.desc.trim(), rules);
+      setSmartAlbumDraft(null);
+      onRefresh();
+      toast(t("people.smartAlbumCreated", { name: created.name }), "normal", {
+        label: t("people.openAlbumAction"),
+        onClick: () => onOpenAlbum(created.id),
+      });
+    } catch (err) {
+      toast(isDuplicateAlbumError(err) ? t("albums.nameDuplicate") : String(err), "error");
+    } finally {
+      setAlbumBusy(false);
+    }
+  };
+
+  const openAddToAlbumModal = (personIds: string[], label: string) => {
+    if (personIds.length === 0) return;
+    setAddToAlbumDraft({ personIds, label });
+    setTargetAlbumId(manualAlbums[0]?.id ?? "__new__");
+    setNewManualAlbumName(suggestAlbumName(label));
+  };
+
+  const submitAddToAlbum = async () => {
+    if (!addToAlbumDraft) return;
+    const creatingNew = targetAlbumId === "__new__" || !manualAlbums.some((a) => a.id === targetAlbumId);
+    if (creatingNew) {
+      if (!newManualAlbumName.trim()) return;
+      if (findAlbumByName(albums, newManualAlbumName)) {
+        toast(t("albums.nameDuplicate"), "error");
+        return;
+      }
+    }
+    setAlbumBusy(true);
+    try {
+      const filter: MediaFilter =
+        addToAlbumDraft.personIds.length === 1
+          ? { person_id: addToAlbumDraft.personIds[0] }
+          : { person_ids: addToAlbumDraft.personIds, person_match: "any" };
+      const grid = await api.listGrid(filter);
+      const mediaIds = grid?.items.map((m) => m.id) ?? [];
+      if (mediaIds.length === 0) {
+        toast(t("people.noPhotosToAdd"), "error");
+        return;
+      }
+      let destId = targetAlbumId;
+      let destName = manualAlbums.find((a) => a.id === targetAlbumId)?.name ?? "";
+      if (creatingNew) {
+        const created = await api.createAlbum(newManualAlbumName.trim(), "");
+        destId = created.id;
+        destName = created.name;
+      }
+      await api.addToAlbum(destId, mediaIds);
+      setAddToAlbumDraft(null);
+      onRefresh();
+      toast(t("people.addedPhotosToAlbum", { n: mediaIds.length, name: destName }), "normal", {
+        label: t("people.openAlbumAction"),
+        onClick: () => onOpenAlbum(destId),
+      });
+    } catch (err) {
+      toast(isDuplicateAlbumError(err) ? t("albums.nameDuplicate") : String(err), "error");
+    } finally {
+      setAlbumBusy(false);
+    }
+  };
+
+  const handleRenameSubmit = async () => {
+    if (!renaming || !nameInput.trim()) return;
+    const nextName = nameInput.trim();
+    const wasFolded = isPersonFolded(renaming);
+    await api.renamePerson(renaming.id, nextName);
+    if (!isAutoName(nextName)) {
+      setPeopleFolded([renaming.id], false);
+    }
+    setRenaming(null);
+    onRefresh();
+    if (wasFolded && !isAutoName(nextName)) {
+      toast(t("people.renamedAndShown", { name: nextName }));
+    }
+  };
+
+  const handleToggleFold = (ids: string[], fold: boolean) => {
+    if (ids.length === 0) return;
+    setPeopleFolded(ids, fold);
+    setSelectedPersonIds((prev) => prev.filter((id) => !ids.includes(id)));
+    toast(t(fold ? "people.foldedToast" : "people.unfoldedToast", { n: ids.length }));
+  };
 
   const pickBestMergeTarget = (ids: string[]) => {
     const list = ids
@@ -259,9 +501,24 @@ export function PeopleView({
       selectedPersonIds.length > 1 && selectedPersonIds.includes(sourceId)
         ? selectedPersonIds
         : [sourceId];
-    const targetGroupId = groupDropId === UNGROUPED_DROP ? null : groupDropId;
+    if (groupDropId === FOLDED_DROP) {
+      handleToggleFold(ids, true);
+      return;
+    }
+    if (groupDropId === VISIBLE_DROP) {
+      setPeopleFolded(ids, false);
+      try {
+        await api.setPersonsGroup(ids, null);
+        onRefresh();
+        toast(t("people.unfoldedToast", { n: ids.length }));
+      } catch (err) {
+        toast(String(err), "error");
+      }
+      return;
+    }
     try {
-      await api.setPersonsGroup(ids, targetGroupId);
+      setPeopleFolded(ids, false);
+      await api.setPersonsGroup(ids, groupDropId);
       onRefresh();
       toast(t("common.done"));
     } catch (err) {
@@ -269,9 +526,174 @@ export function PeopleView({
     }
   };
 
+  const smartAlbumDuplicate = smartAlbumDraft ? findAlbumByName(albums, smartAlbumDraft.name) : undefined;
+  const manualAlbumDuplicate =
+    addToAlbumDraft && (targetAlbumId === "__new__" || !manualAlbums.some((a) => a.id === targetAlbumId))
+      ? findAlbumByName(albums, newManualAlbumName)
+      : undefined;
+
+  const albumLinkModals = (
+    <>
+      {/* Create Smart Album for Person(s) Modal */}
+      <Modal
+        open={Boolean(smartAlbumDraft)}
+        onClose={() => !albumBusy && setSmartAlbumDraft(null)}
+        title={t("people.createSmartAlbumTitle")}
+        width="max-w-sm"
+        footer={
+          <>
+            <Button variant="ghost" disabled={albumBusy} onClick={() => setSmartAlbumDraft(null)}>
+              {t("common.cancel")}
+            </Button>
+            <Button
+              variant="primary"
+              busy={albumBusy}
+              disabled={!smartAlbumDraft?.name.trim() || Boolean(smartAlbumDuplicate)}
+              onClick={() => void submitSmartAlbum()}
+            >
+              <Sparkles size={13} /> {t("common.create")}
+            </Button>
+          </>
+        }
+      >
+        {smartAlbumDraft && (
+          <div className="space-y-3.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {smartAlbumDraft.personIds.slice(0, 6).map((pid) => {
+                const p = persons.find((x) => x.id === pid);
+                if (!p) return null;
+                return (
+                  <span
+                    key={pid}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-hover py-0.5 pl-1 pr-2 text-[12px] text-fg-2"
+                  >
+                    {p.cover_face_id ? (
+                      <img src={faceUrl(p.cover_face_id)} alt="" className="size-4 rounded-full object-cover" />
+                    ) : (
+                      <Users size={11} className="text-fg-4" />
+                    )}
+                    <span className="max-w-24 truncate">{p.name}</span>
+                  </span>
+                );
+              })}
+              {smartAlbumDraft.personIds.length > 6 && (
+                <Badge tone="neutral">+{smartAlbumDraft.personIds.length - 6}</Badge>
+              )}
+            </div>
+
+            {smartAlbumDraft.personIds.length >= 2 && (
+              <Field label={t("people.smartAlbumMatchLabel")}>
+                <Segmented<"all" | "any">
+                  value={smartAlbumDraft.match}
+                  onChange={(match) => setSmartAlbumDraft((d) => (d ? { ...d, match } : d))}
+                  options={[
+                    { value: "all", label: t("people.matchAll") },
+                    { value: "any", label: t("people.matchAny") },
+                  ]}
+                />
+                <p className="mt-1 text-[11.5px] text-fg-3">
+                  {t(smartAlbumDraft.match === "all" ? "people.matchAllHint" : "people.matchAnyHint")}
+                </p>
+              </Field>
+            )}
+
+            <Field label={t("albums.name")}>
+              <TextInput
+                autoFocus
+                value={smartAlbumDraft.name}
+                onChange={(e) => setSmartAlbumDraft((d) => (d ? { ...d, name: e.target.value } : d))}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && smartAlbumDraft.name.trim() && !smartAlbumDuplicate) {
+                    void submitSmartAlbum();
+                  }
+                }}
+              />
+              {smartAlbumDuplicate && (
+                <p className="mt-1 text-[12px] text-danger">{t("albums.nameDuplicate")}</p>
+              )}
+            </Field>
+            <Field label={t("albums.description")}>
+              <TextInput
+                value={smartAlbumDraft.desc}
+                onChange={(e) => setSmartAlbumDraft((d) => (d ? { ...d, desc: e.target.value } : d))}
+              />
+            </Field>
+            <p className="text-[11.5px] leading-relaxed text-fg-3">{t("smart.hint")}</p>
+          </div>
+        )}
+      </Modal>
+
+      {/* Add Person(s)' Photos to Existing / New Manual Album Modal */}
+      <Modal
+        open={Boolean(addToAlbumDraft)}
+        onClose={() => !albumBusy && setAddToAlbumDraft(null)}
+        title={t("people.addToAlbumTitle")}
+        width="max-w-sm"
+        footer={
+          <>
+            <Button variant="ghost" disabled={albumBusy} onClick={() => setAddToAlbumDraft(null)}>
+              {t("common.cancel")}
+            </Button>
+            <Button
+              variant="primary"
+              busy={albumBusy}
+              disabled={
+                (targetAlbumId === "__new__" || !manualAlbums.some((a) => a.id === targetAlbumId)) &&
+                (!newManualAlbumName.trim() || Boolean(manualAlbumDuplicate))
+              }
+              onClick={() => void submitAddToAlbum()}
+            >
+              {t("common.confirm")}
+            </Button>
+          </>
+        }
+      >
+        {addToAlbumDraft && (
+          <div className="space-y-3">
+            <p className="text-[12.5px] text-fg-2">
+              {t("people.addToAlbumHint", { name: addToAlbumDraft.label })}
+            </p>
+            <Field label={t("nav.albums")}>
+              <Select
+                value={manualAlbums.some((a) => a.id === targetAlbumId) ? targetAlbumId : "__new__"}
+                onChange={(e) => setTargetAlbumId(e.target.value)}
+              >
+                {manualAlbums.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name} ({a.item_count})
+                  </option>
+                ))}
+                <option value="__new__">+ {t("albums.create")}</option>
+              </Select>
+            </Field>
+            {(targetAlbumId === "__new__" || !manualAlbums.some((a) => a.id === targetAlbumId)) && (
+              <Field label={t("albums.name")}>
+                <TextInput
+                  autoFocus
+                  value={newManualAlbumName}
+                  onChange={(e) => setNewManualAlbumName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && newManualAlbumName.trim() && !manualAlbumDuplicate) {
+                      void submitAddToAlbum();
+                    }
+                  }}
+                />
+                {manualAlbumDuplicate && (
+                  <p className="mt-1 text-[12px] text-danger">{t("albums.nameDuplicate")}</p>
+                )}
+              </Field>
+            )}
+          </div>
+        )}
+      </Modal>
+    </>
+  );
+
   // Detail View (works for both active & excluded persons)
   if (activePerson) {
     const currentGroup = groups.find((g) => g.id === activePerson.group_id);
+    const linkedAlbum = linkedAlbumByPersonId.get(activePerson.id);
+    const activeFolded = isPersonFolded(activePerson);
     return (
       <div className="flex min-h-0 flex-1 flex-col">
         <div className="flex flex-wrap items-center justify-between gap-2 px-6 pb-2">
@@ -290,6 +712,7 @@ export function PeopleView({
             <span className="text-[13.5px] font-semibold text-fg">{activePerson.name}</span>
             {currentGroup && <Badge tone="neutral">{currentGroup.name}</Badge>}
             {activePerson.is_hidden && <Badge tone="warning">{t("people.tabExcluded")}</Badge>}
+            {!activePerson.is_hidden && activeFolded && <Badge tone="neutral">{t("people.foldedBadge")}</Badge>}
             <IconButton
               label={t("people.rename")}
               onClick={() => {
@@ -300,19 +723,49 @@ export function PeopleView({
               <Pencil size={13} />
             </IconButton>
           </div>
-          <div className="flex items-center gap-2">
-            {!activePerson.is_hidden && (
+          <div className="flex flex-wrap items-center gap-2">
+            {linkedAlbum ? (
+              <Button variant="secondary" size="sm" onClick={() => onOpenAlbum(linkedAlbum.id)}>
+                <FolderHeart size={13} /> {t("people.openLinkedAlbum", { name: linkedAlbum.name })}
+              </Button>
+            ) : (
               <Button
                 variant="secondary"
                 size="sm"
-                onClick={() => {
-                  setMoveGroupIds([activePerson.id]);
-                  setMoveGroupTarget(activePerson.group_id ?? "");
-                  setMoveNewGroupName("");
-                }}
+                onClick={() => void handleQuickCreateSmartAlbum(activePerson)}
               >
-                <FolderInput size={13} /> {t("people.moveToGroup")}
+                <Sparkles size={13} /> {t("people.createSmartAlbumBtn")}
               </Button>
+            )}
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => openAddToAlbumModal([activePerson.id], activePerson.name)}
+            >
+              <FolderPlus size={13} /> {t("people.addToAlbumBtn")}
+            </Button>
+            {!activePerson.is_hidden && (
+              <>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => handleToggleFold([activePerson.id], !activeFolded)}
+                >
+                  {activeFolded ? <Pin size={13} /> : <FoldVertical size={13} />}
+                  {t(activeFolded ? "people.unfoldAction" : "people.foldAction")}
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setMoveGroupIds([activePerson.id]);
+                    setMoveGroupTarget(activePerson.group_id ?? "");
+                    setMoveNewGroupName("");
+                  }}
+                >
+                  <FolderInput size={13} /> {t("people.moveToGroup")}
+                </Button>
+              </>
             )}
             <Button
               variant="secondary"
@@ -342,15 +795,7 @@ export function PeopleView({
               <Button variant="ghost" onClick={() => setRenaming(null)}>
                 {t("common.cancel")}
               </Button>
-              <Button
-                variant="primary"
-                onClick={async () => {
-                  if (!renaming || !nameInput.trim()) return;
-                  await api.renamePerson(renaming.id, nameInput.trim());
-                  setRenaming(null);
-                  onRefresh();
-                }}
-              >
+              <Button variant="primary" onClick={() => void handleRenameSubmit()}>
                 {t("common.save")}
               </Button>
             </>
@@ -360,12 +805,8 @@ export function PeopleView({
             autoFocus
             value={nameInput}
             onChange={(e) => setNameInput(e.target.value)}
-            onKeyDown={async (e) => {
-              if (e.key === "Enter" && renaming && nameInput.trim()) {
-                await api.renamePerson(renaming.id, nameInput.trim());
-                setRenaming(null);
-                onRefresh();
-              }
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void handleRenameSubmit();
             }}
           />
         </Modal>
@@ -390,6 +831,7 @@ export function PeopleView({
                       const created = await api.createPersonGroup(moveNewGroupName.trim());
                       targetId = created.id;
                     }
+                    if (targetId) setPeopleFolded(moveGroupIds, false);
                     await api.setPersonsGroup(moveGroupIds, targetId);
                     setMoveGroupIds(null);
                     onRefresh();
@@ -420,6 +862,7 @@ export function PeopleView({
             />
           </div>
         </Modal>
+        {albumLinkModals}
       </div>
     );
   }
@@ -553,157 +996,267 @@ export function PeopleView({
     const selected = selectedPersonIds.includes(person.id);
     const isDragging = dragUi?.active && dragUi.sourceId === person.id;
     const isDropTarget = dragUi?.active && dragUi.hoverPersonId === person.id && dragUi.sourceId !== person.id;
-    return (
-      <div
-        key={person.id}
-        data-person-id={person.id}
-        onClick={() => {
-          if (suppressClickRef.current) {
-            suppressClickRef.current = false;
-            return;
-          }
-          if (inBatchBar) {
-            toggleSelectPerson(person.id);
-          } else {
-            onSelectPerson(person.id);
-          }
-        }}
-        onPointerDown={(e) => {
-          if (e.button !== 0) return;
-          if ((e.target as HTMLElement).closest("button")) return;
-          if (selectMode || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
-          dragRef.current = {
-            sourceId: person.id,
-            startX: e.clientX,
-            startY: e.clientY,
-            x: e.clientX,
-            y: e.clientY,
-            active: false,
-            hoverPersonId: null,
-            hoverGroupId: null,
-          };
-          e.currentTarget.setPointerCapture(e.pointerId);
-        }}
-        onPointerMove={(e) => {
-          const d = dragRef.current;
-          if (!d || d.sourceId !== person.id) return;
-          const moved = Math.hypot(e.clientX - d.startX, e.clientY - d.startY);
-          if (!d.active && moved < 8) return;
-          d.active = true;
-          d.x = e.clientX;
-          d.y = e.clientY;
-          const under = document.elementFromPoint(e.clientX, e.clientY);
-          const targetCard = under?.closest<HTMLElement>("[data-person-id]");
-          const targetPersonId = targetCard?.dataset.personId ?? null;
-          const targetGroupEl = under?.closest<HTMLElement>("[data-group-drop]");
-          const targetGroupId = targetGroupEl?.dataset.groupDrop ?? null;
-          d.hoverPersonId = targetPersonId && targetPersonId !== person.id ? targetPersonId : null;
-          d.hoverGroupId = !d.hoverPersonId && tab === "active" ? targetGroupId : null;
-          setDragUi({ ...d });
-        }}
-        onPointerUp={() => {
-          const d = dragRef.current;
-          dragRef.current = null;
-          setDragUi(null);
-          if (!d?.active) return;
-          suppressClickRef.current = true;
-          setTimeout(() => {
-            suppressClickRef.current = false;
-          }, 0);
-          if (d.hoverPersonId) {
-            void handleDirectDropMerge(d.sourceId, d.hoverPersonId);
-          } else if (d.hoverGroupId) {
-            void handleDropIntoGroup(d.sourceId, d.hoverGroupId);
-          }
-        }}
-        onPointerCancel={() => {
-          dragRef.current = null;
-          setDragUi(null);
-        }}
-        className={cx(
-          "group relative flex cursor-pointer touch-none select-none flex-col items-center rounded-xl p-4 text-center transition",
-          selected ? "bg-accent-soft ring-1 ring-accent/50" : "hover:bg-hover",
-          isDragging && "scale-95 opacity-40",
-          isDropTarget && "scale-[1.03] bg-accent-soft ring-2 ring-accent shadow-md",
-        )}
-      >
-        {/* Multi-select checkbox */}
-        <button
-          type="button"
-          aria-label={t("people.selectMode")}
-          onClick={(e) => {
-            e.stopPropagation();
-            toggleSelectPerson(person.id);
-          }}
-          className={cx(
-            "absolute left-2.5 top-2.5 flex size-5 items-center justify-center rounded-full border transition",
-            selected
-              ? "border-accent bg-accent text-white"
-              : inBatchBar
-                ? "border-line-strong bg-bg text-transparent opacity-100"
-                : "border-line-strong bg-bg text-transparent opacity-0 group-hover:opacity-100",
-          )}
-        >
-          <Check size={11} strokeWidth={3} />
-        </button>
+    const folded = isPersonFolded(person);
+    const linkedAlbum = linkedAlbumByPersonId.get(person.id);
+    const multiContext = selectedPersonIds.length >= 2 && selected;
+    const targetIds = multiContext ? selectedPersonIds : [person.id];
 
-        {/* Top-right hover actions: Rename & Exclude/Restore */}
-        <div className="absolute right-2 top-2 flex items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
-          <button
-            type="button"
-            title={t("people.rename")}
-            onClick={(e) => {
-              e.stopPropagation();
+    const menuItems = (
+      <>
+        {!multiContext && (
+          <ContextItem onSelect={() => onSelectPerson(person.id)}>
+            <Images size={13.5} className="text-fg-3" />
+            {t("people.ctx.openPhotos")}
+          </ContextItem>
+        )}
+        {!multiContext && linkedAlbum && (
+          <ContextItem onSelect={() => onOpenAlbum(linkedAlbum.id)}>
+            <ExternalLink size={13.5} className="text-accent" />
+            {t("people.openLinkedAlbum", { name: linkedAlbum.name })}
+          </ContextItem>
+        )}
+        {multiContext ? (
+          <>
+            <ContextItem onSelect={() => openSmartAlbumModal(targetIds, "all")}>
+              <Sparkles size={13.5} className="text-accent" />
+              {t("people.ctx.createCoAlbum", { n: targetIds.length })}
+            </ContextItem>
+            <ContextItem onSelect={() => openSmartAlbumModal(targetIds, "any")}>
+              <FolderHeart size={13.5} className="text-fg-3" />
+              {t("people.ctx.createUnionAlbum", { n: targetIds.length })}
+            </ContextItem>
+          </>
+        ) : (
+          <ContextItem onSelect={() => void handleQuickCreateSmartAlbum(person)}>
+            <Sparkles size={13.5} className="text-accent" />
+            {t("people.ctx.createSmartAlbum", { name: person.name })}
+          </ContextItem>
+        )}
+        <ContextItem
+          onSelect={() =>
+            openAddToAlbumModal(
+              targetIds,
+              multiContext ? t("people.selectedCount", { n: targetIds.length }) : person.name,
+            )
+          }
+        >
+          <FolderPlus size={13.5} className="text-fg-3" />
+          {multiContext
+            ? t("people.ctx.addMultiToAlbum", { n: targetIds.length })
+            : t("people.ctx.addToAlbum")}
+        </ContextItem>
+        <ContextSeparator />
+        {!multiContext && (
+          <ContextItem
+            onSelect={() => {
               setRenaming(person);
               setNameInput(person.name);
             }}
-            className="flex size-6 items-center justify-center rounded-md text-fg-3 hover:bg-active hover:text-fg"
           >
-            <Pencil size={12.5} />
-          </button>
-          <button
-            type="button"
-            title={t(person.is_hidden ? "people.restore" : "people.exclude")}
-            onClick={(e) => {
-              e.stopPropagation();
-              void handleSetHidden([person.id], !person.is_hidden);
+            <Pencil size={13.5} className="text-fg-3" />
+            {t("people.rename")}
+          </ContextItem>
+        )}
+        {tab === "active" && (
+          <ContextItem
+            onSelect={() => {
+              setMoveGroupIds(targetIds);
+              setMoveGroupTarget(!multiContext ? (person.group_id ?? "") : "");
+              setMoveNewGroupName("");
             }}
-            className="flex size-6 items-center justify-center rounded-md text-fg-3 hover:bg-active hover:text-fg"
           >
-            {person.is_hidden ? <RotateCcw size={12.5} /> : <EyeOff size={12.5} />}
-          </button>
-        </div>
+            <FolderInput size={13.5} className="text-fg-3" />
+            {t("people.moveToGroup")}
+          </ContextItem>
+        )}
+        {multiContext && (
+          <ContextItem onSelect={() => openMergeDialog(targetIds)}>
+            <GitMerge size={13.5} className="text-fg-3" />
+            {t("people.merge")} ({targetIds.length})
+          </ContextItem>
+        )}
+        <ContextSeparator />
+        {tab === "active" && (
+          <ContextItem onSelect={() => handleToggleFold(targetIds, !folded)}>
+            {folded ? (
+              <Eye size={13.5} className="text-accent" />
+            ) : (
+              <FoldVertical size={13.5} className="text-fg-3" />
+            )}
+            {t(folded ? "people.ctx.unfold" : "people.ctx.fold")}
+          </ContextItem>
+        )}
+        <ContextItem
+          danger={!person.is_hidden}
+          onSelect={() => void handleSetHidden(targetIds, !person.is_hidden)}
+        >
+          {person.is_hidden ? <RotateCcw size={13.5} /> : <EyeOff size={13.5} />}
+          {t(person.is_hidden ? "people.restore" : "people.ctx.exclude")}
+        </ContextItem>
+      </>
+    );
 
-        {/* Circular Avatar */}
-        <div className="relative size-24 overflow-hidden rounded-full bg-hover">
-          {person.cover_face_id ? (
-            <img
-              src={faceUrl(person.cover_face_id)}
-              alt={person.name}
-              draggable={false}
-              className="size-full object-cover"
-            />
-          ) : (
-            <div className="flex size-full items-center justify-center text-fg-4">
-              <Users size={28} />
+    return (
+      <ContextMenu key={person.id} items={menuItems}>
+        <div
+          data-person-id={person.id}
+          onClick={(e) => {
+            if (suppressClickRef.current) {
+              suppressClickRef.current = false;
+              return;
+            }
+            if (e.ctrlKey || e.metaKey || inBatchBar) {
+              toggleSelectPerson(person.id);
+            } else {
+              onSelectPerson(person.id);
+            }
+          }}
+          onPointerDown={(e) => {
+            if (e.button !== 0) return;
+            if ((e.target as HTMLElement).closest("button")) return;
+            if (selectMode || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+            dragRef.current = {
+              sourceId: person.id,
+              startX: e.clientX,
+              startY: e.clientY,
+              x: e.clientX,
+              y: e.clientY,
+              active: false,
+              hoverPersonId: null,
+              hoverGroupId: null,
+            };
+            e.currentTarget.setPointerCapture(e.pointerId);
+          }}
+          onPointerMove={(e) => {
+            const d = dragRef.current;
+            if (!d || d.sourceId !== person.id) return;
+            const moved = Math.hypot(e.clientX - d.startX, e.clientY - d.startY);
+            if (!d.active && moved < 8) return;
+            d.active = true;
+            d.x = e.clientX;
+            d.y = e.clientY;
+            const under = document.elementFromPoint(e.clientX, e.clientY);
+            const targetCard = under?.closest<HTMLElement>("[data-person-id]");
+            const targetPersonId = targetCard?.dataset.personId ?? null;
+            const targetGroupEl = under?.closest<HTMLElement>("[data-group-drop]");
+            const targetGroupId = targetGroupEl?.dataset.groupDrop ?? null;
+            d.hoverPersonId = targetPersonId && targetPersonId !== person.id ? targetPersonId : null;
+            d.hoverGroupId = !d.hoverPersonId && tab === "active" ? targetGroupId : null;
+            setDragUi({ ...d });
+          }}
+          onPointerUp={() => {
+            const d = dragRef.current;
+            dragRef.current = null;
+            setDragUi(null);
+            if (!d?.active) return;
+            suppressClickRef.current = true;
+            setTimeout(() => {
+              suppressClickRef.current = false;
+            }, 0);
+            if (d.hoverPersonId) {
+              void handleDirectDropMerge(d.sourceId, d.hoverPersonId);
+            } else if (d.hoverGroupId) {
+              void handleDropIntoGroup(d.sourceId, d.hoverGroupId);
+            }
+          }}
+          onPointerCancel={() => {
+            dragRef.current = null;
+            setDragUi(null);
+          }}
+          className={cx(
+            "group relative flex cursor-pointer touch-none select-none flex-col items-center rounded-xl p-4 text-center transition",
+            selected ? "bg-accent-soft ring-2 ring-accent" : "hover:bg-hover",
+            isDragging && "scale-95 opacity-40",
+            isDropTarget && "scale-[1.03] bg-accent-soft ring-2 ring-accent shadow-md",
+          )}
+        >
+          {/* Top-right hover actions: Rename & Fold/Pin (or Restore when excluded) */}
+          <div className="absolute right-2 top-2 flex items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
+            <button
+              type="button"
+              title={t("people.rename")}
+              onClick={(e) => {
+                e.stopPropagation();
+                setRenaming(person);
+                setNameInput(person.name);
+              }}
+              className="flex size-6 items-center justify-center rounded-md text-fg-3 hover:bg-active hover:text-fg"
+            >
+              <Pencil size={12.5} />
+            </button>
+            {tab === "active" ? (
+              <button
+                type="button"
+                title={t(folded ? "people.ctx.unfold" : "people.ctx.fold")}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleToggleFold([person.id], !folded);
+                }}
+                className="flex size-6 items-center justify-center rounded-md text-fg-3 hover:bg-active hover:text-fg"
+              >
+                {folded ? <Pin size={12.5} /> : <FoldVertical size={12.5} />}
+              </button>
+            ) : (
+              <button
+                type="button"
+                title={t("people.restore")}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void handleSetHidden([person.id], false);
+                }}
+                className="flex size-6 items-center justify-center rounded-md text-fg-3 hover:bg-active hover:text-fg"
+              >
+                <RotateCcw size={12.5} />
+              </button>
+            )}
+          </div>
+
+          {/* Circular Avatar */}
+          <div className="relative size-24">
+            <div className="size-full overflow-hidden rounded-full bg-hover">
+              {person.cover_face_id ? (
+                <img
+                  src={faceUrl(person.cover_face_id)}
+                  alt={person.name}
+                  draggable={false}
+                  className="size-full object-cover"
+                />
+              ) : (
+                <div className="flex size-full items-center justify-center text-fg-4">
+                  <Users size={28} />
+                </div>
+              )}
+            </div>
+            {linkedAlbum && (
+              <button
+                type="button"
+                title={t("people.openLinkedAlbum", { name: linkedAlbum.name })}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenAlbum(linkedAlbum.id);
+                }}
+                className="absolute bottom-0 right-0 flex size-6 items-center justify-center rounded-full border border-surface bg-accent text-white shadow-sm transition-transform hover:scale-110"
+              >
+                <FolderHeart size={11.5} />
+              </button>
+            )}
+          </div>
+
+          <div className="mt-3 w-full truncate text-[13px] font-medium text-fg">
+            {person.name}
+          </div>
+          <div className="tabular mt-0.5 text-[12px] text-fg-3">
+            {t("people.photosCount", { n: person.media_count })}
+          </div>
+
+          {/* Drop-to-merge hint badge */}
+          {isDropTarget && (
+            <div className="pointer-events-none absolute inset-x-1.5 bottom-2 rounded-md bg-accent-strong px-2 py-0.5 text-[11px] font-medium text-white shadow">
+              {t("people.dropMerge", { name: person.name })}
             </div>
           )}
         </div>
-
-        <div className="mt-3 w-full truncate text-[13px] font-medium text-fg">
-          {person.name}
-        </div>
-        <div className="tabular mt-0.5 text-[12px] text-fg-3">
-          {t("people.photosCount", { n: person.media_count })}
-        </div>
-
-        {/* Drop-to-merge hint badge */}
-        {isDropTarget && (
-          <div className="pointer-events-none absolute inset-x-1.5 bottom-2 rounded-md bg-accent-strong px-2 py-0.5 text-[11px] font-medium text-white shadow">
-            {t("people.dropMerge", { name: person.name })}
-          </div>
-        )}
-      </div>
+      </ContextMenu>
     );
   };
 
@@ -1021,6 +1574,50 @@ export function PeopleView({
             </Button>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {tab === "active" && (
+              <>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={selectedPersonIds.length === 0}
+                  onClick={() => openSmartAlbumModal(selectedPersonIds, selectedPersonIds.length >= 2 ? "all" : "any")}
+                >
+                  <Sparkles size={13} /> {t("people.createSmartAlbumBtn")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={selectedPersonIds.length === 0}
+                  onClick={() =>
+                    openAddToAlbumModal(
+                      selectedPersonIds,
+                      selectedPersonIds.length === 1
+                        ? (persons.find((p) => p.id === selectedPersonIds[0])?.name ?? "")
+                        : t("people.selectedCount", { n: selectedPersonIds.length }),
+                    )
+                  }
+                >
+                  <FolderPlus size={13} /> {t("people.addToAlbumBtn")}
+                </Button>
+                {(() => {
+                  const selPeople = selectedPersonIds
+                    .map((id) => persons.find((p) => p.id === id))
+                    .filter((p): p is Person => Boolean(p));
+                  const allFolded = selPeople.length > 0 && selPeople.every(isPersonFolded);
+                  return (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={selectedPersonIds.length === 0}
+                      onClick={() => handleToggleFold(selectedPersonIds, !allFolded)}
+                    >
+                      {allFolded ? <Pin size={13} /> : <FoldVertical size={13} />}
+                      {t(allFolded ? "people.unfoldAction" : "people.foldAction")}
+                    </Button>
+                  );
+                })()}
+              </>
+            )}
             <Button
               size="sm"
               variant="secondary"
@@ -1065,8 +1662,6 @@ export function PeopleView({
         )
       ) : activePersons.length === 0 && groups.length === 0 ? (
         <EmptyState icon={<Users size={36} strokeWidth={1.25} />} hint={t("people.empty")} />
-      ) : groups.length === 0 ? (
-        renderGrid(activePersons)
       ) : (
         <div className="space-y-4">
           {/* Custom Collapsible Groups */}
@@ -1123,17 +1718,31 @@ export function PeopleView({
 
                   <div className="flex items-center gap-1">
                     {members.length > 0 && (
-                      <IconButton
-                        label={t("people.selectGroup")}
-                        onClick={() => {
-                          setSelectMode(true);
-                          setSelectedPersonIds((prev) =>
-                            Array.from(new Set([...prev, ...members.map((m) => m.id)])),
-                          );
-                        }}
-                      >
-                        <CheckSquare size={13.5} />
-                      </IconButton>
+                      <>
+                        <IconButton
+                          label={t("people.groupCreateSmartAlbum")}
+                          onClick={() =>
+                            openSmartAlbumModal(
+                              members.map((m) => m.id),
+                              "any",
+                              group.name,
+                            )
+                          }
+                        >
+                          <Sparkles size={13.5} />
+                        </IconButton>
+                        <IconButton
+                          label={t("people.selectGroup")}
+                          onClick={() => {
+                            setSelectMode(true);
+                            setSelectedPersonIds((prev) =>
+                              Array.from(new Set([...prev, ...members.map((m) => m.id)])),
+                            );
+                          }}
+                        >
+                          <CheckSquare size={13.5} />
+                        </IconButton>
+                      </>
                     )}
                     <IconButton
                       label={t("people.renameGroup")}
@@ -1163,53 +1772,148 @@ export function PeopleView({
             );
           })}
 
-          {/* Collapsible Ungrouped Section */}
-          {(groupMembersMap.ungrouped.length > 0 || dragUi?.active) && (
+          {/* Visible / Important People Section (open by default) */}
+          {groupMembersMap.visibleUngrouped.length > 0 ? (
             <section
-              data-group-drop={UNGROUPED_DROP}
+              data-group-drop={VISIBLE_DROP}
               className={cx(
-                "rounded-xl border bg-panel/35 transition",
-                dragUi?.active && dragUi.hoverGroupId === UNGROUPED_DROP
+                "rounded-xl transition",
+                groups.length > 0 && "border border-line bg-panel/35",
+                dragUi?.active &&
+                  dragUi.hoverGroupId === VISIBLE_DROP &&
+                  "border border-accent bg-accent-soft/35 ring-2 ring-accent/50",
+              )}
+            >
+              {groups.length > 0 && (
+                <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[13.5px] font-semibold text-fg">{t("people.visibleSection")}</span>
+                    <span className="tabular rounded-full bg-hover px-2 py-0.5 text-[11px] text-fg-3">
+                      {t("people.groupCount", { n: groupMembersMap.visibleUngrouped.length })}
+                    </span>
+                    {dragUi?.active && dragUi.hoverGroupId === VISIBLE_DROP && (
+                      <Badge tone="accent">{t("people.dropVisible")}</Badge>
+                    )}
+                  </div>
+                </div>
+              )}
+              <div className={cx(groups.length > 0 && "border-t border-line/70 px-3.5 py-3")}>
+                {renderGrid(groupMembersMap.visibleUngrouped)}
+              </div>
+            </section>
+          ) : (
+            groups.length === 0 &&
+            groupMembersMap.folded.length > 0 && (
+              <div
+                data-group-drop={VISIBLE_DROP}
+                className={cx(
+                  "flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed px-4 py-4 transition",
+                  dragUi?.active && dragUi.hoverGroupId === VISIBLE_DROP
+                    ? "border-accent bg-accent-soft/35 ring-2 ring-accent/50"
+                    : "border-line bg-panel/40",
+                )}
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <div className="text-[13px] font-medium text-fg">{t("people.allFoldedTitle")}</div>
+                  <p className="text-[12px] text-fg-3">
+                    {t("people.allFoldedHint", { n: groupMembersMap.folded.length })}
+                  </p>
+                </div>
+                <Button size="sm" variant="secondary" onClick={() => setFoldedCollapsed(false)}>
+                  <ChevronDown size={13} /> {t("people.expandFolded")}
+                </Button>
+              </div>
+            )
+          )}
+
+          {/* Default-Collapsed Unimportant / Unnamed / Folded People Drawer */}
+          {(groupMembersMap.folded.length > 0 || dragUi?.active) && (
+            <section
+              data-group-drop={FOLDED_DROP}
+              className={cx(
+                "rounded-xl border bg-panel/45 transition",
+                dragUi?.active && dragUi.hoverGroupId === FOLDED_DROP
                   ? "border-accent bg-accent-soft/40 ring-2 ring-accent/50"
                   : "border-line",
               )}
             >
-              <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
                 <button
                   type="button"
-                  onClick={() => setUngroupedCollapsed((c) => !c)}
+                  onClick={() => setFoldedCollapsed((c) => !c)}
                   className="flex min-w-0 flex-1 items-center gap-2 text-left"
                 >
-                  {ungroupedCollapsed ? (
+                  {foldedCollapsed ? (
                     <ChevronRight size={16} className="shrink-0 text-fg-3" />
                   ) : (
                     <ChevronDown size={16} className="shrink-0 text-fg-3" />
                   )}
-                  <span className="text-[13.5px] font-semibold text-fg">{t("people.ungrouped")}</span>
-                  <span className="tabular rounded-full bg-hover px-2 py-0.5 text-[11px] text-fg-3">
-                    {t("people.groupCount", { n: groupMembersMap.ungrouped.length })}
+                  <span className="truncate text-[13.5px] font-semibold text-fg">
+                    {t("people.foldedSection")}
                   </span>
-                  {dragUi?.active && dragUi.hoverGroupId === UNGROUPED_DROP && (
-                    <Badge tone="accent">{t("people.dropUngroup")}</Badge>
+                  <span className="tabular rounded-full bg-hover px-2 py-0.5 text-[11px] text-fg-3">
+                    {t("people.groupCount", { n: groupMembersMap.folded.length })}
+                  </span>
+                  {foldedCollapsed && groupMembersMap.folded.length > 0 && (
+                    <span className="ml-1 flex items-center -space-x-2">
+                      {groupMembersMap.folded.slice(0, 6).map((m) => (
+                        <span
+                          key={m.id}
+                          className="size-6 overflow-hidden rounded-full border border-panel bg-hover"
+                        >
+                          {m.cover_face_id ? (
+                            <img src={faceUrl(m.cover_face_id)} alt={m.name} className="size-full object-cover" />
+                          ) : (
+                            <span className="flex size-full items-center justify-center text-fg-4">
+                              <Users size={11} />
+                            </span>
+                          )}
+                        </span>
+                      ))}
+                    </span>
+                  )}
+                  {dragUi?.active && dragUi.hoverGroupId === FOLDED_DROP && (
+                    <Badge tone="accent">{t("people.dropFold")}</Badge>
                   )}
                 </button>
-                {groupMembersMap.ungrouped.length > 0 && (
-                  <IconButton
-                    label={t("people.selectGroup")}
-                    onClick={() => {
-                      setSelectMode(true);
-                      setSelectedPersonIds((prev) =>
-                        Array.from(new Set([...prev, ...groupMembersMap.ungrouped.map((m) => m.id)])),
-                      );
-                    }}
-                  >
-                    <CheckSquare size={13.5} />
-                  </IconButton>
-                )}
+
+                <div className="flex items-center gap-2">
+                  {!foldedCollapsed && groupMembersMap.folded.length > 0 && (
+                    <Segmented<"all" | "frequent" | "named">
+                      value={foldedFilter}
+                      onChange={setFoldedFilter}
+                      options={[
+                        { value: "all", label: t("people.foldedFilterAll") },
+                        { value: "frequent", label: t("people.foldedFilterFrequent") },
+                        { value: "named", label: t("people.foldedFilterNamed") },
+                      ]}
+                    />
+                  )}
+                  {groupMembersMap.folded.length > 0 && (
+                    <IconButton
+                      label={t("people.selectGroup")}
+                      onClick={() => {
+                        setSelectMode(true);
+                        setFoldedCollapsed(false);
+                        setSelectedPersonIds((prev) =>
+                          Array.from(new Set([...prev, ...filteredFoldedPersons.map((m) => m.id)])),
+                        );
+                      }}
+                    >
+                      <CheckSquare size={13.5} />
+                    </IconButton>
+                  )}
+                </div>
               </div>
-              {!ungroupedCollapsed && groupMembersMap.ungrouped.length > 0 && (
+
+              {!foldedCollapsed && (
                 <div className="border-t border-line/70 px-3.5 py-3">
-                  {renderGrid(groupMembersMap.ungrouped)}
+                  <p className="mb-3 text-[12px] text-fg-3">{t("people.foldedSectionHint")}</p>
+                  {filteredFoldedPersons.length === 0 ? (
+                    <p className="py-5 text-center text-[12px] text-fg-3">{t("people.foldedFilterEmpty")}</p>
+                  ) : (
+                    renderGrid(filteredFoldedPersons)
+                  )}
                 </div>
               )}
             </section>
@@ -1252,15 +1956,7 @@ export function PeopleView({
             <Button variant="ghost" onClick={() => setRenaming(null)}>
               {t("common.cancel")}
             </Button>
-            <Button
-              variant="primary"
-              onClick={async () => {
-                if (!renaming || !nameInput.trim()) return;
-                await api.renamePerson(renaming.id, nameInput.trim());
-                setRenaming(null);
-                onRefresh();
-              }}
-            >
+            <Button variant="primary" onClick={() => void handleRenameSubmit()}>
               {t("common.save")}
             </Button>
           </>
@@ -1270,12 +1966,8 @@ export function PeopleView({
           autoFocus
           value={nameInput}
           onChange={(e) => setNameInput(e.target.value)}
-          onKeyDown={async (e) => {
-            if (e.key === "Enter" && renaming && nameInput.trim()) {
-              await api.renamePerson(renaming.id, nameInput.trim());
-              setRenaming(null);
-              onRefresh();
-            }
+          onKeyDown={(e) => {
+            if (e.key === "Enter") void handleRenameSubmit();
           }}
         />
       </Modal>
@@ -1423,6 +2115,7 @@ export function PeopleView({
                     const created = await api.createPersonGroup(moveNewGroupName.trim());
                     targetId = created.id;
                   }
+                  if (targetId) setPeopleFolded(moveGroupIds, false);
                   await api.setPersonsGroup(moveGroupIds, targetId);
                   setMoveGroupIds(null);
                   setSelectedPersonIds([]);
@@ -1494,6 +2187,7 @@ export function PeopleView({
             : t("people.rescanConfirmBody")}
         </p>
       </Modal>
+      {albumLinkModals}
     </div>
   );
 }

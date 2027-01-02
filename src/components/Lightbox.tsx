@@ -1,22 +1,30 @@
 import {
   ArrowLeft,
+  Camera,
   ChevronLeft,
   ChevronRight,
   CircleDot,
+  ClipboardPaste,
+  Clock,
+  CloudSun,
   Columns2,
+  Copy,
+  Eye,
   FolderOpen,
   Heart,
   ImagePlus,
   Info,
   Maximize2,
   Play,
+  RotateCcw,
+  Scissors,
   SlidersHorizontal,
   ScanFace,
   Trash2,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   api,
   compressedUrl,
@@ -25,20 +33,31 @@ import {
   type MediaItem,
   mediaUrl,
   type Person,
+  type PhotoInfo,
+  renewPhoto,
   thumbUrl,
 } from "../lib/api";
+import { normalizeEdit } from "../lib/edit";
 import { formatDateTime } from "../lib/format";
 import { useLang, useT } from "../lib/i18n";
 import { formatDuration, formatSize, hasInsetTitlebar, hasWindowControls, WINDOW_CONTROLS_WIDTH } from "../lib/platform";
 import { revealMediaWithFeedback } from "../lib/reveal";
 import { beginPointerFileDrag } from "../lib/useNativeDrag";
+import { usePhotoWeather } from "../lib/usePhotoWeather";
 import { useUi } from "../lib/store";
 import { AudioPlayer } from "./AudioCard";
+import { CaptureTimeRuler } from "./CaptureTimeRuler";
 import { LiveClip } from "./LivePhoto";
 import { MediaPlaceholder, SmartThumb } from "./MediaThumb";
-import { PhotoInfoPanel } from "./PhotoInfoPanel";
+import {
+  getCachedPhotoMeta,
+  patchPhotoMetaCache,
+  PhotoInfoPanel,
+  prefetchPhotoMeta,
+} from "./PhotoInfoPanel";
 import { SmartVideoPlayer } from "./SmartVideoPlayer";
 import { toast } from "./Toast";
+import { WeatherVisualOverlay } from "./WeatherVisualOverlay";
 import {
   Button,
   ContextItem,
@@ -62,9 +81,28 @@ interface LightboxProps {
   onDelete: (ids: string[]) => void;
   onRefresh: () => void;
   onFfmpegInstalled?: () => void;
+  onViewOnMap?: (lat: number, lon: number, mediaId: string) => void;
+  onEditTime?: (mediaId: string, currentTs: number) => void;
+  onEditLocation?: (
+    mediaId: string,
+    lat: number | null,
+    lon: number | null,
+    place: string | null,
+  ) => void;
 }
 
-export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, onRefresh, onFfmpegInstalled }: LightboxProps) {
+export function Lightbox({
+  items,
+  persons,
+  onToggleFavorite,
+  onRate,
+  onDelete,
+  onRefresh,
+  onFfmpegInstalled,
+  onViewOnMap,
+  onEditTime,
+  onEditLocation,
+}: LightboxProps) {
   const t = useT();
   const lang = useLang();
   const mediaId = useUi((s) => s.lightboxMediaId);
@@ -73,10 +111,25 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
   const setInspectorOpen = useUi((s) => s.setInspectorOpen);
   const infoOpen = useUi((s) => s.infoOpen);
   const setInfoOpen = useUi((s) => s.setInfoOpen);
+  const weatherVisual = useUi((s) => s.weatherVisual);
+  const setWeatherVisual = useUi((s) => s.setWeatherVisual);
+  const timeRuler = useUi((s) => s.timeRuler);
+  const setTimeRuler = useUi((s) => s.setTimeRuler);
   const startSlideshow = useUi((s) => s.startSlideshow);
   const openStudio = useUi((s) => s.openStudio);
   const openEditor = useUi((s) => s.openEditor);
-  const covered = useUi((s) => s.slideshow !== null || s.studio !== null || s.editing !== null);
+  const openVideoTrimmer = useUi((s) => s.openVideoTrimmer);
+  const copiedEdit = useUi((s) => s.copiedEdit);
+  const setCopiedEdit = useUi((s) => s.setCopiedEdit);
+  const covered = useUi(
+    (s) =>
+      s.slideshow !== null ||
+      s.studio !== null ||
+      s.editing !== null ||
+      s.trimmingVideoId !== null ||
+      s.compareIds !== null ||
+      s.settingsOpen,
+  );
 
   const index = useMemo(() => items.findIndex((x) => x.id === mediaId), [items, mediaId]);
   const item = index >= 0 ? items[index] : null;
@@ -116,25 +169,322 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
   const [splitPct, setSplitPct] = useState(50);
   const [faces, setFaces] = useState<FaceDetection[]>([]);
   const [detail, setDetail] = useState<MediaItem | null>(null);
+  const [photoInfo, setPhotoInfo] = useState<PhotoInfo | null>(null);
+  const { weather: photoWeather, canShowWeather } = usePhotoWeather({
+    mediaId: item?.id ?? null,
+    gpsLat: detail?.gps_lat ?? photoInfo?.gps_lat,
+    gpsLon: detail?.gps_lon ?? photoInfo?.gps_lon,
+    takenAt: detail?.taken_at ?? item?.taken_at,
+    active: Boolean(item && item.media_type !== "audio" && (weatherVisual || infoOpen)),
+  });
   const [contextTarget, setContextTarget] = useState<GridItem | null>(null);
   const suppressFilmstripClickRef = useRef(false);
   const [editingFace, setEditingFace] = useState<FaceDetection | null>(null);
   const [personNameInput, setPersonNameInput] = useState("");
   const [selectedPersonId, setSelectedPersonId] = useState<string>("");
   const [photoError, setPhotoError] = useState(false);
+  const [capturingFrame, setCapturingFrame] = useState(false);
+  const [showOriginal, setShowOriginal] = useState(false);
+  const [hudHidden, setHudHidden] = useState(false);
+  const hudTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const filmstripRef = useRef<HTMLDivElement>(null);
+  const preloadCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const wheelNavRef = useRef({ acc: 0, lastNavAt: 0, lastEventAt: 0 });
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  const panRef = useRef(pan);
+  panRef.current = pan;
+
+  // Smooth directional slide + crossfade state when stepping between photos
+  const pendingDirRef = useRef<1 | -1 | null>(null);
+  const transitionSeqRef = useRef(0);
+  const prevItemRef = useRef<{ item: GridItem; index: number; showOriginal: boolean } | null>(null);
+  const navDirRef = useRef<-1 | 0 | 1>(0);
+  const [outgoing, setOutgoing] = useState<{
+    id: string;
+    src: string;
+    thumb: string;
+    width: number;
+    height: number;
+    dir: 1 | -1;
+    seq: number;
+  } | null>(null);
+  const outgoingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Derive enter direction synchronously so the incoming frame starts gliding on frame 0
+  if (item && prevItemRef.current && prevItemRef.current.item.id !== item.id) {
+    const prevIdx = prevItemRef.current.index;
+    const explicit = pendingDirRef.current;
+    if (explicit) {
+      navDirRef.current = explicit;
+    } else if (items.length > 1 && prevIdx >= 0 && index >= 0) {
+      if (index === 0 && prevIdx === items.length - 1) navDirRef.current = 1;
+      else if (index === items.length - 1 && prevIdx === 0) navDirRef.current = -1;
+      else navDirRef.current = index > prevIdx ? 1 : -1;
+    } else {
+      navDirRef.current = 0;
+    }
+  } else if (!item) {
+    navDirRef.current = 0;
+  }
+
+  const stepPhoto = (dir: 1 | -1) => {
+    if (items.length <= 1 || index < 0) return;
+    const nextItem = items[(index + dir + items.length) % items.length];
+    if (!nextItem) return;
+    pendingDirRef.current = dir;
+    openLightbox(nextItem.id);
+  };
+
+  useLayoutEffect(() => {
+    const prev = prevItemRef.current;
+    if (!item) {
+      prevItemRef.current = null;
+      pendingDirRef.current = null;
+      setOutgoing(null);
+      if (outgoingTimerRef.current) clearTimeout(outgoingTimerRef.current);
+      return;
+    }
+    if (prev && prev.item.id !== item.id) {
+      const dir: 1 | -1 = navDirRef.current === -1 ? -1 : 1;
+      pendingDirRef.current = null;
+      if (prev.item.media_type === "image" && !compareMode) {
+        const seq = ++transitionSeqRef.current;
+        setOutgoing({
+          id: prev.item.id,
+          src: mediaUrl(prev.item.id, prev.showOriginal),
+          thumb: thumbUrl(prev.item.id),
+          width: prev.item.width,
+          height: prev.item.height,
+          dir,
+          seq,
+        });
+        if (outgoingTimerRef.current) clearTimeout(outgoingTimerRef.current);
+        outgoingTimerRef.current = setTimeout(() => setOutgoing(null), 140);
+      } else {
+        setOutgoing(null);
+      }
+    }
+    prevItemRef.current = { item, index, showOriginal };
+  }, [item?.id, index, compareMode]);
+
+  useEffect(() => {
+    if (prevItemRef.current && item && prevItemRef.current.item.id === item.id) {
+      prevItemRef.current.showOriginal = showOriginal;
+    }
+  }, [showOriginal, item?.id]);
+
+  // Gently keep the active thumbnail centered in the bottom filmstrip
+  useEffect(() => {
+    if (!item?.id || !filmstripRef.current) return;
+    const activeBtn = filmstripRef.current.querySelector<HTMLElement>(
+      `[data-filmstrip-id="${CSS.escape(item.id)}"]`,
+    );
+    activeBtn?.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+  }, [item?.id]);
+
+  const wakeHud = () => {
+    setHudHidden(false);
+    if (hudTimerRef.current) clearTimeout(hudTimerRef.current);
+    if (item?.media_type === "image" && !infoOpen && !compareMode && !editingFace && !covered) {
+      hudTimerRef.current = setTimeout(() => setHudHidden(true), 2600);
+    }
+  };
+
+  useEffect(() => {
+    setHudHidden(false);
+    if (hudTimerRef.current) clearTimeout(hudTimerRef.current);
+    if (item?.media_type === "image" && !infoOpen && !compareMode && !editingFace && !covered) {
+      hudTimerRef.current = setTimeout(() => setHudHidden(true), 2600);
+    }
+    return () => {
+      if (hudTimerRef.current) clearTimeout(hudTimerRef.current);
+    };
+  }, [item?.id, item?.media_type, infoOpen, compareMode, editingFace, covered]);
+
+  const zoomAroundPoint = (nextZoom: number, clientX: number, clientY: number, el: HTMLElement | null) => {
+    const curZoom = zoomRef.current;
+    const curPan = panRef.current;
+    const clamped = Math.max(1, Math.min(5, +nextZoom.toFixed(2)));
+    if (clamped === 1 || !el) {
+      zoomRef.current = clamped;
+      setZoom(clamped);
+      if (clamped === 1) {
+        panRef.current = { x: 0, y: 0 };
+        setPan({ x: 0, y: 0 });
+      }
+      return;
+    }
+    const rect = el.getBoundingClientRect();
+    const ox = clientX - (rect.left + rect.width / 2);
+    const oy = clientY - (rect.top + rect.height / 2);
+    const ratio = clamped / curZoom;
+    const nextPan = {
+      x: ox - (ox - curPan.x) * ratio,
+      y: oy - (oy - curPan.y) * ratio,
+    };
+    zoomRef.current = clamped;
+    panRef.current = nextPan;
+    setPan(nextPan);
+    setZoom(clamped);
+  };
+
+  const wheelStateRef = useRef({
+    item,
+    items,
+    index,
+    compareMode,
+    editingFace,
+    covered,
+    stepPhoto,
+    wakeHud,
+    zoomAroundPoint,
+  });
+  wheelStateRef.current = {
+    item,
+    items,
+    index,
+    compareMode,
+    editingFace,
+    covered,
+    stepPhoto,
+    wakeHud,
+    zoomAroundPoint,
+  };
+
+  // Non-passive wheel handler on the stage:
+  // - Ctrl/Cmd + Wheel (and trackpad pinch) smoothly zooms around the cursor without browser page zoom.
+  // - Plain mouse wheel switches to the previous / next photo.
+  const hasItem = Boolean(item);
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!hasItem || !el) return;
+    const onWheel = (e: WheelEvent) => {
+      const s = wheelStateRef.current;
+      if (!s.item || s.editingFace || s.covered) return;
+
+      const unit = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? 300 : 1;
+      const dx = e.deltaX * unit;
+      const dy = e.deltaY * unit;
+
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (s.item.media_type !== "image" || s.compareMode) return;
+        if (dy === 0) return;
+        const cur = zoomRef.current;
+        const next =
+          Math.abs(dy) < 40
+            ? cur * Math.exp(-dy * 0.01)
+            : cur + (dy < 0 ? (cur >= 2.5 ? 0.35 : 0.25) : -(cur > 2.5 ? 0.35 : 0.25));
+        s.zoomAroundPoint(next, e.clientX, e.clientY, el);
+        s.wakeHud();
+        return;
+      }
+
+      if (s.items.length <= 1) return;
+      // Let nested scrollable containers (e.g., audio transcript list) scroll normally.
+      let node = e.target as HTMLElement | null;
+      while (node && node !== el) {
+        const style = window.getComputedStyle(node);
+        const canScrollY =
+          (style.overflowY === "auto" || style.overflowY === "scroll") &&
+          node.scrollHeight > node.clientHeight + 1;
+        if (canScrollY) return;
+        node = node.parentElement;
+      }
+
+      const delta = Math.abs(dy) >= Math.abs(dx) ? dy : dx;
+      if (delta === 0) return;
+      e.preventDefault();
+
+      const now = performance.now();
+      const nav = wheelNavRef.current;
+      if (now - nav.lastEventAt > 180 || (nav.acc !== 0 && Math.sign(delta) !== Math.sign(nav.acc))) {
+        nav.acc = 0;
+      }
+      nav.lastEventAt = now;
+      nav.acc += delta;
+
+      if (Math.abs(nav.acc) >= 40 && now - nav.lastNavAt >= 95) {
+        const dir: 1 | -1 = nav.acc > 0 ? 1 : -1;
+        nav.acc = 0;
+        nav.lastNavAt = now;
+        s.stepPhoto(dir);
+      }
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [hasItem]);
+
+  const handleCaptureVideoFrame = async () => {
+    if (!item || item.media_type !== "video" || capturingFrame) return;
+    const atMs = Math.round((videoRef.current?.currentTime ?? 0) * 1000);
+    setCapturingFrame(true);
+    try {
+      const res = await api.captureVideoFrame(item.id, atMs);
+      toast(t("videoFrame.captured", { name: res.file_name }));
+      onRefresh();
+    } catch (err) {
+      toast(String(err), "error");
+    } finally {
+      setCapturingFrame(false);
+    }
+  };
+
+  const handleCopyPhotoTone = async (targetId: string) => {
+    try {
+      const { edit: saved } = await api.getPhotoEdit(targetId);
+      if (!saved) {
+        toast(t("edit.noToneToCopy"), "error");
+        return;
+      }
+      setCopiedEdit(normalizeEdit(saved));
+      toast(t("edit.copiedTone"));
+    } catch (err) {
+      toast(String(err), "error");
+    }
+  };
+
+  const handlePastePhotoTone = async (targetId: string) => {
+    if (!copiedEdit) return;
+    try {
+      await api.batchApplyEdit([targetId], copiedEdit);
+      renewPhoto(targetId);
+      toast(t("edit.pastedToneCount", { n: 1 }));
+      onRefresh();
+    } catch (err) {
+      toast(String(err), "error");
+    }
+  };
+
+  const handleRevertPhotoEdit = async (targetId: string) => {
+    try {
+      await api.revertPhotoEdits([targetId]);
+      renewPhoto(targetId);
+      toast(t("edit.reverted"));
+      onRefresh();
+    } catch (err) {
+      toast(String(err), "error");
+    }
+  };
 
   useEffect(() => {
     setZoom(1);
     setPan({ x: 0, y: 0 });
     setCompareMode(Boolean(initialCompare && item?.has_compressed));
     setPhotoError(false);
+    setShowOriginal(false);
   }, [mediaId, initialCompare, item?.has_compressed]);
 
   useEffect(() => {
     if (!item?.id) return;
     let alive = true;
-    setFaces([]);
-    setDetail(null);
+    const cached = getCachedPhotoMeta(item.id);
+    setFaces(cached?.faces ?? []);
+    setDetail(cached?.detail ?? null);
+    setPhotoInfo(cached?.info ?? null);
     setInspectorOpen(useUi.getState().inspectorOpen, item.id);
     void api
       .getMediaDetail(item.id)
@@ -142,26 +492,69 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
         if (!alive) return;
         setFaces(d.faces);
         setDetail(d.item);
+        patchPhotoMetaCache(item.id, {
+          detail: d.item,
+          albums: d.albums ?? [],
+          faces: d.faces ?? [],
+          tags: d.tags ?? [],
+        });
       })
       .catch(() => {});
+    if (item.media_type !== "audio" && (weatherVisual || infoOpen) && !cached?.info) {
+      void api
+        .photoInfo(item.id)
+        .then((i) => {
+          if (!alive) return;
+          setPhotoInfo(i);
+          patchPhotoMetaCache(item.id, { info: i });
+        })
+        .catch(() => {});
+    }
     return () => {
       alive = false;
     };
-  }, [item?.id, setInspectorOpen]);
+  }, [item?.id, item?.media_type, setInspectorOpen, weatherVisual, infoOpen]);
 
-  // Fetch the neighbours in advance: from a NAS each original takes a moment.
+  // Preload & pre-decode neighbouring images immediately (±1 right away, ±2 shortly after)
+  // so wheel / arrow switching glides with zero decode stutter.
   useEffect(() => {
-    if (index < 0 || covered) return;
-    const timer = setTimeout(() => {
-      for (const near of [items[index + 1], items[index - 1]]) {
-        if (near?.media_type !== "image") continue;
+    if (index < 0 || covered || items.length <= 1) return;
+    const cache = preloadCacheRef.current;
+    const warm = (offset: number) => {
+      const target = items[(index + offset + items.length) % items.length];
+      if (!target || target.media_type !== "image") return;
+      for (const src of [thumbUrl(target.id), mediaUrl(target.id)]) {
+        if (cache.has(src)) {
+          const existing = cache.get(src)!;
+          cache.delete(src);
+          cache.set(src, existing);
+          continue;
+        }
         const img = new Image();
         img.crossOrigin = "anonymous";
-        img.src = mediaUrl(near.id);
+        img.src = src;
+        void img.decode?.().catch(() => {});
+        cache.set(src, img);
+        if (cache.size > 16) {
+          const oldest = cache.keys().next().value;
+          if (oldest) cache.delete(oldest);
+        }
       }
-    }, 300);
+    };
+    warm(1);
+    warm(-1);
+    if (infoOpen) {
+      const nextItem = items[(index + 1) % items.length];
+      const prevItem = items[(index - 1 + items.length) % items.length];
+      if (nextItem) prefetchPhotoMeta(nextItem.id, nextItem.media_type);
+      if (prevItem) prefetchPhotoMeta(prevItem.id, prevItem.media_type);
+    }
+    const timer = setTimeout(() => {
+      warm(2);
+      warm(-2);
+    }, 120);
     return () => clearTimeout(timer);
-  }, [items, index, covered]);
+  }, [items, index, covered, infoOpen]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -171,11 +564,9 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
       if (e.key === "Escape") {
         openLightbox(null);
       } else if (e.key === "ArrowRight" && items.length > 1) {
-        const next = items[(index + 1) % items.length];
-        if (next) openLightbox(next.id);
+        stepPhoto(1);
       } else if (e.key === "ArrowLeft" && items.length > 1) {
-        const prev = items[(index - 1 + items.length) % items.length];
-        if (prev) openLightbox(prev.id);
+        stepPhoto(-1);
       } else if (e.key === " ") {
         e.preventDefault();
         (document.activeElement as HTMLElement | null)?.blur();
@@ -194,6 +585,14 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
         e.preventDefault();
         (document.activeElement as HTMLElement | null)?.blur();
         setInfoOpen(!useUi.getState().infoOpen);
+      } else if (e.key.toLowerCase() === "w" && item.media_type !== "audio" && (canShowWeather || useUi.getState().weatherVisual)) {
+        e.preventDefault();
+        (document.activeElement as HTMLElement | null)?.blur();
+        setWeatherVisual(!useUi.getState().weatherVisual);
+      } else if (e.key.toLowerCase() === "r") {
+        e.preventDefault();
+        (document.activeElement as HTMLElement | null)?.blur();
+        setTimeRuler(!useUi.getState().timeRuler);
       } else if (e.key.toLowerCase() === "p") {
         startSlideshow(null, item.id);
       } else if (e.key.toLowerCase() === "f") {
@@ -211,17 +610,32 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
         openStudio([item.id]);
       } else if (e.key.toLowerCase() === "e" && item.media_type === "image") {
         openEditor(item.id);
+      } else if (e.key.toLowerCase() === "e" && item.media_type === "video") {
+        videoRef.current?.pause();
+        openVideoTrimmer(item.id);
+      } else if (e.key.toLowerCase() === "c" && item.media_type === "video") {
+        void handleCaptureVideoFrame();
       } else if (e.key.toLowerCase() === "l" && live) {
         setLivePlaying((v) => !v);
       } else if (e.key.toLowerCase() === "o") {
         e.preventDefault();
         void revealMediaWithFeedback(item.id, t, detail?.abs_path);
+      } else if (e.key === "\\" && item.media_type === "image" && item.has_edit) {
+        e.preventDefault();
+        setShowOriginal(true);
       } else if (e.key === "Delete") {
         onDelete([item.id]);
       }
     };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === "\\") setShowOriginal(false);
+    };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keyup", onKeyUp);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keyup", onKeyUp);
+    };
   }, [
     item,
     items,
@@ -236,6 +650,9 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
     openEditor,
     live,
     setInfoOpen,
+    setWeatherVisual,
+    setTimeRuler,
+    canShowWeather,
     startSlideshow,
     detail?.abs_path,
     t,
@@ -243,7 +660,8 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
 
   if (!item) return null;
 
-  const stageWidth = infoOpen ? "calc(86vw - 300px)" : "86vw";
+  const stageWidth = infoOpen ? "calc(86vw - 330px)" : "86vw";
+  const stageHeightVh = timeRuler ? 69 : 76;
   const hasCompare = Boolean(item.has_compressed && item.media_type === "image");
   const savedBytes = item.compressed_size ? Math.max(0, item.size_bytes - item.compressed_size) : 0;
   const savedPct = item.size_bytes > 0 ? Math.round((savedBytes / item.size_bytes) * 100) : 0;
@@ -269,17 +687,24 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
   };
 
   return (
-    <div className="anim-fade fixed inset-0 z-50 flex flex-col bg-overlay-lightbox text-white backdrop-blur-md">
+    <div
+      className="anim-fade fixed inset-0 z-50 flex flex-col bg-overlay-lightbox text-white backdrop-blur-md"
+      onPointerMove={wakeHud}
+    >
       {/* Top translucent HUD */}
       <div
         data-tauri-drag-region
         className={cx(
-          "flex h-12 shrink-0 items-center gap-3 px-4",
+          "flex h-12 shrink-0 items-center transition-opacity duration-300",
           hasInsetTitlebar && "pl-[76px]",
+          hudHidden && "pointer-events-none opacity-0",
         )}
-        style={{ paddingRight: hasWindowControls ? WINDOW_CONTROLS_WIDTH + 16 : 20 }}
       >
-        <div className="flex min-w-0 items-center gap-2.5" data-tauri-drag-region>
+        <div
+          data-tauri-drag-region
+          className="flex h-full min-w-0 flex-1 items-center gap-3 overflow-hidden pl-4 pr-4"
+        >
+        <div className="flex min-w-0 flex-1 items-center gap-2.5" data-tauri-drag-region>
           <Tip label={t("lightbox.close")} shortcut={item.media_type === "image" ? ["Esc", "Space"] : "Esc"}>
             <button
               type="button"
@@ -306,7 +731,6 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
             {formatSize(item.size_bytes)}
           </span>
         </div>
-        <div className="flex-1" data-tauri-drag-region />
         <div className="flex shrink-0 items-center gap-1">
           {item.media_type === "image" && (
             <>
@@ -397,6 +821,50 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
             </IconButton>
           )}
 
+          {item.media_type === "image" && item.has_edit && (
+            <button
+              type="button"
+              title={`${t("lightbox.beforeAfter")} (\\)`}
+              aria-label={t("lightbox.beforeAfter")}
+              onPointerDown={() => setShowOriginal(true)}
+              onPointerUp={() => setShowOriginal(false)}
+              onPointerLeave={() => setShowOriginal(false)}
+              className={cx(
+                "inline-flex size-8 items-center justify-center rounded-lg transition-colors",
+                showOriginal
+                  ? "bg-amber-400/25 text-amber-300"
+                  : "text-white/80 hover:bg-white/10 hover:text-white",
+              )}
+            >
+              <Eye size={15} />
+            </button>
+          )}
+
+          {item.media_type === "video" && (
+            <>
+              <IconButton
+                label={t("videoFrame.capture")}
+                shortcut="C"
+                disabled={capturingFrame}
+                onClick={() => void handleCaptureVideoFrame()}
+                className="text-white/80 hover:bg-white/10 hover:text-white"
+              >
+                <Camera size={15} />
+              </IconButton>
+              <IconButton
+                label={t("videoTrim.title")}
+                shortcut="E"
+                onClick={() => {
+                  videoRef.current?.pause();
+                  openVideoTrimmer(item.id);
+                }}
+                className="text-white/80 hover:bg-white/10 hover:text-white"
+              >
+                <Scissors size={15} />
+              </IconButton>
+            </>
+          )}
+
           {item.media_type === "image" && (
             <IconButton
               label={t("studio.open")}
@@ -437,6 +905,36 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
           </IconButton>
 
           <IconButton
+            label={t("timeRuler.title")}
+            shortcut="R"
+            active={timeRuler}
+            onClick={() => setTimeRuler(!timeRuler)}
+            className={cx(
+              "hover:bg-white/10",
+              timeRuler ? "text-amber-300 hover:text-amber-200" : "text-white/80 hover:text-white",
+            )}
+          >
+            <Clock size={15.5} />
+          </IconButton>
+
+          {item.media_type !== "audio" && (canShowWeather || weatherVisual) && (
+            <IconButton
+              label={t("weather.visualTitle")}
+              shortcut="W"
+              active={weatherVisual}
+              onClick={() => setWeatherVisual(!weatherVisual)}
+              className={cx(
+                "hover:bg-white/10",
+                weatherVisual
+                  ? "text-sky-300 hover:text-sky-200"
+                  : "text-white/80 hover:text-white",
+              )}
+            >
+              <CloudSun size={16} />
+            </IconButton>
+          )}
+
+          <IconButton
             label={t("info.title")}
             shortcut="I"
             active={infoOpen}
@@ -446,6 +944,10 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
             <Info size={16} />
           </IconButton>
         </div>
+        </div>
+        {hasWindowControls && (
+          <div style={{ width: WINDOW_CONTROLS_WIDTH }} className="h-full shrink-0" aria-hidden />
+        )}
       </div>
 
       <div className="flex min-h-0 flex-1">
@@ -479,14 +981,50 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
             <ContextItem onSelect={() => setInfoOpen(!infoOpen)}>
               <Info size={14} /> {t("info.title")}
             </ContextItem>
+            <ContextItem onSelect={() => setTimeRuler(!timeRuler)}>
+              <Clock size={14} /> {t("timeRuler.title")}
+            </ContextItem>
             {menuTarget.media_type === "image" && (
               <>
                 <ContextSeparator />
                 <ContextItem onSelect={() => openEditor(menuTarget.id)}>
                   <SlidersHorizontal size={14} /> {t("edit.title")}
                 </ContextItem>
+                {menuTarget.has_edit && (
+                  <ContextItem onSelect={() => void handleCopyPhotoTone(menuTarget.id)}>
+                    <Copy size={14} /> {t("edit.copyTone")}
+                  </ContextItem>
+                )}
+                {copiedEdit && (
+                  <ContextItem onSelect={() => void handlePastePhotoTone(menuTarget.id)}>
+                    <ClipboardPaste size={14} /> {t("edit.pasteTone")}
+                  </ContextItem>
+                )}
+                {menuTarget.has_edit && (
+                  <ContextItem onSelect={() => void handleRevertPhotoEdit(menuTarget.id)}>
+                    <RotateCcw size={14} /> {t("edit.revertOriginal")}
+                  </ContextItem>
+                )}
                 <ContextItem onSelect={() => openStudio([menuTarget.id])}>
                   <ImagePlus size={14} /> {t("studio.open")}
+                </ContextItem>
+              </>
+            )}
+            {menuTarget.media_type === "video" && (
+              <>
+                <ContextSeparator />
+                {menuTarget.id === item.id && (
+                  <ContextItem onSelect={() => void handleCaptureVideoFrame()}>
+                    <Camera size={14} /> {t("videoFrame.capture")}
+                  </ContextItem>
+                )}
+                <ContextItem
+                  onSelect={() => {
+                    videoRef.current?.pause();
+                    openVideoTrimmer(menuTarget.id);
+                  }}
+                >
+                  <Scissors size={14} /> {t("videoTrim.title")}
                 </ContextItem>
               </>
             )}
@@ -507,12 +1045,15 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
       >
       {/* Center Stage */}
       <div
-        className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-4"
-        onWheel={(e) => {
+        ref={stageRef}
+        className={cx(
+          "relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-4 transition-[padding] duration-200",
+          timeRuler && "pt-[78px]",
+        )}
+        onDoubleClick={(e) => {
           if (item.media_type !== "image" || compareMode) return;
-          const next = Math.max(1, Math.min(5, +(zoom + (e.deltaY < 0 ? 0.2 : -0.2)).toFixed(2)));
-          setZoom(next);
-          if (next === 1) setPan({ x: 0, y: 0 });
+          if ((e.target as HTMLElement).closest("button")) return;
+          zoomAroundPoint(zoom === 1 ? 2.2 : 1, e.clientX, e.clientY, stageRef.current);
         }}
         onPointerDown={(e) => {
           if (compareMode) return;
@@ -535,30 +1076,75 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
           dragRef.current = null;
         }}
       >
+        {/* 24-hour capture time ruler (hidden by default; toggle with R or HUD clock button) */}
+        {timeRuler && !covered && (
+          <CaptureTimeRuler
+            item={item}
+            takenAt={detail?.taken_at ?? item.taken_at}
+            items={items}
+            sunrise={photoWeather?.sunrise}
+            sunset={photoWeather?.sunset}
+            hudHidden={hudHidden}
+            onSelectPhoto={(id) => openLightbox(id)}
+            onClose={() => setTimeRuler(false)}
+          />
+        )}
+
         {/* Left / Right nav arrows */}
         {items.length > 1 && (
           <>
             <button
               type="button"
-              onClick={() => {
-                const prev = items[(index - 1 + items.length) % items.length];
-                if (prev) openLightbox(prev.id);
-              }}
-              className="absolute left-4 z-20 flex size-10 items-center justify-center rounded-full text-white/60 transition hover:bg-white/10 hover:text-white"
+              onClick={() => stepPhoto(-1)}
+              className={cx(
+                "absolute left-4 z-20 flex size-10 items-center justify-center rounded-full text-white/60 transition hover:bg-white/10 hover:text-white",
+                hudHidden && "pointer-events-none opacity-0",
+              )}
             >
               <ChevronLeft size={22} />
             </button>
             <button
               type="button"
-              onClick={() => {
-                const next = items[(index + 1) % items.length];
-                if (next) openLightbox(next.id);
-              }}
-              className="absolute right-4 z-20 flex size-10 items-center justify-center rounded-full text-white/60 transition hover:bg-white/10 hover:text-white"
+              onClick={() => stepPhoto(1)}
+              className={cx(
+                "absolute right-4 z-20 flex size-10 items-center justify-center rounded-full text-white/60 transition hover:bg-white/10 hover:text-white",
+                hudHidden && "pointer-events-none opacity-0",
+              )}
             >
               <ChevronRight size={22} />
             </button>
           </>
+        )}
+
+        {/* Outgoing photo ghost layer for seamless directional crossfade */}
+        {outgoing && !compareMode && (
+          <div
+            key={`out-${outgoing.seq}`}
+            aria-hidden
+            className={cx(
+              "pointer-events-none absolute inset-0 flex items-center justify-center p-4",
+              timeRuler && "pt-[78px]",
+              outgoing.dir > 0 ? "anim-lb-exit-next" : "anim-lb-exit-prev",
+            )}
+          >
+            <img
+              src={outgoing.src}
+              alt=""
+              draggable={false}
+              className="block rounded-sm object-contain"
+              style={{
+                maxHeight: `${stageHeightVh}vh`,
+                maxWidth: stageWidth,
+                ...(outgoing.width > 0 && outgoing.height > 0
+                  ? {
+                      width: `min(${stageWidth}, ${(stageHeightVh * outgoing.width) / outgoing.height}vh, ${outgoing.width}px)`,
+                      aspectRatio: `auto ${outgoing.width} / ${outgoing.height}`,
+                    }
+                  : {}),
+                background: `url("${outgoing.thumb}") center / 100% 100% no-repeat`,
+              }}
+            />
+          </div>
         )}
 
         {item.media_type === "video" ? (
@@ -634,35 +1220,51 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
             </div>
           ) : (
           <div
+            key={`stage-${item.id}`}
+            className={cx(
+              "relative z-10 inline-flex items-center justify-center",
+              navDirRef.current > 0
+                ? "anim-lb-enter-next"
+                : navDirRef.current < 0
+                  ? "anim-lb-enter-prev"
+                  : "anim-lb-enter-soft",
+            )}
+          >
+          <div
             className="relative inline-flex items-center justify-center"
             style={{
               transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
-              transition: dragRef.current ? "none" : "transform 120ms ease-out",
+              transition: dragRef.current ? "none" : "transform 140ms cubic-bezier(0.22, 1, 0.36, 1)",
               cursor: zoom > 1 ? "grab" : "default",
             }}
           >
             {/* The thumbnail stands in, at the final size, until the original has arrived. */}
             <img
-              key={item.id}
-              src={mediaUrl(item.id)}
+              key={`${item.id}-${showOriginal ? "orig" : "cur"}`}
+              src={mediaUrl(item.id, showOriginal)}
               crossOrigin="anonymous"
               alt=""
               draggable={false}
               onError={() => setPhotoError(true)}
               className="block rounded-sm object-contain"
               style={{
-                maxHeight: "76vh",
+                maxHeight: `${stageHeightVh}vh`,
                 maxWidth: stageWidth,
                 // Known size: take up the final space before the first byte has arrived.
                 ...(item.width > 0 && item.height > 0
                   ? {
-                      width: `min(${stageWidth}, ${(76 * item.width) / item.height}vh, ${item.width}px)`,
+                      width: `min(${stageWidth}, ${(stageHeightVh * item.width) / item.height}vh, ${item.width}px)`,
                       aspectRatio: `auto ${item.width} / ${item.height}`,
                     }
                   : {}),
                 background: `url("${thumbUrl(item.id)}") center / 100% 100% no-repeat`,
               }}
             />
+            {showOriginal && item.has_edit && (
+              <div className="pointer-events-none absolute left-1/2 top-3 z-20 -translate-x-1/2 rounded-full bg-black/75 px-3 py-1 text-[11.5px] font-medium text-amber-300 shadow">
+                {t("lightbox.showingOriginal")}
+              </div>
+            )}
             {livePlaying && <LiveClip item={item} onEnd={() => setLivePlaying(false)} />}
             {showFaces &&
               !livePlaying &&
@@ -690,13 +1292,36 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
                 </button>
               ))}
           </div>
+          </div>
           )
+        )}
+
+        {/* Live shooting-weather visualization overlay (online + GPS only, fused with EV100/bias/palette) */}
+        {weatherVisual && !covered && item.media_type !== "audio" && photoWeather && (
+          <WeatherVisualOverlay
+            weather={photoWeather}
+            tone={{
+              colorPalette: detail?.color_palette,
+              lightValue: photoInfo?.light_value,
+              exposureBias: photoInfo?.exposure_bias,
+              lightSource: photoInfo?.light_source,
+              whiteBalance: photoInfo?.white_balance,
+            }}
+            hudHidden={hudHidden}
+            onClose={() => setWeatherVisual(false)}
+          />
         )}
       </div>
 
       {/* Bottom Filmstrip (supports right-click on any thumbnail + drag-out to OS/apps) */}
       {items.length > 1 && (
-        <div className="no-scrollbar flex h-[68px] shrink-0 items-center justify-center gap-1.5 overflow-x-auto px-4">
+        <div
+          ref={filmstripRef}
+          className={cx(
+            "no-scrollbar flex h-[68px] shrink-0 items-center justify-center gap-1.5 overflow-x-auto px-4 transition-opacity duration-300",
+            hudHidden && "pointer-events-none opacity-0",
+          )}
+        >
           {items.slice(Math.max(0, index - 14), Math.min(items.length, index + 15)).map((thumb) => {
             const active = thumb.id === item.id;
             return (
@@ -719,9 +1344,9 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
                   openLightbox(thumb.id);
                 }}
                 className={cx(
-                  "h-11 w-14 shrink-0 overflow-hidden rounded transition",
+                  "h-11 w-14 shrink-0 overflow-hidden rounded transition-all duration-200 ease-out",
                   active
-                    ? "ring-2 ring-accent"
+                    ? "scale-105 ring-2 ring-accent"
                     : "opacity-45 hover:opacity-100",
                 )}
               >
@@ -744,7 +1369,17 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
       </ContextMenu>
         );
       })()}
-      {infoOpen && <PhotoInfoPanel item={item} />}
+      {infoOpen && (
+        <PhotoInfoPanel
+          item={item}
+          onToggleFavorite={onToggleFavorite}
+          onRate={onRate}
+          onViewOnMap={onViewOnMap}
+          onEditTime={onEditTime}
+          onEditLocation={onEditLocation}
+          onChanged={onRefresh}
+        />
+      )}
       </div>
 
       {/* Assign / Rename Face Modal */}

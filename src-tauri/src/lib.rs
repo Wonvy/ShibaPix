@@ -164,10 +164,7 @@ async fn reveal_in_dir(path: String) -> Result<(), String> {
     if trimmed.is_empty() {
         return Err("File path is empty".into());
     }
-    if trimmed.starts_with("r2://")
-        || trimmed.starts_with("http://")
-        || trimmed.starts_with("https://")
-    {
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
         return Err("CLOUD_STORAGE_UNSUPPORTED".into());
     }
 
@@ -491,8 +488,7 @@ async fn drag_media(window: tauri::WebviewWindow, state: tauri::State<'_, AppSta
             ids.iter()
                 .filter_map(|id| store.get_media(id).ok())
                 .filter(|m| {
-                    !m.abs_path.starts_with("r2://")
-                        && !m.abs_path.starts_with("http://")
+                    !m.abs_path.starts_with("http://")
                         && !m.abs_path.starts_with("https://")
                 })
                 .map(|m| std::path::PathBuf::from(normalize_local_path(&m.abs_path)))

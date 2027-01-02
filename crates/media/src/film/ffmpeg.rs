@@ -120,19 +120,21 @@ impl Writer {
         let sound = Sound(out.with_extension("sound"));
         std::fs::write(&sound.0, pcm.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>())?;
         let cs = if h >= 720 { "bt709" } else { "smpte170m" };
-        let mut child = tool_command(ffmpeg)
-            .args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "nv12", "-color_range", "tv", "-colorspace", cs])
+        let encoder = crate::detect_hw_encoder(&ffmpeg, false).unwrap_or("libx264");
+        let mut cmd = tool_command(ffmpeg);
+        cmd.args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "nv12", "-color_range", "tv", "-colorspace", cs])
             .args(["-s", &format!("{w}x{h}"), "-r", &FPS.to_string(), "-i", "pipe:0"])
             .args(["-f", "s16le", "-ar", &RATE.to_string(), "-ac", "2", "-i"])
             .arg(&sound.0)
-            .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p"])
+            .args(crate::video_encoder_args(encoder, false, 19, true))
+            .args(["-pix_fmt", "yuv420p"])
             .args(["-colorspace", cs, "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"])
             .args(["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-f", "mp4"])
             .arg(out)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()?;
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn()?;
         let (to, err) = (child.stdin.take(), child.stderr.take());
         let errors = std::thread::spawn(move || {
             let mut text = String::new();
@@ -145,17 +147,20 @@ impl Writer {
     pub fn create_video_only(out: &Path, (w, h): (u32, u32), fps: u32, tools: &Tools) -> Result<Self> {
         let ffmpeg = binary(tools)?;
         let cs = if h >= 720 { "bt709" } else { "smpte170m" };
-        let mut child = tool_command(ffmpeg)
-            .args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "nv12", "-color_range", "tv", "-colorspace", cs])
+        let encoder = crate::detect_hw_encoder(&ffmpeg, false).unwrap_or("libx264");
+        let mut cmd = tool_command(ffmpeg);
+        cmd.args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "nv12", "-color_range", "tv", "-colorspace", cs])
             .args(["-s", &format!("{w}x{h}"), "-r", &fps.to_string(), "-i", "pipe:0"])
-            .args(["-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p"])
+            .arg("-an")
+            .args(crate::video_encoder_args(encoder, false, 19, true))
+            .args(["-pix_fmt", "yuv420p"])
             .args(["-colorspace", cs, "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"])
             .args(["-movflags", "+faststart", "-f", "mp4"])
             .arg(out)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()?;
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn()?;
         let (to, err) = (child.stdin.take(), child.stderr.take());
         let errors = std::thread::spawn(move || {
             let mut text = String::new();

@@ -669,10 +669,6 @@ fn vlog_summary(vlog: &Vlog) -> Value {
     }))
 }
 
-fn is_remote(item: &MediaItem) -> bool {
-    item.abs_path.starts_with("r2://")
-}
-
 fn clock(ms: i64) -> String {
     let s = ms / 1000;
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
@@ -1253,7 +1249,7 @@ impl Core {
 
     /// Without FFmpeg, length and size of older videos or audio files are not known yet.
     pub(crate) fn complete_video(&self, item: &mut MediaItem) {
-        if item.duration_ms.is_some_and(|ms| ms > 0) || is_remote(item) {
+        if item.duration_ms.is_some_and(|ms| ms > 0) {
             return;
         }
         if item.media_type == "video" {
@@ -1281,7 +1277,7 @@ impl Core {
             let clip = if live { self.resolve_live_clip(&item.id, false).ok() } else { None };
             let store = self.reader.lock().unwrap();
             let mut entry = summary(&item, live);
-            let path = (!is_remote(&item)).then_some(&item.abs_path);
+            let path = Some(&item.abs_path);
             let own = [item.id.clone()];
             let albums: Vec<_> = store.albums_for_media(&item.id)?.into_iter().map(|a| a.name).collect();
             let tags: Vec<_> = store.tags_of(&own)?.into_iter().map(|t| t.name).collect();

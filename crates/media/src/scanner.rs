@@ -151,7 +151,7 @@ fn found_file(
 }
 
 /// Bytes read from the start of an image for its metadata; enough for nearly every camera file.
-const HEAD_BYTES: u64 = 256 * 1024;
+pub(crate) const HEAD_BYTES: u64 = 256 * 1024;
 /// Prefix size hashed for every file during initial scan so exact-duplicate pre-filtering needs
 /// zero disk reads later.
 pub const HEAD_HASH_BYTES: usize = 64 * 1024;
@@ -374,7 +374,7 @@ pub(crate) struct VideoMeta {
 }
 
 /// Parse QuickTime / MP4 ISO 6709 location strings like `"+24.4798+118.0894+012.3/"` or `"+35.6812-139.7671/"`.
-fn parse_iso6709(raw: &str) -> Option<(f64, f64)> {
+pub(crate) fn parse_iso6709_full(raw: &str) -> Option<(f64, f64, Option<f64>)> {
     let s = raw.trim().trim_end_matches('/');
     if s.len() < 4 || !matches!(s.as_bytes()[0], b'+' | b'-') {
         return None;
@@ -386,16 +386,32 @@ fn parse_iso6709(raw: &str) -> Option<(f64, f64)> {
         .unwrap_or(bytes.len());
     let lat: f64 = s[..second].parse().ok()?;
     let lon: f64 = s[second..third].parse().ok()?;
+    let alt = if third < bytes.len() {
+        let rest = &s[third..];
+        let end = rest
+            .find(|c: char| c.is_ascii_alphabetic())
+            .unwrap_or(rest.len());
+        rest[..end]
+            .parse::<f64>()
+            .ok()
+            .filter(|a| a.is_finite() && (-1500.0..=100_000.0).contains(a))
+    } else {
+        None
+    };
     if lat.is_finite()
         && lon.is_finite()
         && (-90.0..=90.0).contains(&lat)
         && (-180.0..=180.0).contains(&lon)
         && !(lat.abs() < 1e-5 && lon.abs() < 1e-5)
     {
-        Some((lat, lon))
+        Some((lat, lon, alt))
     } else {
         None
     }
+}
+
+fn parse_iso6709(raw: &str) -> Option<(f64, f64)> {
+    parse_iso6709_full(raw).map(|(lat, lon, _)| (lat, lon))
 }
 
 pub(crate) fn probe_video(path: &Path, custom_ffmpeg: Option<&str>) -> VideoMeta {
@@ -686,7 +702,7 @@ pub fn read_metadata(file: &PendingFile, custom_ffmpeg: Option<&str>) -> std::io
             Some(raw) => raw.exif(),
             None => read_exif(path, &file.format, &head),
         };
-        out.exif_json = Some(crate::exif_info::serialize_photo_info(exif.as_ref()));
+        out.exif_json = Some(crate::exif_info::serialize_photo_info_with_head(exif.as_ref(), &head));
         let info = exif.map(|e| parse_exif(&e)).unwrap_or_default();
         if let Some(raw) = &mut raw {
             if let Some((w, h)) = raw.upright_size() {

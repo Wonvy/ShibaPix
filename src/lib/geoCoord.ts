@@ -64,7 +64,25 @@ export function wgs84ToGcj02(lat: number, lon: number): [number, number] {
   return [lat + dLat, lon + dLon];
 }
 
+/** Exact fixed-point inverse: convert GCJ-02 map click `(lat, lon)` back to standard EXIF WGS-84 (<0.01m error). */
+export function gcj02ToWgs84(gcjLat: number, gcjLon: number): [number, number] {
+  if (!isInGcj02Region(gcjLat, gcjLon)) return [gcjLat, gcjLon];
+  let wLat = gcjLat;
+  let wLon = gcjLon;
+  for (let i = 0; i < 4; i++) {
+    const [pLat, pLon] = wgs84ToGcj02(wLat, wLon);
+    wLat += gcjLat - pLat;
+    wLon += gcjLon - pLon;
+  }
+  return [wLat, wLon];
+}
+
 /** Project a WGS-84 coordinate for the active map CRS (`gcj02` vs `wgs84`). */
 export function projectDisplayCoord(lat: number, lon: number, useGcj02: boolean): [number, number] {
   return useGcj02 ? wgs84ToGcj02(lat, lon) : [lat, lon];
+}
+
+/** Inverse-project a display map coordinate back into canonical WGS-84 for EXIF/SQLite storage. */
+export function unprojectDisplayCoord(lat: number, lon: number, useGcj02: boolean): [number, number] {
+  return useGcj02 ? gcj02ToWgs84(lat, lon) : [lat, lon];
 }

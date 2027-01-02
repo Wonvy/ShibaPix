@@ -140,6 +140,7 @@ impl Store {
             ("head_hash", "head_hash TEXT"),
             ("exif_json", "exif_json TEXT"),
             ("live_checked", "live_checked INTEGER NOT NULL DEFAULT 0"),
+            ("edit_json", "edit_json TEXT"),
         ] {
             if !cols.contains(name) {
                 self.conn.execute(&format!("ALTER TABLE media_items ADD COLUMN {ddl}"), [])?;
@@ -159,7 +160,7 @@ impl Store {
             self.conn.execute_batch(
                 "UPDATE media_items SET indexed = 0, thumb_attempts = 0,
                         faces_scanned = CASE WHEN thumb_ready = 1 THEN faces_scanned ELSE 0 END
-                 WHERE format = 'raw' AND storage_id IN (SELECT id FROM storages WHERE kind <> 'r2');
+                 WHERE format = 'raw';
                  PRAGMA user_version = 1;",
             )?;
         }
@@ -259,7 +260,7 @@ impl Store {
     pub fn count_unthumbed(&self) -> Result<i64> {
         Ok(self.conn.query_row(
             "SELECT COUNT(*) FROM media_items m JOIN storages s ON s.id = m.storage_id
-             WHERE m.thumb_ready = 0 AND m.media_type <> 'audio' AND m.deleted = 0 AND m.thumb_attempts < ?1 AND s.kind <> 'r2'",
+             WHERE m.thumb_ready = 0 AND m.media_type <> 'audio' AND m.deleted = 0 AND m.thumb_attempts < ?1",
             params![MAX_THUMB_ATTEMPTS],
             |r| r.get(0),
         )?)
@@ -486,7 +487,7 @@ impl Store {
         Ok(())
     }
 
-    /// Active non-R2 files sharing `size_bytes` with at least one other active file that do not yet
+    /// Active files sharing `size_bytes` with at least one other active file that do not yet
     /// have a cached 64 KB `head_hash` (e.g. legacy rows created before single-pass prefix hashing).
     pub fn list_missing_head_hash_candidates(&self) -> Result<Vec<(String, String, i64)>> {
         let mut stmt = self.conn.prepare(
@@ -495,7 +496,6 @@ impl Store {
              JOIN storages s ON s.id = m.storage_id
              WHERE m.deleted = 0
                AND m.live_of IS NULL
-               AND s.kind <> 'r2'
                AND m.size_bytes > 0
                AND m.head_hash IS NULL
                AND m.sha256 IS NULL
@@ -511,7 +511,7 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Active non-R2 files sharing an identical `(size_bytes, head_hash)` with at least one other
+    /// Active files sharing an identical `(size_bytes, head_hash)` with at least one other
     /// file in the library whose full `sha256` has not been stored yet.
     ///
     /// When `defer_unthumbed_standard_images` is true, standard images still queued for Stage 3
@@ -537,7 +537,6 @@ impl Store {
              JOIN dup_keys d ON d.size_bytes = m.size_bytes AND d.head_hash = m.head_hash
              WHERE m.deleted = 0
                AND m.live_of IS NULL
-               AND s.kind <> 'r2'
                AND m.sha256 IS NULL
                {defer_clause}"
         );
@@ -726,7 +725,8 @@ impl Store {
     pub fn list_media_compact(&self, filter: &MediaFilter) -> Result<String> {
         const COLS: &str = "m.id, m.file_name, CASE m.media_type WHEN 'video' THEN 1 WHEN 'audio' THEN 2 ELSE 0 END, m.format, m.width, m.height, m.duration_ms,
             m.taken_at, m.size_bytes, m.is_favorite, m.compressed_path IS NOT NULL, m.compressed_size,
-            m.original_cleaned, COALESCE(m.category, ''), m.rating, m.live, COALESCE(m.text_score, -1)";
+            m.original_cleaned, COALESCE(m.category, ''), m.rating, m.live, COALESCE(m.text_score, -1),
+            (m.edit_json IS NOT NULL AND m.edit_json <> '')";
         let (filter, rules) = self.resolve_album(filter)?;
         let (sql, values) = crate::media_query(COLS, &filter, rules.as_ref());
         let mut stmt = self.conn.prepare(&sql)?;

@@ -111,30 +111,50 @@ pub fn make_playable_video(src: &Path, out: &Path, custom_ffmpeg: Option<&str>) 
         std::fs::create_dir_all(parent)?;
     }
     let part = out.with_extension(format!("{}.part.mp4", uuid::Uuid::new_v4().simple()));
-    let result = crate::tool_command(ffmpeg)
-        .args(["-y", "-v", "error", "-i"])
-        .arg(src)
-        .args([
-            "-map", "0:v:0",
-            "-map", "0:a:0?",
-            "-dn", "-sn",
-            "-vf", "scale='min(1920,iw)':'min(1920,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p",
-            "-c:v", "libx264",
-            "-pix_fmt", "yuv420p",
-            "-profile:v", "high",
-            "-level:v", "4.1",
-            "-preset", "veryfast",
-            "-crf", "23",
-            "-colorspace", "bt709",
-            "-color_primaries", "bt709",
-            "-color_trc", "bt709",
-            "-c:a", "aac",
-            "-b:a", "160k",
-            "-movflags", "+faststart",
+    let run_encode = |encoder: &str| -> std::io::Result<std::process::Output> {
+        let mut cmd = crate::tool_command(&ffmpeg);
+        cmd.args(["-y", "-v", "error", "-i"])
+            .arg(src)
+            .args([
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0?",
+                "-dn",
+                "-sn",
+                "-vf",
+                "scale='min(1920,iw)':'min(1920,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p",
+            ]);
+        cmd.args(crate::video_encoder_args(encoder, false, 23, true));
+        if encoder == "libx264" {
+            cmd.args(["-profile:v", "high", "-level:v", "4.1"]);
+        }
+        cmd.args([
+            "-pix_fmt",
+            "yuv420p",
+            "-colorspace",
+            "bt709",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "160k",
+            "-movflags",
+            "+faststart",
         ])
         .arg(&part)
         .stdin(std::process::Stdio::null())
-        .output()?;
+        .output()
+    };
+    let primary = crate::detect_hw_encoder(&ffmpeg, false).unwrap_or("libx264");
+    let mut result = run_encode(primary)?;
+    if !result.status.success() && primary != "libx264" {
+        let _ = std::fs::remove_file(&part);
+        result = run_encode("libx264")?;
+    }
     if !result.status.success() {
         let _ = std::fs::remove_file(&part);
         let stderr = String::from_utf8_lossy(&result.stderr).trim().to_string();
@@ -155,6 +175,95 @@ pub fn make_playable_video(src: &Path, out: &Path, custom_ffmpeg: Option<&str>) 
             return Err(MediaError::Io(e));
         }
     }
+    Ok(())
+}
+
+/// Trim a video clip `[start_ms, end_ms]` into `out`. Tries instant lossless stream copy (`-c copy`)
+/// first, falling back to GPU/CPU H.264 + AAC transcode if the container/codec rejects stream copy.
+pub fn trim_video(
+    src: &Path,
+    out: &Path,
+    start_ms: i64,
+    end_ms: i64,
+    custom_ffmpeg: Option<&str>,
+) -> Result<()> {
+    if end_ms <= start_ms + 100 {
+        return Err(MediaError::Process("Trim range must be at least 0.1 seconds".into()));
+    }
+    let ffmpeg = resolve_binary(custom_ffmpeg, "ffmpeg").ok_or_else(|| {
+        MediaError::FfmpegMissing(
+            "FFmpeg is required for video trimming. Download built-in FFmpeg in Settings → Media.".into(),
+        )
+    })?;
+    if let Some(parent) = out.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let start_s = format!("{:.3}", start_ms.max(0) as f64 / 1000.0);
+    let dur_s = format!("{:.3}", (end_ms - start_ms.max(0)) as f64 / 1000.0);
+    let ext = out.extension().and_then(|s| s.to_str()).unwrap_or("mp4");
+    let part = out.with_extension(format!("{}.part.{ext}", uuid::Uuid::new_v4().simple()));
+
+    // 1. Fast lossless stream copy
+    let copy_res = crate::tool_command(&ffmpeg)
+        .args(["-y", "-v", "error", "-ss", &start_s, "-i"])
+        .arg(src)
+        .args([
+            "-t",
+            &dur_s,
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a:0?",
+            "-map_metadata",
+            "0",
+            "-c",
+            "copy",
+            "-avoid_negative_ts",
+            "make_zero",
+        ])
+        .args(if ext.eq_ignore_ascii_case("mp4") || ext.eq_ignore_ascii_case("mov") {
+            &["-movflags", "+faststart"][..]
+        } else {
+            &[][..]
+        })
+        .arg(&part)
+        .stdin(std::process::Stdio::null())
+        .output()?;
+
+    let copy_ok = copy_res.status.success()
+        && std::fs::metadata(&part).map(|m| m.len() > 1024).unwrap_or(false);
+
+    if !copy_ok {
+        let _ = std::fs::remove_file(&part);
+        let encoder = crate::detect_hw_encoder(&ffmpeg, false).unwrap_or("libx264");
+        let run_reencode = |enc: &str| -> std::io::Result<std::process::Output> {
+            let mut cmd = crate::tool_command(&ffmpeg);
+            cmd.args(["-y", "-v", "error", "-ss", &start_s, "-i"])
+                .arg(src)
+                .args(["-t", &dur_s, "-map", "0:v:0", "-map", "0:a:0?", "-map_metadata", "0"]);
+            cmd.args(crate::video_encoder_args(enc, false, 20, true));
+            cmd.args(["-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"])
+                .arg(&part)
+                .stdin(std::process::Stdio::null())
+                .output()
+        };
+        let mut res = run_reencode(encoder)?;
+        if !res.status.success() && encoder != "libx264" {
+            let _ = std::fs::remove_file(&part);
+            res = run_reencode("libx264")?;
+        }
+        if !res.status.success() {
+            let _ = std::fs::remove_file(&part);
+            let err = String::from_utf8_lossy(&res.stderr).trim().to_string();
+            return Err(MediaError::Process(if err.is_empty() {
+                "FFmpeg failed to trim video".into()
+            } else {
+                err
+            }));
+        }
+    }
+
+    std::fs::rename(&part, out)?;
     Ok(())
 }
 
@@ -219,6 +328,8 @@ fn frames(
             Err(e)
         }
     });
+    #[cfg(not(windows))]
+    let _ = early_ms;
     with_ffmpeg
 }
 

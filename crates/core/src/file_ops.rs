@@ -49,11 +49,20 @@ pub fn batch_copy(items: &[MediaItem], target_dir: &Path) -> Result<FileOpResult
 
 pub fn batch_move(store: &Store, items: &[MediaItem], target_dir: &Path) -> Result<FileOpResult> {
     std::fs::create_dir_all(target_dir)?;
+    let storages = store.list_storages().unwrap_or_default();
+    let target_canon = std::fs::canonicalize(target_dir).unwrap_or_else(|_| target_dir.to_path_buf());
     let mut succeeded = 0usize;
     let mut failed = Vec::new();
 
     for item in items {
         let src = Path::new(&item.abs_path);
+        if let Some(src_parent) = src.parent() {
+            let src_canon = std::fs::canonicalize(src_parent).unwrap_or_else(|_| src_parent.to_path_buf());
+            if src_canon == target_canon {
+                succeeded += 1;
+                continue;
+            }
+        }
         let dst = unique_dest_path(target_dir, &item.file_name);
         let moved = match std::fs::rename(src, &dst) {
             Ok(()) => Ok(()),
@@ -69,8 +78,23 @@ pub fn batch_move(store: &Store, items: &[MediaItem], target_dir: &Path) -> Resu
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_else(|| item.file_name.clone());
                 let new_abs = dst.to_string_lossy().to_string();
-                let new_rel = new_name.clone();
-                let _ = store.update_media_path(&item.id, &item.storage_id, &new_rel, &new_abs, &new_name);
+
+                // Match the deepest storage root containing `dst` so subfolder moves keep exact `rel_path`.
+                let matched_storage = storages
+                    .iter()
+                    .filter_map(|st| {
+                        let rel = strip_prefix_os(&dst, Path::new(&st.root_path))?;
+                        Some((st.id.as_str(), st.root_path.len(), rel))
+                    })
+                    .max_by_key(|(_, root_len, _)| *root_len);
+
+                if let Some((new_sid, _, rel_buf)) = matched_storage {
+                    let new_rel = rel_buf.to_string_lossy().replace('\\', "/");
+                    let _ = store.update_media_path(&item.id, new_sid, &new_rel, &new_abs, &new_name);
+                } else {
+                    // Moved outside all referenced storage folders: mark removed from library index.
+                    let _ = store.mark_media_missing(&item.id);
+                }
                 succeeded += 1;
             }
             Err(e) => failed.push(format!("{}: {e}", item.file_name)),
@@ -359,6 +383,7 @@ pub fn confirm_clean_original(store: &Store, media_id: &str, job_id: Option<&str
     let compressed_path_str = item
         .compressed_path
         .as_deref()
+        .filter(|p| !p.is_empty())
         .ok_or_else(|| CoreError::BadRequest("No compressed output found for this item".into()))?;
     let comp_src = Path::new(compressed_path_str);
     if !comp_src.is_file() {
@@ -378,38 +403,84 @@ pub fn confirm_clean_original(store: &Store, media_id: &str, job_id: Option<&str
         .and_then(|s| s.to_str())
         .unwrap_or("jpg");
 
-    let target_name = format!("{stem}.{comp_ext}");
-    let target_path = parent.join(&target_name);
+    let desired_name = format!("{stem}.{comp_ext}");
+    let same_target = orig_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case(&desired_name));
+    let target_path = if same_target {
+        orig_path.to_path_buf()
+    } else {
+        // Avoid silently overwriting an unrelated file when extension changes (e.g. HEIC -> JPG).
+        unique_dest_path(parent, &desired_name)
+    };
+    let final_name = target_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&desired_name)
+        .to_string();
     let tmp_staging = parent.join(format!(".shibapix_swap_{}.{comp_ext}", uuid::Uuid::new_v4()));
 
-    // 1. Copy compressed output alongside original first (crash-safe)
+    // 1. Copy compressed output alongside original first (crash-safe) and preserve capture mtime
     std::fs::copy(comp_src, &tmp_staging)?;
-
-    // 2. Move original safely to the recycle bin
-    if orig_path.exists() {
-        let root = store.get_storage(&item.storage_id).ok().map(|s| PathBuf::from(s.root_path));
-        if let Err(e) = move_to_trash(orig_path, root.as_deref()) {
-            let _ = std::fs::remove_file(&tmp_staging);
-            return Err(CoreError::Internal(format!("Failed to move original to trash: {e}")));
+    if item.taken_at > 0 {
+        if let Ok(f) = std::fs::File::options().write(true).open(&tmp_staging) {
+            let _ = f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(item.taken_at as u64));
         }
     }
 
-    // 3. Rename staged compressed file into final path
+    // 2. Move original safely to the recycle bin
+    let mut binned_restore: Option<PathBuf> = None;
+    if orig_path.exists() {
+        let root = store.get_storage(&item.storage_id).ok().map(|s| PathBuf::from(s.root_path));
+        match move_to_trash(orig_path, root.as_deref()) {
+            Ok(Some((_, trashed_abs))) => binned_restore = Some(trashed_abs),
+            Ok(None) => {}
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp_staging);
+                return Err(CoreError::Internal(format!("Failed to move original to trash: {e}")));
+            }
+        }
+    }
+
+    // 3. Rename staged compressed file into final path (rolling back original from trash if rename fails)
     if let Err(e) = std::fs::rename(&tmp_staging, &target_path) {
+        let _ = std::fs::remove_file(&tmp_staging);
+        if let Some(trashed) = binned_restore {
+            let _ = std::fs::rename(trashed, orig_path);
+        }
         return Err(CoreError::Internal(format!("Failed to finalize compressed file: {e}")));
     }
     let _ = std::fs::remove_file(comp_src);
 
-    let new_size = std::fs::metadata(&target_path)?.len() as i64;
+    let meta = std::fs::metadata(&target_path)?;
+    let new_size = meta.len() as i64;
+    let new_modified_at = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(item.modified_at);
+    let (_, new_format, new_mime) = shibapix_media::scanner::classify_extension(comp_ext)
+        .unwrap_or((item.media_type.as_str(), item.format.as_str(), item.mime_type.as_str()));
     let new_rel = match Path::new(&item.rel_path).parent() {
         Some(rp) if !rp.as_os_str().is_empty() => {
-            format!("{}/{target_name}", rp.to_string_lossy().replace('\\', "/"))
+            format!("{}/{final_name}", rp.to_string_lossy().replace('\\', "/"))
         }
-        _ => target_name.clone(),
+        _ => final_name.clone(),
     };
     let new_abs = target_path.to_string_lossy().to_string();
 
-    store.mark_original_cleaned(media_id, &new_abs, &new_rel, &target_name, new_size)?;
+    store.mark_original_cleaned(
+        media_id,
+        &new_abs,
+        &new_rel,
+        &final_name,
+        new_size,
+        new_modified_at,
+        new_format,
+        new_mime,
+    )?;
     if let Some(jid) = job_id {
         let _ = store.mark_job_original_cleaned(jid);
     }

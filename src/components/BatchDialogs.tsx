@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { findAlbumByName, isDuplicateAlbumError } from "../lib/albums";
 import { type Album, api, type GridItem, type StorageLocation } from "../lib/api";
 import { previewRename } from "../lib/format";
@@ -8,6 +8,16 @@ import { TagEditor } from "./TagEditor";
 import { toast } from "./Toast";
 import { Button, Field, Modal, Select, SettingRow, Switch, TextInput } from "./ui";
 
+const AdjustTimeModal = lazy(() =>
+  import("./GeoTimeDialogs").then((m) => ({ default: m.AdjustTimeModal })),
+);
+const LocationPickerModal = lazy(() =>
+  import("./GeoTimeDialogs").then((m) => ({ default: m.LocationPickerModal })),
+);
+const GpxMatchModal = lazy(() =>
+  import("./GeoTimeDialogs").then((m) => ({ default: m.GpxMatchModal })),
+);
+
 export type BatchModalState =
   | { kind: "album"; ids: string[] }
   | { kind: "rename"; ids: string[] }
@@ -15,6 +25,15 @@ export type BatchModalState =
   | { kind: "delete"; ids: string[] }
   | { kind: "tags"; ids: string[] }
   | { kind: "export"; ids: string[] }
+  | { kind: "time"; ids: string[]; initialTs?: number }
+  | {
+      kind: "gps";
+      ids: string[];
+      initialLat?: number | null;
+      initialLon?: number | null;
+      initialPlace?: string | null;
+    }
+  | { kind: "gpx"; ids?: string[] }
   | null;
 
 interface BatchDialogsProps {
@@ -56,6 +75,43 @@ export function BatchDialogs({
   }, [modal]);
 
   if (!modal) return null;
+
+  if (modal.kind === "time") {
+    const first = items.find((m) => m.id === modal.ids[0]);
+    return (
+      <Suspense fallback={null}>
+        <AdjustTimeModal
+          ids={modal.ids}
+          initialTs={modal.initialTs ?? first?.taken_at}
+          onClose={onClose}
+          onDone={onDone}
+        />
+      </Suspense>
+    );
+  }
+
+  if (modal.kind === "gps") {
+    return (
+      <Suspense fallback={null}>
+        <LocationPickerModal
+          ids={modal.ids}
+          initialLat={modal.initialLat}
+          initialLon={modal.initialLon}
+          initialPlace={modal.initialPlace}
+          onClose={onClose}
+          onDone={onDone}
+        />
+      </Suspense>
+    );
+  }
+
+  if (modal.kind === "gpx") {
+    return (
+      <Suspense fallback={null}>
+        <GpxMatchModal ids={modal.ids} onClose={onClose} onDone={onDone} />
+      </Suspense>
+    );
+  }
 
   const wanted = new Set(modal.ids);
   const targetItems = items.filter((m) => wanted.has(m.id));
@@ -101,7 +157,11 @@ export function BatchDialogs({
     setBusy(true);
     try {
       const res = await api.batchRename(modal.ids, renamePattern.trim());
-      toast(`Renamed ${res.succeeded}${res.failed.length ? `, failed ${res.failed.length}` : ""}`);
+      toast(
+        res.failed.length
+          ? t("rename.doneWithFailed", { ok: res.succeeded, failed: res.failed.length })
+          : t("rename.done", { n: res.succeeded }),
+      );
       onDone();
       onClose();
     } catch (err) {
@@ -117,7 +177,7 @@ export function BatchDialogs({
     setBusy(true);
     try {
       await api.transferStorage(modal.ids, dest, transferAction);
-      toast(`${modal.ids.length} transfer tasks queued`);
+      toast(t("storage.transferQueued", { n: modal.ids.length }));
       onDone();
       onClose();
     } catch (err) {
@@ -132,7 +192,23 @@ export function BatchDialogs({
     try {
       const res = await api.batchDelete(modal.ids, deleteMode);
       if (res.succeeded > 0) {
-        toast(t(deleteMode !== "trash" || res.system_bin > 0 ? "delete.done" : "delete.doneTrash", { n: res.succeeded }));
+        const trashedIds = res.trashed_ids ?? [];
+        if (deleteMode === "trash" && res.system_bin === 0 && trashedIds.length > 0) {
+          toast(t("delete.doneTrash", { n: res.succeeded }), "normal", {
+            label: t("toast.undo"),
+            onClick: async () => {
+              try {
+                await api.restoreTrash(trashedIds);
+                toast(t("toast.undone"));
+                onDone();
+              } catch (e) {
+                toast(String(e), "error");
+              }
+            },
+          });
+        } else {
+          toast(t(deleteMode !== "trash" || res.system_bin > 0 ? "delete.done" : "delete.doneTrash", { n: res.succeeded }));
+        }
       }
       if (res.failed.length > 0) {
         void api.writeLog("warn", "delete", `Failed to delete ${res.failed.length} items: ${res.failed.slice(0, 10).join("; ")}`).catch(() => {});

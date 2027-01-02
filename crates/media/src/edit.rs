@@ -2,8 +2,8 @@
 
 use std::path::Path;
 
-use image::{DynamicImage, RgbImage};
-use serde::Deserialize;
+use image::{DynamicImage, Rgb, RgbImage};
+use serde::{Deserialize, Serialize};
 
 use crate::Result;
 use crate::compress::encode_mozjpeg;
@@ -11,13 +11,15 @@ use crate::thumbs::decode_image_any;
 
 const QUALITY: u8 = 95;
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Edit {
     /// Mirrored left to right, before turning.
     pub flip: bool,
     /// Clockwise: 0, 90, 180 or 270.
     pub rotate: u32,
+    /// Fine free-angle straighten in degrees (-45.0..=45.0), clockwise, with automatic inscribed zoom.
+    pub straighten: f64,
     /// Left, top, width, height of the turned picture, 0 to 1.
     pub crop: Option<[f64; 4]>,
     /// All from -100 to 100.
@@ -31,7 +33,24 @@ pub struct Edit {
 
 impl Edit {
     pub fn changes_geometry(&self) -> bool {
-        self.flip || self.rotate % 360 != 0 || self.crop.is_some()
+        self.flip || self.rotate % 360 != 0 || self.straighten.abs() > 0.01 || self.crop.is_some()
+    }
+
+    pub fn has_light_changes(&self) -> bool {
+        [
+            self.brightness,
+            self.contrast,
+            self.highlights,
+            self.shadows,
+            self.saturation,
+            self.warmth,
+        ]
+        .iter()
+        .any(|v| v.abs() > 0.01)
+    }
+
+    pub fn is_identity(&self) -> bool {
+        !self.changes_geometry() && !self.has_light_changes()
     }
 
     /// Output for each input level of red, green and blue.
@@ -57,6 +76,11 @@ impl Edit {
             180 => img.rotate180(),
             270 => img.rotate270(),
             _ => img,
+        };
+        let img = if self.straighten.abs() > 0.01 {
+            DynamicImage::ImageRgb8(straighten_autozoom(&img.to_rgb8(), self.straighten))
+        } else {
+            img
         };
         let img = match self.crop {
             Some([x, y, w, h]) => {
@@ -85,15 +109,86 @@ impl Edit {
     }
 }
 
-/// The edited picture as JPEG, with the shooting data and colour profile of the original.
-pub fn edit_image(path: &Path, format: &str, edit: &Edit, cache_dir: &Path, custom_ffmpeg: Option<&str>) -> Result<Vec<u8>> {
-    let img = decode_image_any(path, format, cache_dir, custom_ffmpeg)?;
-    let jpeg = encode_mozjpeg(&edit.apply(img), QUALITY)?;
+/// Rotate `src` clockwise by `deg` (-45..=45) while zooming into the exact inscribed rectangle
+/// of the same aspect ratio so zero black corner triangles ever appear.
+pub fn straighten_autozoom(src: &RgbImage, deg: f64) -> RgbImage {
+    let w = src.width();
+    let h = src.height();
+    if w < 2 || h < 2 || deg.abs() <= 0.01 {
+        return src.clone();
+    }
+    let clamped = deg.clamp(-45.0, 45.0);
+    let rad = clamped.to_radians();
+    let abs_rad = rad.abs();
+    let (fw, fh) = (f64::from(w), f64::from(h));
+    let c = abs_rad.cos();
+    let s = abs_rad.sin();
+    let zoom = (c + s * (fh / fw)).max(c + s * (fw / fh)).max(1.0);
+
+    let cos_r = rad.cos();
+    let sin_r = rad.sin();
+    let cx = (fw - 1.0) * 0.5;
+    let cy = (fh - 1.0) * 0.5;
+    let inv_zoom = 1.0 / zoom;
+    let max_x = (w - 1) as i32;
+    let max_y = (h - 1) as i32;
+
+    let mut out = RgbImage::new(w, h);
+    for y in 0..h {
+        let dy = (f64::from(y) - cy) * inv_zoom;
+        for x in 0..w {
+            let dx = (f64::from(x) - cx) * inv_zoom;
+            // Inverse clockwise rotation maps output (dx, dy) back into source coordinates
+            let sx = cx + dx * cos_r + dy * sin_r;
+            let sy = cy - dx * sin_r + dy * cos_r;
+
+            let x0 = sx.floor() as i32;
+            let y0 = sy.floor() as i32;
+            let fx = (sx - f64::from(x0)) as f32;
+            let fy = (sy - f64::from(y0)) as f32;
+
+            let sample = |px: i32, py: i32| -> [f32; 3] {
+                let cx_i = px.clamp(0, max_x) as u32;
+                let cy_i = py.clamp(0, max_y) as u32;
+                let p = src.get_pixel(cx_i, cy_i).0;
+                [f32::from(p[0]), f32::from(p[1]), f32::from(p[2])]
+            };
+            let p00 = sample(x0, y0);
+            let p10 = sample(x0 + 1, y0);
+            let p01 = sample(x0, y0 + 1);
+            let p11 = sample(x0 + 1, y0 + 1);
+
+            let w00 = (1.0 - fx) * (1.0 - fy);
+            let w10 = fx * (1.0 - fy);
+            let w01 = (1.0 - fx) * fy;
+            let w11 = fx * fy;
+            let mut rgb = [0u8; 3];
+            for ch in 0..3 {
+                let val = p00[ch] * w00 + p10[ch] * w10 + p01[ch] * w01 + p11[ch] * w11;
+                rgb[ch] = val.round().clamp(0.0, 255.0) as u8;
+            }
+            out.put_pixel(x, y, Rgb(rgb));
+        }
+    }
+    out
+}
+
+/// Splice original shooting EXIF (with Orientation reset to 1 upright) and ICC color profile
+/// segments into an upright MozJPEG buffer so compressed/converted/edited JPEGs retain metadata.
+pub fn preserve_jpeg_metadata(jpeg: Vec<u8>, path: &Path, format: &str) -> Vec<u8> {
+    if jpeg.len() < 4 || &jpeg[..2] != b"\xFF\xD8" {
+        return jpeg;
+    }
+    let Ok(source) = std::fs::read(path) else {
+        return jpeg;
+    };
     let mut segments = Vec::new();
-    let source = std::fs::read(path)?;
     let header = if format == "jpeg" { header_segments(&source) } else { Vec::new() };
     // Taken as it is from a JPEG: a parser would refuse all of it for one odd entry.
-    let tiff = match header.iter().find_map(|(marker, data)| data.strip_prefix(b"Exif\0\0").filter(|_| *marker == 0xE1)) {
+    let tiff = match header
+        .iter()
+        .find_map(|(marker, data)| data.strip_prefix(b"Exif\0\0").filter(|_| *marker == 0xE1))
+    {
         Some(tiff) => Some(tiff.to_vec()),
         None => crate::scanner::read_exif(path, format, &source).map(|exif| exif.buf().to_vec()),
     };
@@ -105,11 +200,21 @@ pub fn edit_image(path: &Path, format: &str, edit: &Edit, cache_dir: &Path, cust
             push_segment(&mut segments, marker, data);
         }
     }
+    if segments.is_empty() {
+        return jpeg;
+    }
     let mut out = Vec::with_capacity(jpeg.len() + segments.len());
     out.extend(&jpeg[..2]);
     out.extend(segments);
     out.extend(&jpeg[2..]);
-    Ok(out)
+    out
+}
+
+/// The edited picture as JPEG, with the shooting data and colour profile of the original.
+pub fn edit_image(path: &Path, format: &str, edit: &Edit, cache_dir: &Path, custom_ffmpeg: Option<&str>) -> Result<Vec<u8>> {
+    let img = decode_image_any(path, format, cache_dir, custom_ffmpeg)?;
+    let jpeg = encode_mozjpeg(&edit.apply(img), QUALITY)?;
+    Ok(preserve_jpeg_metadata(jpeg, path, format))
 }
 
 fn push_segment(out: &mut Vec<u8>, marker: u8, data: &[u8]) {

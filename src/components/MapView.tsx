@@ -6,6 +6,7 @@ import {
   Compass,
   Crosshair,
   FastForward,
+  FileUp,
   Film,
   FolderOpen,
   Gauge,
@@ -74,6 +75,7 @@ import { beginPointerFileDrag } from "../lib/useNativeDrag";
 import { useUi } from "../lib/store";
 import { MapTimeFilterControl } from "./MapTimeFilter";
 import { MapTrailExportModal } from "./MapTrailExportModal";
+import { GpxMatchModal } from "./GeoTimeDialogs";
 import { SmartThumb } from "./MediaThumb";
 import { RollingDateClock, TrailSummaryOverlay } from "./RollingDateClock";
 import { toast } from "./Toast";
@@ -105,6 +107,75 @@ interface TileConfig {
 const AMAP_ATTR = "&copy; 高德地图 AutoNavi";
 const OSM_ATTR = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>';
 const ESRI_ATTR = "Tiles &copy; Esri";
+
+/**
+ * TileLayer subclass with two clean anti-flash upgrades over stock Leaflet:
+ * 1. `edgeBufferPx` expands `_getTiledPixelBounds` (WITHOUT modifying `_globalTileRange`!) so a
+ *    1-tile (256px) overscan ring around all 4 viewport borders is preloaded cleanly.
+ * 2. Deep parent/child tile retention (z-8 parents and z+6 children instead of Leaflet's +2 limit)
+ *    keeps loaded tiles visible underneath until the target zoom level finishes loading.
+ */
+function createSmoothTileLayer(
+  url: string,
+  options: L.TileLayerOptions,
+  edgeBufferPx = 256,
+): L.TileLayer {
+  const layer = L.tileLayer(url, options);
+  const proto = layer as unknown as {
+    _map?: L.Map;
+    _tileZoom?: number;
+    _tiles: Record<string, { coords: L.Coords; current?: boolean; active?: boolean; loaded?: number; retain?: boolean }>;
+    _getTiledPixelBounds: (center: L.LatLng) => L.Bounds;
+    _retainParent: (x: number, y: number, z: number, minZoom: number) => boolean;
+    _retainChildren: (x: number, y: number, z: number, maxZoom: number) => boolean;
+    _removeTile: (key: string) => void;
+    _removeAllTiles: () => void;
+    _pruneTiles: () => void;
+    options: L.TileLayerOptions;
+  };
+  if (edgeBufferPx > 0) {
+    const baseGetBounds = proto._getTiledPixelBounds;
+    proto._getTiledPixelBounds = function (center: L.LatLng) {
+      const b = baseGetBounds.call(this, center);
+      if (b.min && b.max) {
+        return L.bounds(
+          L.point(b.min.x - edgeBufferPx, b.min.y - edgeBufferPx),
+          L.point(b.max.x + edgeBufferPx, b.max.y + edgeBufferPx),
+        );
+      }
+      return b;
+    };
+  }
+  proto._pruneTiles = function () {
+    if (!this._map) return;
+    const z = this._map.getZoom();
+    const minZ = this.options.minZoom ?? 0;
+    const maxZ = this.options.maxZoom ?? 22;
+    if (z > maxZ || z < minZ) {
+      this._removeAllTiles();
+      return;
+    }
+    for (const key in this._tiles) {
+      const tile = this._tiles[key]!;
+      tile.retain = Boolean(tile.current);
+    }
+    for (const key in this._tiles) {
+      const tile = this._tiles[key]!;
+      if (tile.current && !tile.active) {
+        const c = tile.coords;
+        if (!this._retainParent(c.x, c.y, c.z, Math.max(minZ, c.z - 8))) {
+          this._retainChildren(c.x, c.y, c.z, Math.min(maxZ, c.z + 6));
+        }
+      }
+    }
+    for (const key in this._tiles) {
+      if (!this._tiles[key]!.retain) {
+        this._removeTile(key);
+      }
+    }
+  };
+  return layer;
+}
 
 function resolveTileConfig(
   style: Exclude<TileStyle, "auto">,
@@ -201,6 +272,7 @@ interface MapViewProps {
   focusCoord: { lat: number; lon: number; mediaId?: string } | null;
   onClearFocus: () => void;
   onOpenLightbox: (mediaId: string, scopeIds?: string[]) => void;
+  onRefresh?: () => void;
 }
 
 export function MapView({
@@ -208,6 +280,7 @@ export function MapView({
   focusCoord,
   onClearFocus,
   onOpenLightbox,
+  onRefresh,
 }: MapViewProps) {
   const t = useT();
   const lang = useLang();
@@ -278,6 +351,7 @@ export function MapView({
     return 2;
   });
   const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [gpxModalOpen, setGpxModalOpen] = useState(false);
   const [summaryOpen, setSummaryOpen] = useState(false);
   const [clockTs, setClockTs] = useState<number>(0);
   const [clockDistanceKm, setClockDistanceKm] = useState<number>(0);
@@ -704,13 +778,21 @@ export function MapView({
     const map = L.map(el, {
       center: [34.5, 108.9],
       zoom: 4,
+      minZoom: 3,
+      maxBounds: [
+        [-85, -Infinity],
+        [85, Infinity],
+      ],
+      maxBoundsViscosity: 0.85,
       zoomControl: false,
       attributionControl: true,
       worldCopyJump: true,
       preferCanvas: true,
-      wheelDebounceTime: 80,
-      wheelPxPerZoomLevel: 90,
-      zoomSnap: 0,
+      fadeAnimation: false,
+      zoomAnimationThreshold: 8,
+      wheelDebounceTime: 35,
+      wheelPxPerZoomLevel: 65,
+      zoomSnap: 1,
       zoomDelta: 1,
       inertiaDeceleration: 3200,
     });
@@ -1056,39 +1138,76 @@ export function MapView({
     };
   }, [trailOpen, drawTrajectory, syncSliderDom, syncClockFromSnap, triggerArrivalAt, clearSummaryTimer]);
 
-  // Swap tile layer cleanly when theme, style, or map provider changes.
+  // Swap tile layer cleanly when theme, style, or map provider changes:
+  // Uses 4-shard parallel loading (`subdomains: 1..4` for AMap), 1-tile (256px) edge overscan
+  // via `_getTiledPixelBounds`, immediate zoom-start fetching (`updateWhenZooming: true`), and
+  // deep parent/child tile retention so zooming is smooth with zero patchwork blocks or black edges.
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
-    if (tileLayerRef.current) {
-      map.removeLayer(tileLayerRef.current);
-      tileLayerRef.current = null;
-    }
-    if (overlayLayerRef.current) {
-      map.removeLayer(overlayLayerRef.current);
-      overlayLayerRef.current = null;
-    }
+
+    const prevBase = tileLayerRef.current;
+    const prevOverlay = overlayLayerRef.current;
+    const toneClass = !isTauri ? tileCfg.browserTone : undefined;
+    const subdomains = tileCfg.useGcj02 ? ["1", "2", "3", "4"] : ["a", "b", "c"];
+
     const baseOpts: L.TileLayerOptions = {
       attribution: tileCfg.attribution,
+      subdomains,
+      minZoom: 2,
       maxZoom: tileCfg.maxZoom,
-      // Avoid firing dozens of transient intermediate-zoom fetches while wheel-zooming.
-      updateWhenZooming: false,
-      updateWhenIdle: true,
-      keepBuffer: 4,
-      className: !isTauri ? tileCfg.browserTone : undefined,
+      maxNativeZoom: tileCfg.maxZoom,
+      zIndex: 1,
+      updateWhenZooming: true,
+      updateWhenIdle: false,
+      keepBuffer: 6,
+      className: toneClass,
     };
-    const layer = L.tileLayer(mapTileUrl(tileCfg.provider), baseOpts).addTo(map);
+    const layer = createSmoothTileLayer(mapTileUrl(tileCfg.provider), baseOpts, 256).addTo(map);
     tileLayerRef.current = layer;
 
+    let overlay: L.TileLayer | null = null;
     if (tileCfg.overlayProvider) {
-      const overlay = L.tileLayer(mapTileUrl(tileCfg.overlayProvider), {
-        maxZoom: tileCfg.maxZoom,
-        updateWhenZooming: false,
-        updateWhenIdle: true,
-        keepBuffer: 4,
-        opacity: 0.9,
-      }).addTo(map);
+      overlay = createSmoothTileLayer(
+        mapTileUrl(tileCfg.overlayProvider),
+        {
+          subdomains,
+          minZoom: 2,
+          maxZoom: tileCfg.maxZoom,
+          maxNativeZoom: tileCfg.maxZoom,
+          zIndex: 2,
+          updateWhenZooming: true,
+          updateWhenIdle: false,
+          keepBuffer: 6,
+          opacity: 0.9,
+        },
+        128,
+      ).addTo(map);
       overlayLayerRef.current = overlay;
+    } else {
+      overlayLayerRef.current = null;
+    }
+
+    let cleaned = false;
+    const cleanupPrev = () => {
+      if (cleaned) return;
+      cleaned = true;
+      if (prevBase && prevBase !== layer && map.hasLayer(prevBase)) {
+        map.removeLayer(prevBase);
+      }
+      if (prevOverlay && prevOverlay !== overlay && map.hasLayer(prevOverlay)) {
+        map.removeLayer(prevOverlay);
+      }
+    };
+
+    if (prevBase || prevOverlay) {
+      layer.once("load", cleanupPrev);
+      const timer = window.setTimeout(cleanupPrev, 1400);
+      return () => {
+        window.clearTimeout(timer);
+        layer.off("load", cleanupPrev);
+        cleanupPrev();
+      };
     }
   }, [tileCfg]);
 
@@ -1592,6 +1711,16 @@ export function MapView({
       {/* Leaflet Canvas */}
       <div
         ref={mapContainerRef}
+        style={
+          {
+            "--map-canvas-bg":
+              resolvedTileKey === "satellite"
+                ? "#0f1722"
+                : resolvedTileKey === "dark"
+                  ? "#141921"
+                  : "#eaeef2",
+          } as CSSProperties
+        }
         onClick={(e) => {
           // The credits link to web pages, which must not replace the app.
           const link = (e.target as Element).closest<HTMLAnchorElement>(".leaflet-control-attribution a");
@@ -1828,6 +1957,10 @@ export function MapView({
                 </Button>
               </>
             )}
+            <div className="h-3.5 w-px bg-line-strong" />
+            <Button size="sm" variant="ghost" onClick={() => setGpxModalOpen(true)}>
+              <FileUp size={13} /> {t("gpx.importBtn")}
+            </Button>
           </div>
 
           {/* Live Director Preview Framing (Aspect Ratio Switcher + Cinematic Camera Toggle) */}
@@ -1980,6 +2113,11 @@ export function MapView({
             <p className="mt-1.5 text-[12.5px] leading-relaxed text-fg-2">
               {t("map.emptyHint")}
             </p>
+            <div className="mt-4 flex justify-center">
+              <Button size="sm" variant="primary" onClick={() => setGpxModalOpen(true)}>
+                <FileUp size={13} /> {t("gpx.importBtn")}
+              </Button>
+            </div>
           </div>
         </div>
       ) : (
@@ -2398,6 +2536,12 @@ export function MapView({
           };
         }}
       />
+      {gpxModalOpen && (
+        <GpxMatchModal
+          onClose={() => setGpxModalOpen(false)}
+          onDone={() => onRefresh?.()}
+        />
+      )}
     </div>
   );
 }

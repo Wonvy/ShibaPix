@@ -108,7 +108,7 @@ impl Core {
         let storages = self.reader.lock().unwrap().list_storages()?;
         let found = storages
             .into_iter()
-            .find(|s| s.enabled && s.kind != StorageKind::R2 && dir.starts_with(comparable(Path::new(&s.root_path))));
+            .find(|s| s.enabled && dir.starts_with(comparable(Path::new(&s.root_path))));
         Ok(found.map(|s| s.id))
     }
 

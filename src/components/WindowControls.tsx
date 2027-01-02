@@ -44,8 +44,8 @@ export function WindowControls() {
       className={cx(
         "fixed right-0 top-0 z-[55] flex h-12",
         overDark
-          ? "text-white/60 before:pointer-events-none before:absolute before:left-0 before:top-1/2 before:h-4 before:w-px before:-translate-y-1/2 before:bg-white/15"
-          : "text-fg-2",
+          ? "text-white/65 before:pointer-events-none before:absolute before:left-0 before:top-1/2 before:h-4 before:w-px before:-translate-y-1/2 before:bg-white/15"
+          : "border-b border-line/45 bg-bg/92 text-fg-2 backdrop-blur-md before:pointer-events-none before:absolute before:left-0 before:top-1/2 before:h-4 before:w-px before:-translate-y-1/2 before:bg-line",
       )}
       style={{ width: WINDOW_CONTROLS_WIDTH }}
       onDoubleClick={(e) => e.stopPropagation()}

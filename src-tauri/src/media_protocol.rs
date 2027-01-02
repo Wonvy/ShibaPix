@@ -27,7 +27,11 @@ pub fn handle_media_request(core: &Arc<Core>, request: Request<Vec<u8>>) -> Resp
             .split('&')
             .find_map(|kv| kv.strip_prefix("size="))
             .unwrap_or("sm");
-        let etag = format!("\"thumb-{size}-{id}\"");
+        let ver = query
+            .split('&')
+            .find_map(|kv| kv.strip_prefix("v="))
+            .unwrap_or("0");
+        let etag = format!("\"thumb-{size}-{id}-{ver}\"");
         if request
             .headers()
             .get(header::IF_NONE_MATCH)
@@ -63,7 +67,9 @@ pub fn handle_media_request(core: &Arc<Core>, request: Request<Vec<u8>>) -> Resp
     let resolved: Result<(std::path::PathBuf, String), String> = match kind {
         "media" => {
             let converted = query.split('&').any(|kv| kv == "converted");
-            core.resolve_media_file_with(id, converted).map_err(|e| e.to_string())
+            let original = query.split('&').any(|kv| kv == "original" || kv == "original=1");
+            core.resolve_media_file_opts(id, converted, original)
+                .map_err(|e| e.to_string())
         }
         "live" => {
             let converted = query.split('&').any(|kv| kv == "converted" || kv.starts_with("converted="));

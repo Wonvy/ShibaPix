@@ -267,9 +267,8 @@ async fn run_storage_transfer(core: &Arc<Core>, job: &Job, control: &Arc<JobCont
             control.report(&core, &id, done as f32 / whole)
         })
     };
-    let cache_dir = core.cache_dir();
     let transfer =
-        shibapix_storage::transfer_media_item(&item, &src_storage, &dst_storage, &cache_dir, progress);
+        shibapix_storage::transfer_media_item(&item, &src_storage, &dst_storage, progress);
     let (dest_rel, dest_abs) = tokio::select! {
         done = transfer => match done {
             Err(shibapix_storage::StorageError::Stopped) => return Ok(None),

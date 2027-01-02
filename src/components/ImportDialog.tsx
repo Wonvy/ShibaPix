@@ -62,7 +62,7 @@ export function ImportDialog({ albums, storages }: { albums: Album[]; storages: 
   };
 
   const plain = albums.filter((a) => !a.rules);
-  const folders = storages.filter((s) => s.enabled && s.kind !== "r2").map((s) => s.root_path);
+  const folders = storages.filter((s) => s.enabled).map((s) => s.root_path);
   if (dir && !folders.includes(dir)) folders.unshift(dir);
   const count = look ? look.photos + look.videos + look.audios : 0;
 

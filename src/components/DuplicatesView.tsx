@@ -135,14 +135,14 @@ export function DuplicatesView({ onRefreshLibrary }: DuplicatesViewProps) {
     <div ref={rootRef} className="min-h-0 flex-1 overflow-y-auto px-6 pb-10 pt-2">
       <PageHeader hint={t("dup.subtitle")}>
         <Select
-          className="w-40"
+          className="w-44"
           value={String(maxHamming)}
           onChange={(e) => setMaxHamming(Number(e.target.value))}
         >
-          <option value="0">Exact Only (SHA-256)</option>
-          <option value="4">Strict (94%+)</option>
-          <option value="6">Balanced (90%+)</option>
-          <option value="10">Loose (84%+)</option>
+          <option value="0">{t("dup.modeExact")}</option>
+          <option value="4">{t("dup.modeStrict")}</option>
+          <option value="6">{t("dup.modeBalanced")}</option>
+          <option value="10">{t("dup.modeLoose")}</option>
         </Select>
         <Button variant="primary" busy={scanning} onClick={() => void runScan(maxHamming)}>
           <ScanSearch size={14} /> {t("dup.scan")}
@@ -152,7 +152,7 @@ export function DuplicatesView({ onRefreshLibrary }: DuplicatesViewProps) {
       {groups.length > 0 && (
         <div className="mb-6 flex min-h-8 flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <Badge>{groups.length} groups</Badge>
+            <Badge>{t("dup.groupsCount", { n: groups.length })}</Badge>
             <span className="tabular text-[13px] font-medium text-fg">
               {t("dup.reclaimable", { size: formatSize(totalReclaimable) })}
             </span>
@@ -271,16 +271,6 @@ export function DuplicatesView({ onRefreshLibrary }: DuplicatesViewProps) {
                         >
                           <Maximize2 size={12} />
                         </button>
-                        <span
-                          className={cx(
-                            "absolute right-2 top-2 flex size-5 items-center justify-center rounded-full border",
-                            checked
-                              ? "border-accent bg-accent text-white"
-                              : "border-white/80 bg-black/35 text-transparent",
-                          )}
-                        >
-                          <Check size={11} strokeWidth={3} />
-                        </span>
                       </div>
                       <div className="p-2.5 text-[12px]">
                         <div className="truncate font-medium text-fg">{item.file_name}</div>

@@ -181,6 +181,13 @@ pub fn write_folder_data(db: &Path, storage_id: &str, out: &Path, app_version: &
     }
     tx.execute(
         &format!(
+            "INSERT INTO f.marks SELECT m.rel_path, 'taken', m.taken_at, e.at FROM edits e {} WHERE e.kind = 'taken'",
+            on("e.a")
+        ),
+        params![storage_id],
+    )?;
+    tx.execute(
+        &format!(
             "INSERT INTO f.places SELECT m.rel_path, m.gps_lat, m.gps_lon, e.at FROM edits e {} WHERE e.kind = 'gps'",
             on("e.a")
         ),
@@ -461,7 +468,7 @@ impl Store {
                 "photo_gone",
                 "DELETE ON media_items",
                 "1".to_string(),
-                "DELETE FROM edits WHERE kind IN ('fav', 'rating', 'gps', 'tag', 'in') AND a = OLD.id;".to_string(),
+                "DELETE FROM edits WHERE kind IN ('fav', 'rating', 'gps', 'tag', 'in', 'taken') AND a = OLD.id;".to_string(),
             ),
             (
                 "face_gone",
@@ -493,6 +500,11 @@ impl Store {
 
     pub(crate) fn note_place(&self, media_id: &str) -> Result<()> {
         self.conn.execute_batch(&touch("gps", &format!("'{}'", media_id.replace('\'', "''")), "''"))?;
+        Ok(())
+    }
+
+    pub(crate) fn note_taken_at(&self, media_id: &str) -> Result<()> {
+        self.conn.execute_batch(&touch("taken", &format!("'{}'", media_id.replace('\'', "''")), "''"))?;
         Ok(())
     }
 
@@ -530,6 +542,7 @@ impl Store {
             let (column, value) = match kind.as_str() {
                 "fav" => ("is_favorite", value.clamp(0, 1)),
                 "rating" => ("rating", value.clamp(0, 5)),
+                "taken" if value > 0 => ("taken_at", value),
                 _ => continue,
             };
             let sql = format!("SELECT {column} FROM media_items WHERE id = ?1");

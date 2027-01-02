@@ -71,7 +71,7 @@ const NOT_A_PET: &str = "";
 /// Screenshots are full of animals nobody owns.
 const WORTH_LOOKING: &str = "m.deleted = 0 AND m.live_of IS NULL AND m.media_type <> 'audio' AND m.pets_scanned = 0
     AND COALESCE(m.category, '') NOT IN ('screenshot', 'chat_screenshot')
-    AND m.storage_id IN (SELECT id FROM storages WHERE enabled = 1 AND kind <> 'r2')";
+    AND m.storage_id IN (SELECT id FROM storages WHERE enabled = 1)";
 
 pub(crate) fn overlap(a: [f32; 4], b: [f32; 4]) -> f32 {
     let side = |i: usize| ((a[i] + a[i + 2]).min(b[i] + b[i + 2]) - a[i].max(b[i])).max(0.0);

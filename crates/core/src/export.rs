@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use shibapix_media::compress::encode_mozjpeg;
 use shibapix_media::thumbs::decode_image_any;
-use shibapix_storage::R2Client;
 use shibapix_storage::files::{Placed, Progress, copy_into, write_into};
 use shibapix_store::{Job, MediaItem};
 
@@ -80,22 +79,25 @@ impl Core {
         let failed = |e: &dyn std::fmt::Display| CoreError::Internal(e.to_string());
         let name = format!("{prefix}{}", item.file_name);
         let modified = u64::try_from(item.taken_at).ok().map(|s| SystemTime::UNIX_EPOCH + Duration::from_secs(s));
-        if item.abs_path.starts_with("r2://") {
-            let storage = self.reader.lock().unwrap().get_storage(&item.storage_id)?;
-            let client = R2Client::from_json(&storage.config).map_err(|e| failed(&e))?;
-            let bytes = tokio::runtime::Handle::current().block_on(client.get_object(&item.rel_path)).map_err(|e| failed(&e))?;
-            return Ok(write_into(&mut &bytes[..], modified, dir, part, &name, go)?);
-        }
         let path = Path::new(&item.abs_path);
+        if item.media_type == "image" {
+            if let Ok(Some(ej)) = self.reader.lock().unwrap().get_media_edit(&item.id) {
+                let ffmpeg = self.custom_ffmpeg_locked(&self.reader.lock().unwrap());
+                if let Ok(edited_path) = self.ensure_edited_image_cached(item, &ej, ffmpeg.as_deref()) {
+                    let stem = name.rsplit_once('.').map_or(name.as_str(), |(stem, _)| stem);
+                    return Ok(copy_into(&edited_path, dir, part, &format!("{stem}.jpg"), go)?);
+                }
+            }
+        }
         if jpeg && item.media_type == "image" && matches!(item.format.as_str(), "heic" | "raw") {
             let ffmpeg = self.custom_ffmpeg_locked(&self.reader.lock().unwrap());
             let picture = {
                 let _slot = self.thumb_cache.acquire_decode_slot();
                 decode_image_any(path, &item.format, &self.cache_dir(), ffmpeg.as_deref()).map_err(|e| failed(&e))?
             };
-            let bytes = encode_mozjpeg(&picture.into_rgb8(), JPEG_QUALITY).map_err(|e| failed(&e))?;
+            let raw_jpeg = encode_mozjpeg(&picture.into_rgb8(), JPEG_QUALITY).map_err(|e| failed(&e))?;
+            let bytes = shibapix_media::edit::preserve_jpeg_metadata(raw_jpeg, path, &item.format);
             let stem = name.rsplit_once('.').map_or(name.as_str(), |(stem, _)| stem);
-            // The picture carries no date of its own any more.
             return Ok(write_into(&mut &bytes[..], modified, dir, part, &format!("{stem}.jpg"), &|_| go(0))?);
         }
         Ok(copy_into(path, dir, part, &name, go)?)

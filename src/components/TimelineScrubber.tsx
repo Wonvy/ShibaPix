@@ -175,14 +175,13 @@ export const TimelineScrubber = memo(function TimelineScrubber({
         />
       ))}
 
-      {/* Year labels layered over the right-edge dot track */}
+      {/* Year labels layered cleanly above the indicator tick so digits are never crossed out */}
       {layout.years.map((yr) => (
         <span
           key={yr.key}
           data-year-row={yr.rowIndex}
           className={cx(
-            "tabular absolute right-[10px] -translate-y-1/2 rounded px-0.5 text-[12px] font-medium leading-none tracking-tight text-fg/90 transition-colors hover:text-accent",
-            "[text-shadow:0_0_8px_var(--bg),0_0_4px_var(--bg),0_1px_2px_var(--bg)]",
+            "tabular absolute right-[10px] z-20 -translate-y-1/2 rounded bg-bg/90 px-1 py-0.5 text-[11.5px] font-medium leading-none tracking-tight text-fg/85 backdrop-blur-[2px] transition-colors hover:text-accent",
           )}
           style={{ top: yr.y }}
         >
@@ -190,7 +189,7 @@ export const TimelineScrubber = memo(function TimelineScrubber({
         </span>
       ))}
 
-      {/* Current scroll-position horizontal accent line + edge pill thumb */}
+      {/* Current scroll-position right-edge accent thumb (never strikes through year digits) */}
       <div
         ref={currentIndicatorRef}
         className={cx(
@@ -199,10 +198,10 @@ export const TimelineScrubber = memo(function TimelineScrubber({
         )}
         style={{ willChange: "transform" }}
       >
-        {/* Thin horizontal coral/accent indicator line */}
-        <div className="absolute right-0 top-0 h-[1.5px] w-14 -translate-y-1/2 bg-accent/85" />
+        {/* Subtle short tick on the far right track */}
+        <div className="absolute right-[2px] top-0 h-[2px] w-2.5 -translate-y-1/2 rounded-full bg-accent/85" />
         {/* Slim vertical edge scrollbar pill */}
-        <div className="absolute right-[2px] top-[2px] h-4 w-[5px] rounded-full bg-fg-3/65" />
+        <div className="absolute right-[2px] top-0 h-4 w-[4px] -translate-y-1/2 rounded-full bg-accent/80 shadow-xs" />
       </div>
 
       {/* Hover / Active Scrub Indicator: floating `YYYY / MM` pill + extended accent pointer line */}

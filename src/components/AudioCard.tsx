@@ -1,58 +1,41 @@
 import {
   AudioLines,
+  Check,
+  Copy,
+  FileText,
   FolderOpen,
+  Mic,
   Pause,
   Play,
+  RefreshCw,
   RotateCcw,
   RotateCw,
   Volume2,
   VolumeX,
+  X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import { type GridItem, type MediaItem, mediaUrl } from "../lib/api";
+import { useEffect, useState } from "react";
+import { api, type GridItem, type MediaItem, mediaUrl } from "../lib/api";
+import { useAudioPlayback } from "../lib/audioPlayback";
 import { useT } from "../lib/i18n";
 import { formatDuration, formatSize, revealInDir } from "../lib/platform";
+import { useActivityStore, useUi } from "../lib/store";
+import {
+  activeCueIndex,
+  formatCueClock,
+  stripFileExt,
+} from "../lib/transcriptFormat";
+import { AudioWaveform } from "./AudioWaveform";
+import { toast } from "./Toast";
 import { Button, cx, IconButton, Spinner } from "./ui";
 
 const SPEEDS = [0.75, 1, 1.25, 1.5, 2] as const;
 
-/** Deterministic pseudo-random bar heights in [0.18, 1.0] seeded from the media ID. */
-function makeBars(seed: string, count: number): number[] {
-  let h = 2166136261;
-  for (let i = 0; i < seed.length; i++) {
-    h ^= seed.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  const out: number[] = [];
-  for (let i = 0; i < count; i++) {
-    h ^= h << 13;
-    h ^= h >>> 17;
-    h ^= h << 5;
-    const raw = ((h >>> 0) % 1000) / 1000;
-    // Gentle bell envelope so waveform looks organic rather than flat noise.
-    const pos = count > 1 ? i / (count - 1) : 0.5;
-    const env = 0.55 + 0.45 * Math.sin(pos * Math.PI);
-    out.push(Math.max(0.18, Math.min(1, (0.24 + raw * 0.76) * env)));
-  }
-  return out;
-}
-
-function stripExt(name: string): string {
-  const dot = name.lastIndexOf(".");
-  return dot > 0 ? name.slice(0, dot) : name;
-}
-
-function formatClock(sec: number): string {
-  if (!Number.isFinite(sec) || sec < 0) return "0:00";
-  const total = Math.floor(sec);
-  const h = Math.floor(total / 3600);
-  const m = Math.floor((total % 3600) / 60);
-  const s = total % 60;
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
-}
-
-/** Theme-aware visual tile for audio / voice recording files in galleries, trash, duplicates, and map strips. */
+/**
+ * Theme-aware visual tile for audio / voice recording files (used in Duplicates, Trash, and strips).
+ * Includes a direct Play/Pause button on non-micro cards so audio can be played immediately
+ * without opening a preview or pressing Space.
+ */
 export function AudioTile({
   id,
   fileName,
@@ -68,8 +51,11 @@ export function AudioTile({
   micro?: boolean;
   className?: string;
 }) {
-  const bars = useMemo(() => makeBars(id, compact ? 9 : 15), [id, compact]);
-  const title = stripExt(fileName);
+  const t = useT();
+  const isPlaying = useAudioPlayback((s) => s.activeId === id && s.playing);
+  const isLoading = useAudioPlayback((s) => s.activeId === id && s.loading);
+  const togglePlay = useAudioPlayback((s) => s.toggle);
+  const title = stripFileExt(fileName);
 
   if (micro) {
     return (
@@ -93,9 +79,28 @@ export function AudioTile({
           className,
         )}
       >
-        <div className="flex size-8 items-center justify-center rounded-full bg-accent-soft text-accent">
-          <AudioLines size={16} strokeWidth={1.9} />
-        </div>
+        <button
+          type="button"
+          aria-label={t(isPlaying ? "slideshow.pause" : "slideshow.play")}
+          onClick={(e) => {
+            e.stopPropagation();
+            togglePlay({ id, file_name: fileName });
+          }}
+          className={cx(
+            "flex size-8 items-center justify-center rounded-full transition",
+            isPlaying
+              ? "bg-accent text-white shadow-sm"
+              : "bg-accent-soft text-accent hover:bg-accent hover:text-white",
+          )}
+        >
+          {isLoading ? (
+            <Spinner size={14} />
+          ) : isPlaying ? (
+            <Pause size={14} fill="currentColor" />
+          ) : (
+            <Play size={14} fill="currentColor" className="translate-x-[1px]" />
+          )}
+        </button>
         <div className="w-full truncate text-[10.5px] font-medium text-fg-2">{title}</div>
       </div>
     );
@@ -104,27 +109,32 @@ export function AudioTile({
   return (
     <div
       className={cx(
-        "relative flex size-full flex-col items-center justify-center overflow-hidden bg-gradient-to-br from-accent/12 via-surface to-panel px-3 pb-7 pt-5 text-center ring-1 ring-inset ring-line",
+        "relative flex size-full flex-col items-center justify-center gap-2 overflow-hidden bg-gradient-to-br from-accent/10 via-surface to-panel px-3 pb-7 pt-5 text-center ring-1 ring-inset ring-line",
         className,
       )}
     >
-      {/* Subtle decorative waveform silhouette */}
-      <div
-        aria-hidden
-        className="pointer-events-none mb-2.5 flex h-7 items-center justify-center gap-[3px]"
+      <button
+        type="button"
+        aria-label={t(isPlaying ? "slideshow.pause" : "slideshow.play")}
+        onClick={(e) => {
+          e.stopPropagation();
+          togglePlay({ id, file_name: fileName });
+        }}
+        className={cx(
+          "flex size-10 shrink-0 items-center justify-center rounded-full transition",
+          isPlaying
+            ? "bg-accent text-white shadow-sm"
+            : "bg-accent-soft text-accent hover:bg-accent hover:text-white",
+        )}
       >
-        {bars.map((v, i) => (
-          <span
-            key={i}
-            className="w-[3px] rounded-full bg-accent/35 transition-colors group-hover:bg-accent/55"
-            style={{ height: `${Math.round(v * 26)}px` }}
-          />
-        ))}
-      </div>
-
-      <div className="mb-1.5 flex size-9 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent">
-        <AudioLines size={18} strokeWidth={1.9} />
-      </div>
+        {isLoading ? (
+          <Spinner size={16} />
+        ) : isPlaying ? (
+          <Pause size={17} fill="currentColor" />
+        ) : (
+          <Play size={17} fill="currentColor" className="translate-x-[1px]" />
+        )}
+      </button>
 
       <div
         title={fileName}
@@ -133,9 +143,7 @@ export function AudioTile({
         {title}
       </div>
 
-      {format && (
-        <span className="sr-only">{format.toUpperCase()}</span>
-      )}
+      {format && <span className="sr-only">{format.toUpperCase()}</span>}
     </div>
   );
 }
@@ -149,7 +157,7 @@ export function AudioFilmstripThumb() {
   );
 }
 
-/** Focused audio / voice recording player for Lightbox and Slideshow. */
+/** Focused audio / voice recording player for Lightbox and Slideshow, with synced speech transcript. */
 export function AudioPlayer({
   item,
   detail,
@@ -164,6 +172,10 @@ export function AudioPlayer({
   onEnded?: () => void;
 }) {
   const t = useT();
+  const openSettings = useUi((s) => s.openSettings);
+  const openLightbox = useUi((s) => s.openLightbox);
+  const transcript = useActivityStore((s) => s.audioTranscripts[item.id]);
+
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(() => (item.duration_ms ? item.duration_ms / 1000 : 0));
@@ -173,9 +185,33 @@ export function AudioPlayer({
   const [useConverted, setUseConverted] = useState(false);
   const [loadingAudio, setLoadingAudio] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [copied, setCopied] = useState(false);
 
-  const bars = useMemo(() => makeBars(item.id, 36), [item.id]);
   const speed = SPEEDS[speedIdx] ?? 1;
+
+  // Pause any inline card audio when the focused player opens.
+  useEffect(() => {
+    useAudioPlayback.getState().pause();
+  }, [item.id]);
+
+  // Fetch saved transcript if not already in store.
+  useEffect(() => {
+    let alive = true;
+    void api
+      .getAudioTranscript(item.id)
+      .then((res) => {
+        if (!alive) return;
+        if (res.state !== "idle") {
+          useActivityStore.setState((s) => ({
+            audioTranscripts: { ...s.audioTranscripts, [item.id]: res },
+          }));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [item.id]);
 
   useEffect(() => {
     setPlaying(false);
@@ -224,12 +260,47 @@ export function AudioPlayer({
     seekTo(el.currentTime + delta);
   };
 
+  const startTranscribe = async (force: boolean) => {
+    try {
+      const res = await api.transcribeAudio(item.id, force);
+      useActivityStore.setState((s) => ({
+        audioTranscripts: { ...s.audioTranscripts, [item.id]: res },
+      }));
+    } catch (err) {
+      const msg = String(err);
+      if (msg.includes("SPEECH_MODEL_MISSING")) {
+        toast(t("speech.needModelToast"));
+        openLightbox(null);
+        openSettings(true, "speech");
+      } else {
+        toast(msg, "error");
+      }
+    }
+  };
+
+  const stopTranscribe = async () => {
+    try {
+      await api.stopTranscribeAudio(item.id);
+      const fresh = await api.getAudioTranscript(item.id);
+      useActivityStore.setState((s) => ({
+        audioTranscripts: { ...s.audioTranscripts, [item.id]: fresh },
+      }));
+    } catch (err) {
+      toast(String(err), "error");
+    }
+  };
+
   const progress = duration > 0 ? Math.max(0, Math.min(1, currentTime / duration)) : 0;
   const src = mediaUrl(item.id, useConverted);
 
+  const isRecognizing = transcript?.state === "loading" || transcript?.state === "running";
+  const hasTranscript = transcript?.state === "done";
+  const textContent = transcript?.full_text?.trim() ?? "";
+  const activeIdx = transcript?.cues ? activeCueIndex(transcript.cues, currentTime) : -1;
+
   return (
     <div
-      className="flex w-full max-w-[480px] flex-col items-center rounded-2xl border border-white/10 bg-white/[0.06] p-7 text-white shadow-2xl backdrop-blur-xl"
+      className="flex max-h-[78vh] w-full max-w-[540px] flex-col items-center overflow-hidden rounded-2xl border border-white/10 bg-white/[0.06] p-6 text-white shadow-2xl backdrop-blur-xl"
       onClick={(e) => e.stopPropagation()}
     >
       <audio
@@ -270,8 +341,8 @@ export function AudioPlayer({
       />
 
       {/* Emblem */}
-      <div className="mb-4 flex size-16 items-center justify-center rounded-2xl bg-accent/20 text-accent ring-1 ring-accent/30">
-        <AudioLines size={30} strokeWidth={1.8} className={cx(playing && "animate-pulse")} />
+      <div className="mb-3 flex size-14 shrink-0 items-center justify-center rounded-2xl bg-accent/20 text-accent ring-1 ring-accent/30">
+        <AudioLines size={28} strokeWidth={1.8} className={cx(playing && "animate-pulse")} />
       </div>
 
       {/* File Name & Metadata */}
@@ -290,68 +361,36 @@ export function AudioPlayer({
         </div>
       </div>
 
-      {/* Interactive Waveform Scrubber */}
-      <div
-        role="slider"
-        tabIndex={0}
-        aria-label={t("audio.seek")}
-        aria-valuemin={0}
-        aria-valuemax={Math.round(duration)}
-        aria-valuenow={Math.round(currentTime)}
-        onClick={(e) => {
-          if (duration <= 0) return;
-          const rect = e.currentTarget.getBoundingClientRect();
-          const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-          seekTo(ratio * duration);
-        }}
-        className="mt-6 flex h-14 w-full cursor-pointer items-center gap-[3px] px-1"
-      >
-        {bars.map((v, i) => {
-          const barPos = (i + 0.5) / bars.length;
-          const active = barPos <= progress;
-          return (
-            <span
-              key={i}
-              className={cx(
-                "flex-1 rounded-full transition-colors duration-150",
-                active ? "bg-accent" : "bg-white/20 hover:bg-white/35",
-              )}
-              style={{ height: `${Math.round(v * 48)}px` }}
-            />
-          );
-        })}
-      </div>
-
-      {/* Fine Scrubber + Timestamps */}
-      <div className="mt-2 w-full">
-        <input
-          type="range"
-          min={0}
-          max={Math.max(duration, 0.01)}
-          step={0.1}
-          value={Math.min(currentTime, Math.max(duration, 0.01))}
+      {/* Real Studio Audio Waveform Scrubber */}
+      <div className="mt-5 w-full shrink-0">
+        <AudioWaveform
+          id={item.id}
+          progress={progress}
+          duration={duration}
+          active
+          dark
+          height={48}
           disabled={failed || duration <= 0}
-          onChange={(e) => seekTo(Number(e.target.value))}
-          onPointerUp={(e) => e.currentTarget.blur()}
-          style={{ "--fill": `${progress * 100}%` } as React.CSSProperties}
-          className="slider"
-          aria-label={t("audio.seek")}
+          ariaLabel={t("audio.seek")}
+          onSeek={(ratio) => {
+            if (duration > 0) seekTo(ratio * duration);
+          }}
         />
-        <div className="tabular mt-0.5 flex items-center justify-between text-[11.5px] text-white/60">
-          <span>{formatClock(currentTime)}</span>
-          <span>{duration > 0 ? formatClock(duration) : "--:--"}</span>
+        <div className="tabular mt-1.5 flex items-center justify-between text-[11.5px] text-white/60">
+          <span>{formatCueClock(currentTime)}</span>
+          <span>{duration > 0 ? formatCueClock(duration) : "--:--"}</span>
         </div>
       </div>
 
       {/* Status / Error Fallback */}
       {loadingAudio && useConverted && !failed && (
-        <div className="mt-3 flex items-center gap-2 text-[12px] text-white/70">
+        <div className="mt-2.5 flex items-center gap-2 text-[12px] text-white/70">
           <Spinner size={13} />
           <span>{t("audio.converting")}</span>
         </div>
       )}
       {failed && (
-        <div className="mt-3 flex flex-col items-center gap-2 rounded-xl bg-white/[0.06] px-4 py-3 text-center text-[12px] text-white/75">
+        <div className="mt-2.5 flex flex-col items-center gap-2 rounded-xl bg-white/[0.06] px-4 py-3 text-center text-[12px] text-white/75">
           <span>{t("audio.cannotPlay")}</span>
           {detail?.abs_path && (
             <Button size="sm" onClick={() => void revealInDir(detail.abs_path)}>
@@ -362,7 +401,7 @@ export function AudioPlayer({
       )}
 
       {/* Transport Controls */}
-      <div className="mt-5 flex w-full items-center justify-between gap-2">
+      <div className="mt-4 flex w-full shrink-0 items-center justify-between gap-2">
         <button
           type="button"
           title={t("audio.speed")}
@@ -430,6 +469,110 @@ export function AudioPlayer({
             className="slider w-16"
             aria-label={t("audio.volume")}
           />
+        </div>
+      </div>
+
+      {/* Synced Speech Recognition Transcript Section */}
+      <div className="mt-5 flex min-h-0 w-full flex-1 flex-col rounded-xl border border-white/10 bg-black/25 p-3">
+        <div className="mb-2 flex shrink-0 items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 text-[11.5px] font-medium text-white/80">
+            <FileText size={12.5} className="text-accent" />
+            <span>{t("audio.transcriptTitle")}</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {textContent && (
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard.writeText(textContent).then(
+                    () => {
+                      setCopied(true);
+                      toast(t("audio.textCopied"));
+                      setTimeout(() => setCopied(false), 1600);
+                    },
+                    (err) => toast(String(err), "error"),
+                  );
+                }}
+                className="inline-flex h-6 items-center gap-1 rounded-md bg-white/10 px-2 text-[11px] text-white/80 transition hover:bg-white/20 hover:text-white"
+              >
+                {copied ? <Check size={11} /> : <Copy size={11} />}
+                <span>{copied ? t("audio.copiedShort") : t("audio.copyText")}</span>
+              </button>
+            )}
+            {isRecognizing ? (
+              <div className="inline-flex h-6 items-center gap-1.5 rounded-md bg-accent/25 px-2 text-[11px] text-white">
+                <Spinner size={10} />
+                <span className="tabular">
+                  {transcript?.state === "loading"
+                    ? t("audio.loadingModel")
+                    : `${Math.round((transcript?.progress ?? 0) * 100)}%`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void stopTranscribe()}
+                  className="ml-0.5 text-white/75 hover:text-white"
+                >
+                  <X size={11} />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void startTranscribe(Boolean(hasTranscript))}
+                className="inline-flex h-6 items-center gap-1 rounded-md bg-white/10 px-2 text-[11px] font-medium text-white/90 transition hover:bg-white/20"
+              >
+                {hasTranscript ? <RefreshCw size={11} /> : <Mic size={11} />}
+                <span>{hasTranscript ? t("audio.retranscribeShort") : t("audio.transcribe")}</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="min-h-0 flex-1 overflow-y-auto pr-1 text-[12.5px] leading-relaxed">
+          {transcript?.state === "failed" ? (
+            <p className="text-[12px] text-red-300">
+              {t("audio.transcribeFailed")}
+              {transcript.error ? `: ${transcript.error}` : ""}
+            </p>
+          ) : transcript?.cues && transcript.cues.length > 0 ? (
+            <div className="space-y-1">
+              {transcript.cues.map((cue, idx) => (
+                <div
+                  key={`${cue.start}-${idx}`}
+                  onClick={() => {
+                    seekTo(cue.start);
+                    const el = audioRef.current;
+                    if (el?.paused) void el.play().catch(() => {});
+                  }}
+                  className={cx(
+                    "flex cursor-pointer items-baseline gap-2 rounded-lg px-2 py-1 transition-colors",
+                    idx === activeIdx
+                      ? "bg-accent/30 text-white"
+                      : "text-white/75 hover:bg-white/10 hover:text-white",
+                  )}
+                >
+                  <span className="tabular shrink-0 font-mono text-[10.5px] text-white/45">
+                    {formatCueClock(cue.start)}
+                  </span>
+                  <span className="select-text cursor-text">{cue.text}</span>
+                </div>
+              ))}
+            </div>
+          ) : textContent ? (
+            <p className="select-text cursor-text whitespace-pre-wrap text-white/85">
+              {textContent}
+            </p>
+          ) : isRecognizing ? (
+            <p className="text-white/55">
+              {transcript?.state === "loading"
+                ? t("audio.loadingModelHint")
+                : t("audio.recognizingHint")}
+            </p>
+          ) : hasTranscript ? (
+            <p className="italic text-white/50">{t("audio.noSpeech")}</p>
+          ) : (
+            <p className="text-white/45">{t("audio.transcribeEmptyHint")}</p>
+          )}
         </div>
       </div>
     </div>
