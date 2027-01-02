@@ -49,6 +49,7 @@ import { dayStart, dayValue, type TextDensityPreset, textPresetOf, textPresetPat
 import { type Memory, onThisDay } from "../lib/memories";
 import { dragOut, formatDuration, formatSize, revealInDir } from "../lib/platform";
 import { formatYearMonth, type MonthAnchor } from "../lib/timelineScrubber";
+import { MarqueeOverlay, useMarqueeSelect } from "./MarqueeOverlay";
 import { toast } from "./Toast";
 import { AudioTile } from "./AudioCard";
 import { clampGridSize, type GridFit, stepGridSize, useUi } from "../lib/store";
@@ -172,14 +173,42 @@ export const TimelineView = memo(function TimelineView({
   const zoomHudTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const zoomAnchorRef = useRef<{ ratio: number; pointerY: number } | null>(null);
   const wheelAccumRef = useRef(0);
-  const [marquee, setMarquee] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
-  const marqueeRef = useRef<{
-    startX: number;
-    startY: number;
-    active: boolean;
-    baseSelected: Set<string>;
-  } | null>(null);
-  const suppressClickRef = useRef(false);
+  const [modifierHeld, setModifierHeld] = useState(false);
+
+  useEffect(() => {
+    const sync = (e: KeyboardEvent) => {
+      const held = e.ctrlKey || e.metaKey || e.shiftKey || e.altKey;
+      setModifierHeld((prev) => (prev === held ? prev : held));
+    };
+    const clear = () => setModifierHeld(false);
+    window.addEventListener("keydown", sync);
+    window.addEventListener("keyup", sync);
+    window.addEventListener("blur", clear);
+    return () => {
+      window.removeEventListener("keydown", sync);
+      window.removeEventListener("keyup", sync);
+      window.removeEventListener("blur", clear);
+    };
+  }, []);
+
+  const { marquee, onPointerDown: onMarqueeDown, suppressClickRef } = useMarqueeSelect({
+    scrollRef,
+    itemAttr: "data-media-id",
+    getSelected: () => useUi.getState().selectedIds,
+    onChangeSelection: setSelectedIds,
+    shouldStart: (e) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return false;
+      if (target.closest("button, a, [data-marquee-ignore]")) return false;
+      const tileEl = target.closest<HTMLElement>("[data-media-id]");
+      if (!tileEl) return true;
+      if (quickSelect || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
+      // Allow native OS file drag-out from already-selected tiles when no modifier is held;
+      // dragging from any unselected tile starts a marquee selection box immediately.
+      const id = tileEl.dataset.mediaId;
+      return !id || !useUi.getState().selectedIds.includes(id);
+    },
+  });
 
   const gap = gridGapForSize(gridSize);
   const masonryOverscan = gridSize < 96 ? 320 : 640;
@@ -833,71 +862,7 @@ export const TimelineView = memo(function TimelineView({
           showScrubber ? "no-scrollbar pl-6 pr-16" : "px-6",
           quickSelect && "select-none",
         )}
-        onPointerDown={(e) => {
-          if (e.button !== 0) return;
-          if ((e.target as HTMLElement).closest("button")) return;
-          // Drag-box marquee selection works anywhere when Quick Select is on, or on empty space otherwise.
-          const onTile = Boolean((e.target as HTMLElement).closest("[data-media-id]"));
-          if (!quickSelect && onTile) return;
-          const el = scrollRef.current;
-          if (!el) return;
-          const rect = el.getBoundingClientRect();
-          const startX = e.clientX - rect.left + el.scrollLeft;
-          const startY = e.clientY - rect.top + el.scrollTop;
-          const keepBase = e.shiftKey || e.ctrlKey || e.metaKey;
-          marqueeRef.current = {
-            startX,
-            startY,
-            active: false,
-            baseSelected: keepBase ? new Set(useUi.getState().selectedIds) : new Set(),
-          };
-          el.setPointerCapture(e.pointerId);
-        }}
-        onPointerMove={(e) => {
-          const m = marqueeRef.current;
-          const el = scrollRef.current;
-          if (!m || !el) return;
-          const rect = el.getBoundingClientRect();
-          const curX = e.clientX - rect.left + el.scrollLeft;
-          const curY = e.clientY - rect.top + el.scrollTop;
-          if (!m.active && Math.hypot(curX - m.startX, curY - m.startY) < 6) return;
-          m.active = true;
-          const box = {
-            left: Math.min(m.startX, curX),
-            top: Math.min(m.startY, curY),
-            width: Math.abs(curX - m.startX),
-            height: Math.abs(curY - m.startY),
-          };
-          setMarquee(box);
-
-          // Select every visible tile overlapping the marquee rectangle in viewport coordinates.
-          const vLeft = Math.min(m.startX, curX) - el.scrollLeft + rect.left;
-          const vRight = Math.max(m.startX, curX) - el.scrollLeft + rect.left;
-          const vTop = Math.min(m.startY, curY) - el.scrollTop + rect.top;
-          const vBottom = Math.max(m.startY, curY) - el.scrollTop + rect.top;
-          const next = new Set(m.baseSelected);
-          el.querySelectorAll<HTMLElement>("[data-media-id]").forEach((node) => {
-            const r = node.getBoundingClientRect();
-            const hits = r.right >= vLeft && r.left <= vRight && r.bottom >= vTop && r.top <= vBottom;
-            if (hits && node.dataset.mediaId) next.add(node.dataset.mediaId);
-          });
-          setSelectedIds([...next]);
-        }}
-        onPointerUp={() => {
-          const m = marqueeRef.current;
-          marqueeRef.current = null;
-          setMarquee(null);
-          if (m?.active) {
-            suppressClickRef.current = true;
-            setTimeout(() => {
-              suppressClickRef.current = false;
-            }, 0);
-          }
-        }}
-        onPointerCancel={() => {
-          marqueeRef.current = null;
-          setMarquee(null);
-        }}
+        onPointerDown={onMarqueeDown}
         onContextMenu={(e) => {
           // One menu for the whole grid; a menu per photo makes scrolling through thousands heavy.
           const id = (e.target as HTMLElement).closest<HTMLElement>("[data-media-id]")?.dataset.mediaId;
@@ -906,7 +871,7 @@ export const TimelineView = memo(function TimelineView({
           else e.preventDefault();
         }}
         onDragStart={(e) => {
-          if (quickSelect) {
+          if (quickSelect || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) {
             e.preventDefault();
             return;
           }
@@ -1004,7 +969,7 @@ export const TimelineView = memo(function TimelineView({
                       y={c.y}
                       selected={selectedSet.has(c.item.id)}
                       showCheckbox={inQuickSelect}
-                      canDragOut={!quickSelect}
+                      canDragOut={!quickSelect && !modifierHeld && selectedSet.has(c.item.id)}
                       sharp={gridSize > 250 && !virtualizer.isScrolling}
                       fit={gridFit}
                       showTextBadge={showTextTools || sort === "text_desc"}
@@ -1037,7 +1002,7 @@ export const TimelineView = memo(function TimelineView({
                     height={height}
                     selected={selectedSet.has(item.id)}
                     showCheckbox={inQuickSelect}
-                    canDragOut={!quickSelect}
+                    canDragOut={!quickSelect && !modifierHeld && selectedSet.has(item.id)}
                     sharp={gridSize > 250 && !virtualizer.isScrolling}
                     fit={gridFit}
                     showTextBadge={showTextTools || sort === "text_desc"}
@@ -1048,17 +1013,7 @@ export const TimelineView = memo(function TimelineView({
             );
           })}
         </div>
-        {marquee && (
-          <div
-            className="pointer-events-none absolute z-30 rounded border border-accent bg-accent/15"
-            style={{
-              left: marquee.left,
-              top: marquee.top,
-              width: marquee.width,
-              height: marquee.height,
-            }}
-          />
-        )}
+        <MarqueeOverlay box={marquee} />
       </div>
       </ContextMenu>
 

@@ -13,14 +13,31 @@ pub const LIVE_CLIP: i64 = 1;
 pub const LIVE_EMBEDDED: i64 = 2;
 
 /// Longer ones are videos somebody shot with a camera that numbers photos and videos alike.
-const MAX_CLIP_MS: i64 = 6_000;
-/// Used where the length is not known.
-const MAX_CLIP_BYTES: i64 = 12 * 1024 * 1024;
+const MAX_CLIP_MS: i64 = 8_000;
+/// Used where the length is not known (covers high-bitrate 4K/HDR iPhone Live Photos).
+const MAX_CLIP_BYTES: i64 = 30 * 1024 * 1024;
 
 fn split_name(rel_path: &str) -> (String, String) {
     let lower = rel_path.to_lowercase();
     let (stem, ext) = lower.rsplit_once('.').unwrap_or((&lower, ""));
     (stem.strip_suffix("_hevc").unwrap_or(stem).to_string(), ext.to_string())
+}
+
+/// iOS edited Live Photos are exported as `IMG_E1234.HEIC` while the original clip may still be
+/// named `IMG_1234.MOV`. Map `dir/img_e1234` -> `dir/img_1234` for fallback pairing.
+fn edited_fallback_stem(stem: &str) -> Option<String> {
+    let (dir, base) = match stem.rsplit_once('/') {
+        Some((d, b)) => (Some(d), b),
+        None => (None, stem),
+    };
+    let digits = base.strip_prefix("img_e")?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(match dir {
+        Some(d) => format!("{d}/img_{digits}"),
+        None => format!("img_{digits}"),
+    })
 }
 
 impl Store {
@@ -63,11 +80,24 @@ impl Store {
             .collect();
         photos.sort_by_key(|(_, _, not_heic)| *not_heic);
 
+        // Pass 1: exact stem matches (`IMG_1234.HEIC` <-> `IMG_1234.MOV`, `IMG_E1234` <-> `IMG_E1234`).
+        let mut matched_clip: Vec<Option<&Row>> = Vec::with_capacity(photos.len());
+        for (_, stem, _) in &photos {
+            matched_clip.push(clips.remove(stem));
+        }
+        // Pass 2: fallback for iOS edited Live Photos (`IMG_E1234.HEIC` <-> unclaimed `IMG_1234.MOV`).
+        for (idx, (_, stem, _)) in photos.iter().enumerate() {
+            if matched_clip[idx].is_none() {
+                if let Some(orig_stem) = edited_fallback_stem(stem) {
+                    matched_clip[idx] = clips.remove(&orig_stem);
+                }
+            }
+        }
+
         let mut photo_of: HashMap<&str, &str> = HashMap::new();
         let tx = self.conn.unchecked_transaction()?;
         let mut changed = false;
-        for (photo, stem, _) in &photos {
-            let clip = clips.remove(stem);
+        for ((photo, _, _), clip) in photos.iter().zip(matched_clip) {
             if let Some(clip) = clip {
                 photo_of.insert(&clip.id, &photo.id);
             }
@@ -164,5 +194,32 @@ mod tests {
         s.mark_media_deleted(&["a/IMG_1.HEIC".into(), "a/IMG_1.jpg".into()]).unwrap();
         assert!(s.pair_live_photos(&sid).unwrap());
         assert!(shown(&s).contains(&"a/img_1.MOV".to_string()));
+    }
+
+    #[test]
+    fn pairs_edited_ios_live_photos_and_large_hdr_clips() {
+        let s = Store::open_in_memory().unwrap();
+        let storage = NewStorage { name: "n".into(), kind: StorageKind::Local, root_path: "/r".into(), config: serde_json::json!({}) };
+        let sid = s.add_storage(storage).unwrap().id;
+        let mb = 1024 * 1024;
+        let file = |rel: &str, video: bool, fmt: &'static str, size: i64| FoundFile {
+            id: rel.into(),
+            rel_path: rel.into(),
+            abs_path: format!("/r/{rel}"),
+            file_name: rel.into(),
+            media_type: if video { "video" } else { "image" },
+            format: fmt,
+            mime_type: "x/y",
+            size_bytes: size,
+            modified_at: 5,
+        };
+        let files = [
+            file("trip/IMG_E4201.HEIC", false, "heic", 3 * mb),
+            file("trip/IMG_4201.MOV", true, "mov", 18 * mb),
+        ];
+        s.index_files(&sid, &files, 1).unwrap();
+        assert!(s.pair_live_photos(&sid).unwrap());
+        assert_eq!(s.live_kind("trip/IMG_E4201.HEIC").unwrap(), LIVE_CLIP);
+        assert_eq!(s.live_clips(&["trip/IMG_E4201.HEIC".into()]).unwrap()[0].1.id, "trip/IMG_4201.MOV");
     }
 }

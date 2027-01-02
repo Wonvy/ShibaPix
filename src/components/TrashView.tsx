@@ -6,6 +6,7 @@ import { useT } from "../lib/i18n";
 import { formatDuration, formatSize, hasInsetTitlebar, hasWindowControls, WINDOW_CONTROLS_WIDTH } from "../lib/platform";
 import { useUi } from "../lib/store";
 import { AudioTile } from "./AudioCard";
+import { MarqueeOverlay, useMarqueeSelect } from "./MarqueeOverlay";
 import { toast } from "./Toast";
 import { Button, cx, EmptyState, isPageShortcut, Modal, PageHeader, Select, Tip } from "./ui";
 
@@ -17,12 +18,27 @@ export function TrashView({ onRefreshLibrary }: { onRefreshLibrary: () => void }
   const t = useT();
   const [status, setStatus] = useState<TrashStatus | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
   const [preview, setPreview] = useState<TrashItem | null>(null);
   const [confirming, setConfirming] = useState<"selected" | "all" | null>(null);
   const [busy, setBusy] = useState(false);
   const [width, setWidth] = useState(1000);
   const scrollRef = useRef<HTMLDivElement>(null);
   const lastClicked = useRef(-1);
+
+  const { marquee, onPointerDown: onMarqueeDown } = useMarqueeSelect({
+    scrollRef,
+    itemAttr: "data-trash-id",
+    getSelected: () => [...selectedRef.current],
+    onChangeSelection: (ids) => setSelected(new Set(ids)),
+    shouldStart: (e) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return false;
+      if (target.closest("[data-trash-id]")) return true;
+      return !target.closest("button, a, select");
+    },
+  });
 
   const load = useCallback(async (look: boolean) => {
     try {
@@ -199,7 +215,12 @@ export function TrashView({ onRefreshLibrary }: { onRefreshLibrary: () => void }
         )}
       </div>
 
-      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto pb-8">
+      <div
+        ref={scrollRef}
+        onPointerDown={onMarqueeDown}
+        className="relative min-h-0 flex-1 overflow-y-auto pb-8"
+      >
+        <MarqueeOverlay box={marquee} />
         {status && items.length === 0 ? (
           <EmptyState icon={<Trash2 size={28} />} title={t("trash.none")} hint={t("trash.noneHint")} />
         ) : (

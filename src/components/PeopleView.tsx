@@ -31,6 +31,7 @@ import {
 import { useT } from "../lib/i18n";
 import { formatSize, pickFile } from "../lib/platform";
 import { useActivityStore } from "../lib/store";
+import { MarqueeOverlay, useMarqueeSelect } from "./MarqueeOverlay";
 import { toast } from "./Toast";
 import {
   Badge,
@@ -526,6 +527,25 @@ export function PeopleView({
   };
 
   const inBatchBar = selectMode || selectedPersonIds.length > 0;
+  const peopleScrollRef = useRef<HTMLDivElement>(null);
+  const selectedPersonRef = useRef(selectedPersonIds);
+  selectedPersonRef.current = selectedPersonIds;
+
+  const { marquee: peopleMarquee, onPointerDown: onPeopleMarqueeDown } = useMarqueeSelect({
+    scrollRef: peopleScrollRef,
+    itemAttr: "data-person-id",
+    getSelected: () => selectedPersonRef.current,
+    onChangeSelection: setSelectedPersonIds,
+    shouldStart: (e) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return false;
+      if (target.closest("[data-marquee-ignore], button, a, [role=radiogroup]")) return false;
+      const onPerson = Boolean(target.closest("[data-person-id]"));
+      if (!onPerson) return true;
+      return selectMode || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey;
+    },
+  });
+
   const draggingPerson = dragUi?.active ? persons.find((p) => p.id === dragUi.sourceId) : null;
 
   const renderPersonCard = (person: Person) => {
@@ -550,6 +570,7 @@ export function PeopleView({
         onPointerDown={(e) => {
           if (e.button !== 0) return;
           if ((e.target as HTMLElement).closest("button")) return;
+          if (selectMode || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
           dragRef.current = {
             sourceId: person.id,
             startX: e.clientX,
@@ -692,7 +713,12 @@ export function PeopleView({
   );
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-10 pt-2">
+    <div
+      ref={peopleScrollRef}
+      onPointerDown={onPeopleMarqueeDown}
+      className="relative min-h-0 flex-1 overflow-y-auto px-6 pb-10 pt-2"
+    >
+      <MarqueeOverlay box={peopleMarquee} />
       {/* Header */}
       <PageHeader hint={t("people.subtitle")}>
         {tab === "active" && (
@@ -949,7 +975,10 @@ export function PeopleView({
 
       {/* Sticky Multi-Select Batch Action Toolbar */}
       {inBatchBar && (
-        <div className="sticky top-0 z-20 mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-surface/95 px-3.5 py-2.5 shadow-sm backdrop-blur">
+        <div
+          data-marquee-ignore
+          className="sticky top-0 z-20 mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-surface/95 px-3.5 py-2.5 shadow-sm backdrop-blur"
+        >
           <div className="flex items-center gap-2">
             <span className="tabular text-[12.5px] font-semibold text-fg">
               {t("people.selectedCount", { n: selectedPersonIds.length })}

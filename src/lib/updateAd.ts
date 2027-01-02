@@ -7,7 +7,7 @@ export interface UpdateAdSlotConfig {
   title?: string;
 }
 
-export const UPDATE_AD_CONTACT_EMAIL = "iamwonvy@sohu.com";
+export const UPDATE_AD_CONTACT_WECHAT = "ShibaPPT";
 
 /**
  * Update dialog 16:9 ad slot configuration (default empty).

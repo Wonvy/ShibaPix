@@ -421,8 +421,51 @@
 .slide-in {
   animation: slide-in 700ms ease-out;
 }
+
+/* Map Trajectory Arrival Card Pop-in & Beacon Pulse */
+@keyframes shiba-arrival-pop {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, calc(-100% + 8px)) scale(0.86);
+  }
+  65% {
+    opacity: 1;
+    transform: translate(-50%, calc(-100% - 2px)) scale(1.025);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, -100%) scale(1);
+  }
+}
+@keyframes shiba-arrival-pop-below {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -8px) scale(0.86);
+  }
+  65% {
+    opacity: 1;
+    transform: translate(-50%, 2px) scale(1.025);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+.shiba-arrival-card {
+  transform: translate(-50%, -100%);
+  animation: shiba-arrival-pop 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+  transform-origin: center bottom;
+}
+.shiba-arrival-card-below {
+  transform: translate(-50%, 0);
+  animation: shiba-arrival-pop-below 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+  transform-origin: center top;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .slide-in {
+  .slide-in,
+  .shiba-arrival-card,
+  .shiba-arrival-card-below {
     animation: none;
   }
 }

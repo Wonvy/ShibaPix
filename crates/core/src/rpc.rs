@@ -37,6 +37,10 @@ impl Core {
                     "semantic_models": semantic_models,
                 }))
             }
+            "tools.download_ffmpeg" => {
+                let tools = self.download_ffmpeg().await?;
+                Ok(serde_json::to_value(tools)?)
+            }
 
             // ---------------------------------------------------------------
             // Storages (Local Reference, NAS SMB, Cloudflare R2)

@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.6.7 - 2027-01-02
+
+### English
+- **Collapsible map photo strip & chronological animated route trail**: added a persistent collapse/expand toggle to the bottom photo strip in Map View so it folds into a compact pill for unobstructed map browsing; added an interactive **Route Trail** animation (`src/lib/geoTrajectory.ts`) that plays geotagged memories in chronological order with smooth curved trajectories, comet head animation, expanding sonar ripples, and pop-in arrival photo cards at each stop (with visit counts, scrubbing timeline, `0.5×–8×` speed controls, camera follow, and clickable stop/route inspection).
+- **Overlapping historical route stacking (Depth / Width / Both)**: canonicalized return arcs and distance-adaptive corridor matching stack repeated and back-and-forth routes cleanly on top of each other, with switchable **Depth** (progressive color darkening/opacity stacking), **Width** (thicker strokes by traversal count), and **Both** (default) modes plus hover tooltips showing trip counts and distances across your full travel history.
+- **Apple HEVC Live Photo playback & one-click built-in FFmpeg**: extended Live Photo pairing and playback to HEIC/MOV pairs with high-compatibility 8-bit H.264/AAC MP4 transcoding, Windows Media Foundation fallback, and LAN/WebView fallback detection; added a one-click **Download Built-in FFmpeg** installer (with live download progress in Settings and inline in Live Photo preview, managed under `data_dir/bin` and included in directory migration).
+- **Cumulative drag-marquee selection across views & Pets management upgrades**: unified drag-box selection (`MarqueeOverlay` / `useMarqueeSelect`) across Timeline, People, Pets, and Trash supporting replace, `Ctrl`/`Shift` multi-pass cumulative add, `Alt` subtract, and edge auto-scrolling; added Shift-range selection, quick reassign to another pet, and inline rename/delete dialogs in Pets View.
+- **Update dialog promo contact update**: updated the Update Dialog 16:9 ad slot contact method to one-click WeChat ID copy (`ShibaPPT`).
+
+### 中文
+- **地图底部照片栏可折叠 & 按时间顺序动画轨迹**：地图下方照片条新增折叠/展开按钮（自动记住折叠状态），折叠后收起为左下角紧凑浮条以释放最大地图视野；新增 **「轨迹动画」** 功能，按拍摄时间先后以流畅曲线与光晕彗尾串起足迹，到达不同地点时触发双层扩散波纹动画与带缩略图/时间/到访次数的弹出卡片，支持时间轴拖动、`0.5×–8×` 倍速、镜头跟随、一键查看完整轨迹及点击历史站点回看照片。
+- **重复路线叠加加深与变粗**：采用往返重合的规范化弧线与距离自适应走廊归并，支持一键切换 **「加深」**（重复经过越多次颜色越深）、**「变粗」**（按经过次数加粗线宽）与 **「加深+变粗」** 三种叠加模式，悬停任意走廊即可查看往返次数与里程，一眼看清过往所有常走路线。
+- **苹果 HEVC 实况图完整播放与一键安装内置 FFmpeg**：完善 HEIC/MOV 实况图自动配对与检测，新增高兼容 8-bit H.264/AAC 转码、Windows Media Foundation 回退及局域网/WebView 播放兜底；新增 **一键下载内置 FFmpeg**（支持设置页与实况图播放内联触发，实时显示下载进度，存放在 `data_dir/bin` 并纳入目录迁移管理）。
+- **全局累计框选与宠物管理体验升级**：在时间轴、人物、宠物与回收站统一接入鼠标框选（支持普通替换、`Ctrl` / `Shift` 多次累计框选、`Alt` 框选减选及边缘自动滚动）；宠物页新增 Shift 连选、改派给其他宠物、重命名与删除确认弹窗。
+- **更新弹窗广告位联系方式调整**：更新弹窗 16:9 推广占位调整为点击一键复制微信号（`ShibaPPT`）。
+
 ## 0.6.6 - 2027-01-02
 
 ### English

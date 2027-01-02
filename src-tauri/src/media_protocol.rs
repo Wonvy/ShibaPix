@@ -65,10 +65,15 @@ pub fn handle_media_request(core: &Arc<Core>, request: Request<Vec<u8>>) -> Resp
             let converted = query.split('&').any(|kv| kv == "converted");
             core.resolve_media_file_with(id, converted).map_err(|e| e.to_string())
         }
-        "live" => core
-            .resolve_live_clip(id, query == "converted")
-            .map(|p| (p, "video/mp4".to_string()))
-            .map_err(|e| e.to_string()),
+        "live" => {
+            let converted = query.split('&').any(|kv| kv == "converted" || kv.starts_with("converted="));
+            core.resolve_live_clip(id, converted)
+                .map(|p| {
+                    let mime = Core::live_clip_mime(&p).to_string();
+                    (p, mime)
+                })
+                .map_err(|e| e.to_string())
+        }
         "compressed" => core.resolve_compressed_file(id).map_err(|e| e.to_string()),
         "vlog" => core.vlog_file(id).map(|p| (p, "video/mp4".to_string())).map_err(|e| e.to_string()),
         "vlog-music" => {
@@ -229,6 +234,7 @@ fn text_response(status: StatusCode, msg: &str) -> Response<Vec<u8>> {
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-store")
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .body(msg.as_bytes().to_vec())
         .unwrap()

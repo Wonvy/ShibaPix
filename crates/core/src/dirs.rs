@@ -28,7 +28,7 @@ const DATA_SUBFOLDER: &str = "ShibaPixData";
 const CACHE_SUBFOLDER: &str = "ShibaPixCache";
 
 /// Subdirectories inside `data_dir` owned exclusively by ShibaPix.
-const DATA_MANAGED_DIRS: &[&str] = &["models", "backups", "compressed", "music", "logs"];
+const DATA_MANAGED_DIRS: &[&str] = &["models", "bin", "backups", "compressed", "music", "logs"];
 /// Top-level files inside `data_dir` owned exclusively by ShibaPix.
 const DATA_MANAGED_FILES: &[&str] = &["shibapix.db", "shibapix.db-wal", "shibapix.db-shm", "ai-access.json"];
 /// Subdirectories inside `cache_dir` owned exclusively by ShibaPix.
@@ -756,7 +756,7 @@ impl Core {
 
         // 4. Immediately reclaim space from unlocked heavy directories (models, cache, backups, compressed, music).
         let mut freed_bytes = 0u64;
-        for sub in ["models", "backups", "compressed", "music"] {
+        for sub in ["models", "bin", "backups", "compressed", "music"] {
             let (f, _) = remove_dir_measure(&old_data.join(sub));
             freed_bytes += f;
         }

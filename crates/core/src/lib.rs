@@ -226,6 +226,7 @@ impl Core {
     ) -> Result<Arc<Self>> {
         std::fs::create_dir_all(&data_dir)?;
         std::fs::create_dir_all(&cache_dir)?;
+        shibapix_media::set_managed_bin_dir(data_dir.join("bin"));
         let db_path = data_dir.join("shibapix.db");
         let (store, recovered) = backup::open_or_recover(&data_dir)?;
         let reader = Store::open(&db_path)?;

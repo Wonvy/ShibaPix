@@ -696,8 +696,12 @@ export function mediaUrl(mediaId: string, converted = false): string {
 }
 
 /** `converted` asks for a version that plays everywhere. */
-export function liveUrl(mediaId: string, converted: boolean): string {
-  return `${schemeOrigin()}/live/${encodeURIComponent(mediaId)}${converted ? "?converted" : ""}`;
+export function liveUrl(mediaId: string, converted: boolean, attempt = 0): string {
+  const params: string[] = [];
+  if (converted) params.push("converted");
+  if (attempt > 0) params.push(`r=${attempt}`);
+  const qs = params.length > 0 ? `?${params.join("&")}` : "";
+  return `${schemeOrigin()}/live/${encodeURIComponent(mediaId)}${qs}`;
 }
 
 export function compressedUrl(mediaId: string): string {
@@ -741,6 +745,7 @@ export async function subscribeEvents(handler: (ev: CoreEvent) => void): Promise
 
 export const api = {
   status: () => rpc<AppStatus>("status"),
+  downloadFfmpeg: () => rpc<AppStatus["tools"]>("tools.download_ffmpeg"),
 
   listStorages: () => rpc<StorageLocation[]>("storages.list"),
   addStorage: (input: { name: string; kind: StorageKind; root_path: string; config?: Record<string, unknown> }) =>

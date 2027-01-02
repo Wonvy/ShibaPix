@@ -506,6 +506,90 @@ pub fn compute_dhash_from_image(img: &image::DynamicImage) -> String {
     format!("{hash:016x}")
 }
 
+/// Read duration (in ms) from an ISO-BMFF / QuickTime `.mov` / `.mp4` `moov -> mvhd` box
+/// without requiring FFmpeg or OS video codecs.
+pub fn probe_bmff_duration_ms(path: &Path) -> Option<i64> {
+    use std::io::{Seek, SeekFrom};
+    let mut f = File::open(path).ok()?;
+    let file_len = f.metadata().ok()?.len();
+
+    fn next_box(f: &mut File, limit: u64) -> Option<([u8; 4], u64, u64)> {
+        let pos = f.stream_position().ok()?;
+        if pos + 8 > limit {
+            return None;
+        }
+        let mut hdr = [0u8; 8];
+        f.read_exact(&mut hdr).ok()?;
+        let size32 = u32::from_be_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as u64;
+        let kind = [hdr[4], hdr[5], hdr[6], hdr[7]];
+        let (header_len, total_size) = match size32 {
+            0 => (8u64, limit.saturating_sub(pos)),
+            1 => {
+                if pos + 16 > limit {
+                    return None;
+                }
+                let mut ext = [0u8; 8];
+                f.read_exact(&mut ext).ok()?;
+                (16u64, u64::from_be_bytes(ext))
+            }
+            n if n >= 8 => (8u64, n),
+            _ => return None,
+        };
+        let end = pos.checked_add(total_size)?.min(limit);
+        let payload_start = pos + header_len;
+        if payload_start > end {
+            return None;
+        }
+        Some((kind, payload_start, end))
+    }
+
+    for _ in 0..256 {
+        let Some((kind, _payload_start, end)) = next_box(&mut f, file_len) else {
+            break;
+        };
+        if &kind == b"moov" {
+            for _ in 0..256 {
+                let Some((child, child_payload, child_end)) = next_box(&mut f, end) else {
+                    break;
+                };
+                if &child == b"mvhd" {
+                    let avail = (child_end - child_payload).min(64) as usize;
+                    if avail < 20 {
+                        return None;
+                    }
+                    let mut buf = vec![0u8; avail];
+                    f.read_exact(&mut buf).ok()?;
+                    let version = buf[0];
+                    let (timescale, duration) = if version == 0 && buf.len() >= 20 {
+                        let ts = u32::from_be_bytes(buf[12..16].try_into().ok()?) as u64;
+                        let dur = u32::from_be_bytes(buf[16..20].try_into().ok()?) as u64;
+                        (ts, dur)
+                    } else if version == 1 && buf.len() >= 32 {
+                        let ts = u32::from_be_bytes(buf[20..24].try_into().ok()?) as u64;
+                        let dur = u64::from_be_bytes(buf[24..32].try_into().ok()?);
+                        (ts, dur)
+                    } else {
+                        return None;
+                    };
+                    if timescale == 0 || duration == 0 {
+                        return None;
+                    }
+                    let ms = (u128::from(duration) * 1000) / u128::from(timescale);
+                    return i64::try_from(ms).ok().filter(|&v| v > 0);
+                }
+                if f.seek(SeekFrom::Start(child_end)).is_err() {
+                    break;
+                }
+            }
+            return None;
+        }
+        if f.seek(SeekFrom::Start(end)).is_err() {
+            break;
+        }
+    }
+    None
+}
+
 /// Read duration and bitrate from a standard RIFF WAVE header without needing external tools.
 fn probe_wav_header(path: &Path) -> Option<(i64, i64)> {
     use std::io::{Seek, SeekFrom};
@@ -637,6 +721,9 @@ pub fn read_metadata(file: &PendingFile, custom_ffmpeg: Option<&str>) -> std::io
         if let Some(facts) = out.duration_ms.is_none().then(|| crate::video::system_facts(path)).flatten() {
             (out.width, out.height, out.duration_ms) = (facts.width, facts.height, Some(facts.duration_ms));
         }
+        if out.duration_ms.is_none() && matches!(file.format.as_str(), "mov" | "mp4") {
+            out.duration_ms = probe_bmff_duration_ms(path);
+        }
     }
     let has_camera = out.camera_make.is_some() || out.camera_model.is_some();
     out.category = classify_source(&file.rel_path, &file.format, out.width, out.height, has_camera).into();
@@ -685,5 +772,30 @@ mod tests {
         wav.extend_from_slice(&data_size.to_le_bytes());
         std::fs::write(f.path(), &wav).unwrap();
         assert_eq!(probe_wav_header(f.path()), Some((2_500, 256_000)));
+    }
+
+    #[test]
+    fn probes_quicktime_mov_duration_without_ffmpeg() {
+        let f = tempfile::NamedTempFile::with_suffix(".mov").unwrap();
+        let mut mov = Vec::new();
+        // ftyp box
+        mov.extend_from_slice(&20u32.to_be_bytes());
+        mov.extend_from_slice(b"ftypqt  \0\0\0\0qt  ");
+        // mdat box before moov (standard iPhone recording layout)
+        mov.extend_from_slice(&16u32.to_be_bytes());
+        mov.extend_from_slice(b"mdat12345678");
+        // moov -> mvhd v0: timescale = 600, duration = 1500 => 2500 ms
+        let mut mvhd = vec![0u8; 32];
+        mvhd[12..16].copy_from_slice(&600u32.to_be_bytes());
+        mvhd[16..20].copy_from_slice(&1500u32.to_be_bytes());
+        let mvhd_size = (8 + mvhd.len()) as u32;
+        let moov_size = 8 + mvhd_size;
+        mov.extend_from_slice(&moov_size.to_be_bytes());
+        mov.extend_from_slice(b"moov");
+        mov.extend_from_slice(&mvhd_size.to_be_bytes());
+        mov.extend_from_slice(b"mvhd");
+        mov.extend_from_slice(&mvhd);
+        std::fs::write(f.path(), &mov).unwrap();
+        assert_eq!(probe_bmff_duration_ms(f.path()), Some(2_500));
     }
 }

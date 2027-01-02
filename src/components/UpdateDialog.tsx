@@ -3,7 +3,7 @@ import {
   Copy,
   Download,
   ExternalLink,
-  Mail,
+  MessageCircle,
   RefreshCw,
   SkipForward,
   Sparkles,
@@ -13,7 +13,7 @@ import { type MouseEvent, type ReactNode, useMemo } from "react";
 import { useLang, useT } from "../lib/i18n";
 import { openExternal } from "../lib/platform";
 import { extractLocalizedReleaseNotes } from "../lib/releaseNotes";
-import { UPDATE_AD_CONTACT_EMAIL, UPDATE_DIALOG_AD } from "../lib/updateAd";
+import { UPDATE_AD_CONTACT_WECHAT, UPDATE_DIALOG_AD } from "../lib/updateAd";
 import { checkForUpdate, installUpdate, RELEASES_URL, useUpdater } from "../lib/updater";
 import { toast } from "./Toast";
 import { Button, cx, IconButton, Modal, Spinner, Tip } from "./ui";
@@ -100,10 +100,10 @@ function UpdateAdSlotBanner() {
     if (hasLink) void openExternal(linkUrl);
   };
 
-  const copyContactEmail = (e: MouseEvent) => {
+  const copyContactWechat = (e: MouseEvent) => {
     e.stopPropagation();
-    void navigator.clipboard.writeText(UPDATE_AD_CONTACT_EMAIL).then(
-      () => toast(t("update.adEmailCopied")),
+    void navigator.clipboard.writeText(UPDATE_AD_CONTACT_WECHAT).then(
+      () => toast(t("update.adWechatCopied", { id: UPDATE_AD_CONTACT_WECHAT })),
       (err) => toast(String(err), "error"),
     );
   };
@@ -180,11 +180,13 @@ function UpdateAdSlotBanner() {
       </div>
       <button
         type="button"
-        onClick={copyContactEmail}
+        onClick={copyContactWechat}
         className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface/85 px-2.5 py-1 text-[11.5px] text-fg-3 transition-colors hover:border-line-strong hover:text-fg"
       >
-        <Mail size={12} />
-        <span className="font-mono text-[11px]">{UPDATE_AD_CONTACT_EMAIL}</span>
+        <MessageCircle size={12} />
+        <span className="text-[11.5px] font-medium">
+          {t("update.adContactWechat", { id: UPDATE_AD_CONTACT_WECHAT })}
+        </span>
         <Copy size={11} className="opacity-60" />
       </button>
     </div>

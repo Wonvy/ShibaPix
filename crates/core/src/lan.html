@@ -409,6 +409,9 @@ $("clip").onclick = () => {
   const m = items[at], v = document.createElement("video");
   let converted = false;
   v.playsInline = true; v.autoplay = true; v.src = `/live/${m[ID]}`;
+  v.onloadedmetadata = () => {
+    if (v.videoWidth === 0 && !converted) { converted = true; v.src = `/live/${m[ID]}?converted`; }
+  };
   v.onended = () => v.remove();
   v.onerror = () => {
     if (!converted) { converted = true; v.src = `/live/${m[ID]}?converted`; return; }

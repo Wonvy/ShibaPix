@@ -549,6 +549,7 @@ impl Core {
                 count += 1;
             }
             let _ = store.prune_missing_in_storage(&storage.id, &seen);
+            let _ = store.pair_live_photos(&storage.id);
             let _ = store.update_storage_scanned(&storage.id);
         }
 

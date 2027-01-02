@@ -557,3 +557,98 @@ unsafe fn picture(sample: &IMFSample, kind: &IMFMediaType, max_dim: u32) -> Resu
     img.pixels_mut().for_each(|p| p.0.reverse());
     Ok(Some(DynamicImage::ImageRgb8(img)))
 }
+
+/// Resample stereo float audio to a standard AAC-compatible sample rate (`48_000` Hz) and encode
+/// interleaved 16-bit PCM samples.
+fn resample_to_48k_pcm(sound: &Sound, target_samples: usize) -> Vec<i16> {
+    const TARGET_RATE: u32 = 48_000;
+    let mut pcm = Vec::with_capacity(target_samples * 2);
+    if sound.samples.is_empty() || target_samples == 0 {
+        pcm.resize(target_samples * 2, 0);
+        return pcm;
+    }
+    let ratio = f64::from(sound.rate) / f64::from(TARGET_RATE);
+    let last = sound.samples.len() - 1;
+    let to_i16 = |v: f32| (v.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+    for i in 0..target_samples {
+        let pos = i as f64 * ratio;
+        let idx = pos as usize;
+        if idx >= last {
+            let s = sound.samples[last];
+            pcm.push(to_i16(s[0]));
+            pcm.push(to_i16(s[1]));
+            continue;
+        }
+        let frac = (pos - idx as f64) as f32;
+        let a = sound.samples[idx];
+        let b = sound.samples[idx + 1];
+        pcm.push(to_i16(a[0] + (b[0] - a[0]) * frac));
+        pcm.push(to_i16(a[1] + (b[1] - a[1]) * frac));
+    }
+    pcm
+}
+
+/// Transcode a short clip (such as an Apple Live Photo `.MOV`) to a universally web-playable
+/// H.264 + AAC `.mp4` using built-in Windows Media Foundation (zero FFmpeg required).
+pub fn transcode_to_mp4(src: &Path, dst: &Path) -> Result<()> {
+    const FPS: u32 = 30;
+    const RATE: u32 = 48_000;
+    const MAX_EDGE: u32 = 1920;
+
+    let duration_ms = facts(src)
+        .ok()
+        .map(|f| f.duration_ms)
+        .filter(|&d| d > 0)
+        .or_else(|| crate::scanner::probe_bmff_duration_ms(src))
+        .unwrap_or(3_000)
+        .clamp(300, 15_000);
+
+    let mut clip = Clip::open(src, 0, (MAX_EDGE, MAX_EDGE))?;
+    let first_frame = clip
+        .at(0, true)?
+        .ok_or_else(|| windows::core::Error::from(MF_E_END_OF_STREAM))?;
+    let first_rgb = first_frame.to_rgb8();
+    let out_w = (first_rgb.width().min(MAX_EDGE) & !1).max(2);
+    let out_h = (first_rgb.height().min(MAX_EDGE) & !1).max(2);
+
+    let fit_even = |img: &DynamicImage| -> RgbImage {
+        let rgb = img.to_rgb8();
+        if rgb.width() == out_w && rgb.height() == out_h {
+            return rgb;
+        }
+        if rgb.width() >= out_w && rgb.height() >= out_h && rgb.width() - out_w <= 2 && rgb.height() - out_h <= 2 {
+            return image::imageops::crop_imm(&rgb, 0, 0, out_w, out_h).to_image();
+        }
+        image::imageops::resize(&rgb, out_w, out_h, image::imageops::FilterType::Triangle)
+    };
+
+    let total_frames = ((duration_ms * i64::from(FPS) + 500) / 1000).clamp(10, 450) as usize;
+    let target_audio_samples = (total_frames * RATE as usize) / FPS as usize;
+    let audio_pcm = match sound(src, 0, duration_ms) {
+        Ok(s) => resample_to_48k_pcm(&s, target_audio_samples),
+        Err(_) => vec![0i16; target_audio_samples * 2],
+    };
+
+    let bitrate = ((u64::from(out_w) * u64::from(out_h) * 6).clamp(2_500_000, 12_000_000)) as u32;
+    let mut writer = Writer::create(dst, (out_w, out_h), FPS, RATE, bitrate)?;
+    let mut nv12 = Vec::with_capacity((out_w as usize * out_h as usize * 3) / 2);
+    let mut last_rgb = fit_even(&first_frame);
+    let samples_per_frame = (RATE / FPS) as usize;
+
+    for i in 0..total_frames {
+        if i > 0 {
+            let ms = (i as i64 * 1000) / i64::from(FPS);
+            if let Ok(Some(next_img)) = clip.at(ms, false) {
+                last_rgb = fit_even(&next_img);
+            }
+        }
+        crate::film::paint::to_nv12(&last_rgb, &mut nv12);
+        writer.picture(&nv12)?;
+        let start = i * samples_per_frame * 2;
+        let end = ((i + 1) * samples_per_frame * 2).min(audio_pcm.len());
+        if start < end {
+            writer.sound(&audio_pcm[start..end])?;
+        }
+    }
+    writer.finish()
+}

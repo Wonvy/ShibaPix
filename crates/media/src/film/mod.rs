@@ -2,7 +2,7 @@
 //! sound of the clips. Windows writes it by itself; elsewhere FFmpeg is needed.
 
 mod ffmpeg;
-mod paint;
+pub(crate) mod paint;
 mod sound;
 mod text;
 

@@ -13,8 +13,21 @@ pub mod video;
 #[cfg(windows)]
 mod windows_media;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::sync::RwLock;
 use thiserror::Error;
+
+static MANAGED_BIN_DIR: RwLock<Option<PathBuf>> = RwLock::new(None);
+
+/// Register ShibaPix's managed binary directory (`<data_dir>/bin`) so built-in downloaded tools
+/// like FFmpeg are automatically discovered across all media operations.
+pub fn set_managed_bin_dir(dir: PathBuf) {
+    *MANAGED_BIN_DIR.write().unwrap() = Some(dir);
+}
+
+pub fn managed_bin_dir() -> Option<PathBuf> {
+    MANAGED_BIN_DIR.read().unwrap().clone()
+}
 
 #[derive(Debug, Error)]
 pub enum MediaError {
@@ -110,6 +123,11 @@ pub struct ToolStatus {
 }
 
 pub fn resolve_binary(custom: Option<&str>, name: &str) -> Option<PathBuf> {
+    let candidate = if cfg!(windows) && !name.ends_with(".exe") {
+        format!("{name}.exe")
+    } else {
+        name.to_string()
+    };
     if let Some(c) = custom {
         let trimmed = c.trim();
         if !trimmed.is_empty() {
@@ -117,13 +135,30 @@ pub fn resolve_binary(custom: Option<&str>, name: &str) -> Option<PathBuf> {
             if p.is_file() {
                 return Some(p);
             }
+            if p.is_dir() {
+                let inside = p.join(&candidate);
+                if inside.is_file() {
+                    return Some(inside);
+                }
+            }
         }
     }
-    let candidate = if cfg!(windows) && !name.ends_with(".exe") {
-        format!("{name}.exe")
-    } else {
-        name.to_string()
-    };
+    if let Some(dir) = managed_bin_dir() {
+        let full = dir.join(&candidate);
+        if full.is_file() {
+            return Some(full);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            for dir in [exe_dir.to_path_buf(), exe_dir.join("bin")] {
+                let full = dir.join(&candidate);
+                if full.is_file() {
+                    return Some(full);
+                }
+            }
+        }
+    }
     if let Some(paths) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&paths) {
             let full = dir.join(&candidate);
@@ -132,16 +167,31 @@ pub fn resolve_binary(custom: Option<&str>, name: &str) -> Option<PathBuf> {
             }
         }
     }
-    // Common macOS Homebrew / Windows locations
-    let fallbacks: &[&str] = if cfg!(target_os = "macos") {
-        &["/opt/homebrew/bin", "/usr/local/bin"]
+    // Common OS package manager / installation locations
+    let mut fallbacks: Vec<PathBuf> = if cfg!(target_os = "macos") {
+        vec![PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin")]
     } else if cfg!(windows) {
-        &["C:\\ffmpeg\\bin", "C:\\Program Files\\ffmpeg\\bin"]
+        let mut dirs = vec![
+            PathBuf::from("C:\\ffmpeg\\bin"),
+            PathBuf::from("D:\\ffmpeg\\bin"),
+            PathBuf::from("C:\\Program Files\\ffmpeg\\bin"),
+            PathBuf::from("C:\\Program Files (x86)\\ffmpeg\\bin"),
+            PathBuf::from("C:\\ProgramData\\chocolatey\\bin"),
+        ];
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let base = PathBuf::from(local);
+            dirs.push(base.join("Microsoft").join("WinGet").join("Links"));
+            dirs.push(base.join("Programs").join("ffmpeg").join("bin"));
+        }
+        if let Some(profile) = std::env::var_os("USERPROFILE") {
+            dirs.push(PathBuf::from(profile).join("scoop").join("shims"));
+        }
+        dirs
     } else {
-        &["/usr/bin", "/usr/local/bin"]
+        vec![PathBuf::from("/usr/bin"), PathBuf::from("/usr/local/bin")]
     };
-    for dir in fallbacks {
-        let full = Path::new(dir).join(&candidate);
+    for dir in fallbacks.drain(..) {
+        let full = dir.join(&candidate);
         if full.is_file() {
             return Some(full);
         }

@@ -74,7 +74,7 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
   useEffect(() => {
     setLivePlaying(false);
     setLive(Boolean(item?.live));
-    if (!item || item.live || item.format !== "jpeg") return;
+    if (!item || item.live || (item.format !== "jpeg" && item.format !== "heic")) return;
     // Photos read by an older version may have a clip nobody looked for yet.
     let alive = true;
     void api

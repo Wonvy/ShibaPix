@@ -100,6 +100,7 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
 
   const [customHex, setCustomHex] = useState(accentKind(accent) === "custom" ? accent : "#e4304d");
   const [ffmpegPath, setFfmpegPath] = useState("");
+  const [ffmpegDownloading, setFfmpegDownloading] = useState(false);
   const [autoRecognise, setAutoRecognise] = useState(true);
   const [watchLocalFolders, setWatchLocalFolders] = useState(true);
   const [faceClusterMode, setFaceClusterMode] = useState<FaceClusterMode>("balanced");
@@ -459,7 +460,37 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
                 label={t("settings.ffmpegPath")}
                 hint={status?.tools.ffmpeg_version || t("settings.ffmpegHint")}
               >
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center justify-end gap-1.5">
+                  <Badge tone={status?.tools.ffmpeg_path ? "success" : "warning"}>
+                    {status?.tools.ffmpeg_path ? t("settings.ffmpegReady") : t("settings.ffmpegMissing")}
+                  </Badge>
+                  {!status?.tools.ffmpeg_path && (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      busy={ffmpegDownloading}
+                      onClick={async () => {
+                        setFfmpegDownloading(true);
+                        try {
+                          await api.downloadFfmpeg();
+                          onRefreshStatus();
+                          toast(t("settings.ffmpegDownloaded"));
+                        } catch (err) {
+                          toast(String(err), "error");
+                        } finally {
+                          setFfmpegDownloading(false);
+                          useActivityStore.setState({ modelDownload: { active: false, model: "", percent: 0 } });
+                        }
+                      }}
+                    >
+                      {!ffmpegDownloading && <Download size={13} />}
+                      {ffmpegDownloading
+                        ? t("settings.ffmpegDownloading", {
+                            percent: modelDownload.active && modelDownload.model === "ffmpeg" ? modelDownload.percent : 0,
+                          })
+                        : t("settings.ffmpegDownload")}
+                    </Button>
+                  )}
                   <TextInput
                     className="w-48 font-mono text-[12px]"
                     value={ffmpegPath}

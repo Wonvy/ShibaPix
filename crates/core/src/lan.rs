@@ -443,9 +443,12 @@ async fn media(State(app): App, Path(id): Path<String>, request: Request) -> Res
 /// The clip of a Live Photo.
 async fn live(State(app): App, Path(id): Path<String>, request: Request) -> Response {
     let core = Arc::clone(&app.core);
-    let converted = request.uri().query() == Some("converted");
+    let converted = request
+        .uri()
+        .query()
+        .is_some_and(|q| q.split('&').any(|kv| kv == "converted" || kv.starts_with("converted=")));
     match blocking(move || core.resolve_live_clip(&id, converted)).await {
-        Ok(path) => serve(&path, "video/mp4", request).await,
+        Ok(path) => serve(&path, Core::live_clip_mime(&path), request).await,
         Err(e) => failed(e),
     }
 }
