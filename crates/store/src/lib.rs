@@ -40,6 +40,10 @@ pub enum StoreError {
     InvalidBackup(String),
     #[error("not found: {0}")]
     NotFound(String),
+    #[error("album name already exists: {0}")]
+    DuplicateAlbumName(String),
+    #[error("invalid input: {0}")]
+    InvalidInput(String),
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
@@ -836,7 +840,28 @@ impl Store {
     // Albums
     // -----------------------------------------------------------------------
 
+    fn ensure_unique_album_name(&self, name: &str, exclude_id: Option<&str>) -> Result<String> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(StoreError::InvalidInput("album name cannot be empty".into()));
+        }
+        let target = trimmed.to_lowercase();
+        let mut stmt = self.conn.prepare("SELECT id, name FROM albums")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        for row in rows {
+            let (id, existing) = row?;
+            if exclude_id == Some(id.as_str()) {
+                continue;
+            }
+            if existing.trim().to_lowercase() == target {
+                return Err(StoreError::DuplicateAlbumName(trimmed.to_string()));
+            }
+        }
+        Ok(trimmed.to_string())
+    }
+
     pub fn create_album(&self, name: &str, description: &str) -> Result<Album> {
+        let name = self.ensure_unique_album_name(name, None)?;
         let id = Uuid::new_v4().to_string();
         let now = Utc::now().timestamp();
         self.conn.execute(
@@ -901,6 +926,7 @@ impl Store {
     }
 
     pub fn rename_album(&self, id: &str, name: &str, description: Option<&str>) -> Result<Album> {
+        let name = self.ensure_unique_album_name(name, Some(id))?;
         let now = Utc::now().timestamp();
         if let Some(desc) = description {
             self.conn.execute(
@@ -2029,6 +2055,19 @@ fn add_conditions(filter: &MediaFilter, conds: &mut Vec<String>, values: &mut Ve
         conds.push("m.text_score IS NOT NULL AND m.text_score <= ?".to_string());
         values.push(max_text.into());
     }
+    if let Some(color_str) = filter.color.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let mut mask = 0i32;
+        for tok in color_str.split(',') {
+            if let Some(bit) = color_bucket_bit(tok) {
+                mask |= bit;
+            }
+        }
+        if mask != 0 {
+            conds.push("(COALESCE(m.color_buckets, 0) & ?) = ?".to_string());
+            values.push(mask.into());
+            values.push(mask.into());
+        }
+    }
     if filter.favorites_only == Some(true) {
         conds.push("m.is_favorite = 1".to_string());
     }
@@ -2059,13 +2098,32 @@ fn add_conditions(filter: &MediaFilter, conds: &mut Vec<String>, values: &mut Ve
     }
 }
 
+fn color_bucket_bit(name: &str) -> Option<i32> {
+    let idx = match name.trim().to_ascii_lowercase().as_str() {
+        "red" => 0,
+        "orange" => 1,
+        "yellow" => 2,
+        "green" => 3,
+        "cyan" => 4,
+        "blue" => 5,
+        "purple" => 6,
+        "pink" => 7,
+        "brown" => 8,
+        "white" => 9,
+        "gray" | "grey" => 10,
+        "black" => 11,
+        _ => return None,
+    };
+    Some(1 << idx)
+}
+
 const MEDIA_COLS: &str = r#"
     m.id, m.storage_id, m.rel_path, m.abs_path, m.file_name, m.media_type, m.format, m.mime_type,
     m.size_bytes, m.width, m.height, m.duration_ms, m.taken_at, m.modified_at, m.created_at,
     m.camera_make, m.camera_model, m.lens_model, m.iso, m.aperture, m.shutter_speed, m.focal_length,
     m.gps_lat, m.gps_lon, m.location_name, m.video_codec, m.audio_codec, m.bitrate, m.sha256, m.dhash,
     m.is_favorite, m.rating, m.thumb_ready, m.faces_scanned,
-    m.compressed_path, m.compressed_size, m.original_cleaned
+    m.compressed_path, m.compressed_size, m.original_cleaned, m.color_palette, m.color_buckets
 "#;
 
 fn row_to_storage(r: &rusqlite::Row<'_>) -> rusqlite::Result<StorageLocation> {
@@ -2126,6 +2184,8 @@ fn row_to_media(r: &rusqlite::Row<'_>) -> rusqlite::Result<MediaItem> {
         compressed_path: r.get(34)?,
         compressed_size: r.get(35)?,
         original_cleaned: r.get::<_, i32>(36)? != 0,
+        color_palette: r.get(37)?,
+        color_buckets: r.get(38)?,
     })
 }
 
@@ -2249,6 +2309,8 @@ mod tests {
             compressed_path: None,
             compressed_size: None,
             original_cleaned: false,
+            color_palette: None,
+            color_buckets: None,
         };
         store.upsert_media(&media).unwrap();
         store.set_favorite(&["m1".into()], true).unwrap();
@@ -2277,5 +2339,43 @@ mod tests {
         let stats = store.space_stats(1024).unwrap();
         assert_eq!(stats.total_items, 1);
         assert_eq!(stats.saved_bytes, 1_600_000);
+    }
+
+    #[test]
+    fn album_names_must_be_unique() {
+        let store = Store::open_in_memory().unwrap();
+        let a = store.create_album("  旅行  ", "").unwrap();
+        assert_eq!(a.name, "旅行");
+
+        // Exact, padded, and case-insensitive duplicates are rejected on create
+        assert!(matches!(
+            store.create_album("旅行", ""),
+            Err(StoreError::DuplicateAlbumName(_))
+        ));
+        assert!(matches!(
+            store.create_album("  旅行 ", ""),
+            Err(StoreError::DuplicateAlbumName(_))
+        ));
+        assert!(matches!(
+            store.create_album("   ", ""),
+            Err(StoreError::InvalidInput(_))
+        ));
+
+        let b = store.create_album("Summer", "").unwrap();
+        assert!(matches!(
+            store.create_album("summer", ""),
+            Err(StoreError::DuplicateAlbumName(_))
+        ));
+
+        // Renaming to another album's name is rejected
+        assert!(matches!(
+            store.rename_album(&b.id, "旅行", None),
+            Err(StoreError::DuplicateAlbumName(_))
+        ));
+
+        // Updating own casing or description stays allowed
+        let updated = store.rename_album(&b.id, "SUMMER", Some("2027")).unwrap();
+        assert_eq!(updated.name, "SUMMER");
+        assert_eq!(updated.description, "2027");
     }
 }

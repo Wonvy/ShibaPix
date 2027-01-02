@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.8 - 2027-01-02
+
+### English
+- **Map route trail continuous speed slider (`0.5×–64×`) & custom-duration HD MP4 export**: upgraded the Map Route Trail playback pace with a continuous logarithmic speed slider (`0.5×–64×`) and added one-click **Export Video** (`MapTrailExportModal`) supporting custom durations (`3–180s`), 4 aspect/resolution presets (1080p landscape/portrait, square, 1440p), `30/60 fps`, overlap stacking mode, and HUD/arrival-card toggles, rendered through a shared Canvas trajectory engine and streamed natively to H.264 MP4 in Rust via Windows Media Foundation or FFmpeg.
+- **Photo Color Cards & 12-color swatch filtering (including WeChat screenshots)**: added offline perceptual 5-swatch palette and 12-color bucket extraction in Rust (`crates/media/src/color.rs`) tuned for both photography and light/dark WeChat screenshots, backed by indexed SQLite bitmask queries, automatic background backfill for existing libraries, and lazy on-demand extraction. Filter by color from the TopBar popover, Filter Panel, or inline swatch strip in chat-screenshot views, and inspect or copy HEX palettes in the Inspector Drawer and Lightbox Info panel.
+- **Duplicate album name guard & People view stability fix**: added live case-insensitive duplicate album name validation across Create, Rename, Smart Album, and Batch Add-to-Album dialogs (`src/lib/albums.ts`), and fixed hook ordering in `PeopleView` by declaring marquee selection hooks before early returns.
+- **Professional bilingual GitHub README & 12 localized UI screenshots**: redesigned `README.md` and `README.zh-CN.md` with 12 crisp English & Simplified Chinese WebP screenshots (`docs/screenshots/en/` & `docs/screenshots/zh/`), structured showcase grids, categorized feature highlights, and updated architecture and MCP guides.
+
+### 中文
+- **地图轨迹连续滑块调速（`0.5×–64×`）与自定义时长高清 MP4 导出**：大幅优化轨迹动画默认节奏并升级为 `0.5×–64×` 连续对数滑块调速；新增 **「导出视频」** 功能，支持自定义视频时长（`3–180s`）、4 种画幅与分辨率预设、30/60 帧、叠加样式与到达卡片开关，通过共享 Canvas 渲染引擎与 Rust 流水线 H.264 MP4 编码器（原生 Windows Media Foundation / FFmpeg）直接导出高清轨迹视频。
+- **照片色卡与 12 色系按颜色筛选（全面支持微信截图）**：新增纯本地离线 5 色主调色卡与 12 色系位掩码提取，针对实拍照片及浅色/深色微信聊天截图专项调优；旧图库启动后后台自动补齐，并在顶栏色卡弹窗、筛选面板、微信截图快捷色带、信息面板与灯箱详情中支持一键按颜色找图、点击复制色号 HEX 及反向筛选同色系照片。
+- **相册重名实时校验与人物页稳定性修复**：在新建相册、重命名、保存智能相册及批量加入相册弹窗中新增忽略大小写的实时重名校验；修复 `PeopleView` 中框选 Hook 声明位置，避免条件返回导致的 Hook 顺序异常。
+- **中英文 GitHub 主页规范化重构与 12 张界面展示图**：新增中英文各 6 张真实高清 WebP 界面图（`docs/screenshots/zh/` 与 `docs/screenshots/en/`），全面重构 `README.md` 与 `README.zh-CN.md` 视觉排版、功能矩阵与文档说明。
+
 ## 0.6.7 - 2027-01-02
 
 ### English

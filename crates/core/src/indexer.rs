@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 use rayon::prelude::*;
 use shibapix_media::scanner::{classify_extension, discover_files, read_metadata};
 use shibapix_media::thumbs::{
-    ThumbSize, ensure_thumbnail_with_facts, forget_thumbs, read_thumb_facts_with_tall_fallback, thumb_path,
+    ThumbSize, ensure_thumbnail_with_facts, forget_thumbs, read_color_facts,
+    read_thumb_facts_with_tall_fallback, thumb_path,
 };
 use shibapix_storage::R2Client;
 use shibapix_store::{
@@ -354,6 +355,8 @@ impl Core {
                                 dhash: facts.dhash,
                                 chat_confidence: facts.chat_confidence.as_u8(),
                                 text_score: (f.media_type == "image" && ok).then_some(facts.text_score),
+                                color_palette: ok.then_some(facts.color_palette).flatten(),
+                                color_buckets: ok.then_some(facts.color_buckets).flatten(),
                             }
                         })
                         .collect()
@@ -391,6 +394,9 @@ impl Core {
             self.recognise_chat_screenshots()?;
             self.emit(Event::LibraryChanged);
         }
+        if self.backfill_colors()? > 0 {
+            self.emit(Event::LibraryChanged);
+        }
         let storages = self.reader.lock().unwrap().list_storages()?;
         for storage in storages.iter().filter(|s| s.enabled && s.kind != StorageKind::R2) {
             if !is_online(Path::new(&storage.root_path)) {
@@ -415,6 +421,40 @@ impl Core {
             result?;
         }
         Ok(())
+    }
+
+    /// Populate color palettes and perceptual color buckets for existing cached thumbnails
+    /// (photos, videos, screenshots, and WeChat screenshots) without re-reading originals.
+    fn backfill_colors(&self) -> Result<usize> {
+        let cache_dir = self.cache_dir();
+        let worker_pool = pool(THUMB_THREADS)?;
+        let mut total_updated = 0usize;
+        loop {
+            let ids = self.bg_reader.lock().unwrap().list_color_backfill_ids(200)?;
+            if ids.is_empty() {
+                break;
+            }
+            let updates: Vec<(String, String, i32)> = worker_pool.install(|| {
+                ids.par_iter()
+                    .map(|id| {
+                        self.thumb_cache.yield_to_viewer();
+                        let thumb = thumb_path(&cache_dir, id, ThumbSize::Sm);
+                        match read_color_facts(&thumb) {
+                            Some(c) => (id.clone(), c.palette, c.buckets),
+                            // Mark missing/unreadable cache entries with 0 so we don't spin forever.
+                            None => (id.clone(), String::new(), 0),
+                        }
+                    })
+                    .collect()
+            });
+            let meaningful = updates.iter().filter(|(_, p, b)| !p.is_empty() && *b != 0).count();
+            self.store.lock().unwrap().apply_colors(&updates)?;
+            total_updated += meaningful;
+            if ids.len() < 200 {
+                break;
+            }
+        }
+        Ok(total_updated)
     }
 
     /// Re-run source classification and visual chat-screenshot detection across the library.
@@ -543,6 +583,8 @@ impl Core {
                     compressed_path: None,
                     compressed_size: None,
                     original_cleaned: false,
+                    color_palette: None,
+                    color_buckets: None,
                 };
                 seen.insert(item.rel_path.clone());
                 let _ = store.upsert_media(&item);
@@ -585,6 +627,8 @@ pub(crate) fn thumb_update_with_fallback(
         dhash: facts.dhash,
         chat_confidence: facts.chat_confidence.as_u8(),
         text_score: (is_image && thumb.is_some()).then_some(facts.text_score),
+        color_palette: thumb.is_some().then_some(facts.color_palette).flatten(),
+        color_buckets: thumb.is_some().then_some(facts.color_buckets).flatten(),
     }
 }
 

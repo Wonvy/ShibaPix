@@ -1,7 +1,8 @@
 import * as Popover from "@radix-ui/react-popover";
 import { ListFilter, Sparkles, Star } from "lucide-react";
 import { useEffect, useState } from "react";
-import { api, type CategoryCounts, type Facets } from "../lib/api";
+import { findAlbumByName, isDuplicateAlbumError } from "../lib/albums";
+import { type Album, api, type CategoryCounts, type Facets } from "../lib/api";
 import {
   currentFilter,
   dayStart,
@@ -13,6 +14,7 @@ import {
 } from "../lib/filters";
 import { useT } from "../lib/i18n";
 import { type CategoryFilter, useUi } from "../lib/store";
+import { ColorSwatchPicker } from "./ColorSwatches";
 import { toast } from "./Toast";
 import { Button, cx, IconButton, Select, TextInput } from "./ui";
 
@@ -30,13 +32,17 @@ export function FilterPanel({ categoryCounts }: { categoryCounts: CategoryCounts
   const navigate = useUi((s) => s.navigate);
   const [open, setOpen] = useState(false);
   const [facets, setFacets] = useState<Facets>({ tags: [], cameras: [], lenses: [] });
+  const [existingAlbums, setExistingAlbums] = useState<Album[]>([]);
   const [name, setName] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setName(null);
     void api.facets().then(setFacets).catch(console.error);
+    void api.listAlbums().then(setExistingAlbums).catch(console.error);
   }, [open]);
+
+  const duplicateAlbum = name !== null ? findAlbumByName(existingAlbums, name) : undefined;
 
   const active = category !== "all" || rating > 0 || Object.values(more).some((v) => v !== undefined);
   const chatShots = categoryCounts.chat_screenshot ?? 0;
@@ -49,6 +55,10 @@ export function FilterPanel({ categoryCounts }: { categoryCounts: CategoryCounts
 
   const saveAlbum = async () => {
     if (!name?.trim()) return;
+    if (duplicateAlbum) {
+      toast(t("albums.nameDuplicate"), "error");
+      return;
+    }
     try {
       const album = await api.createAlbum(name.trim(), "", currentFilter(useUi.getState()));
       toast(t("smart.saved"));
@@ -56,7 +66,7 @@ export function FilterPanel({ categoryCounts }: { categoryCounts: CategoryCounts
       clearFilters();
       navigate("albums", { albumId: album.id });
     } catch (err) {
-      toast(String(err), "error");
+      toast(isDuplicateAlbumError(err) ? t("albums.nameDuplicate") : String(err), "error");
     }
   };
 
@@ -187,6 +197,24 @@ export function FilterPanel({ categoryCounts }: { categoryCounts: CategoryCounts
               <option value="no_text">{t("textFilter.none")}</option>
             </Select>
           </Row>
+          <div className="mt-2 border-t border-line pt-3">
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-[12.5px] text-fg-3">{t("filter.color")}</span>
+              {more.color && (
+                <button
+                  type="button"
+                  onClick={() => setMore({ color: undefined })}
+                  className="text-[11.5px] text-fg-3 transition-colors hover:text-fg"
+                >
+                  {t("filter.colorClear")}
+                </button>
+              )}
+            </div>
+            <ColorSwatchPicker
+              value={more.color}
+              onChange={(color) => setMore({ color })}
+            />
+          </div>
 
           {name === null ? (
             <div className="mt-4 flex justify-between">
@@ -207,12 +235,15 @@ export function FilterPanel({ categoryCounts }: { categoryCounts: CategoryCounts
                   aria-label={t("albums.name")}
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  onKeyDown={(e) => e.key === "Enter" && void saveAlbum()}
+                  onKeyDown={(e) => e.key === "Enter" && !duplicateAlbum && void saveAlbum()}
                 />
-                <Button size="sm" variant="primary" disabled={!name.trim()} onClick={() => void saveAlbum()}>
+                <Button size="sm" variant="primary" disabled={!name.trim() || Boolean(duplicateAlbum)} onClick={() => void saveAlbum()}>
                   {t("common.save")}
                 </Button>
               </div>
+              {duplicateAlbum && (
+                <p className="mt-1.5 text-[12px] text-danger">{t("albums.nameDuplicate")}</p>
+              )}
               <p className="mt-2 text-[12px] leading-relaxed text-fg-3">{t("smart.hint")}</p>
             </div>
           )}

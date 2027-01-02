@@ -41,6 +41,8 @@ fn stub_media(id: &str, storage_id: &str) -> MediaItem {
         compressed_path: None,
         compressed_size: None,
         original_cleaned: false,
+        color_palette: None,
+        color_buckets: None,
     }
 }
 

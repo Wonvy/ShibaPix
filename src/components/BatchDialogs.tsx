@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { findAlbumByName, isDuplicateAlbumError } from "../lib/albums";
 import { type Album, api, type GridItem, type StorageLocation } from "../lib/api";
 import { previewRename } from "../lib/format";
 import { useT } from "../lib/i18n";
@@ -33,7 +34,9 @@ export function BatchDialogs({
   onClose,
   onDone,
 }: BatchDialogsProps) {
-  const albums = allAlbums.filter((a) => !a.rules);
+  const albums = useMemo(() => allAlbums.filter((a) => !a.rules), [allAlbums]);
+  const albumsRef = useRef(albums);
+  albumsRef.current = albums;
   const t = useT();
   const [albumId, setAlbumId] = useState(albums[0]?.id ?? "__new__");
   const [newAlbumName, setNewAlbumName] = useState("");
@@ -45,17 +48,40 @@ export function BatchDialogs({
   const [numbered, setNumbered] = useState(false);
   const [busy, setBusy] = useState(false);
 
+  useEffect(() => {
+    if (modal?.kind === "album") {
+      setAlbumId(albumsRef.current[0]?.id ?? "__new__");
+      setNewAlbumName("");
+    }
+  }, [modal]);
+
   if (!modal) return null;
 
   const wanted = new Set(modal.ids);
   const targetItems = items.filter((m) => wanted.has(m.id));
+  const selectedAlbumId =
+    albumId === "__new__"
+      ? "__new__"
+      : albums.some((a) => a.id === albumId)
+        ? albumId
+        : (albums[0]?.id ?? "__new__");
+  const isCreatingNewAlbum = selectedAlbumId === "__new__" || albums.length === 0;
+  const duplicateAlbum = isCreatingNewAlbum ? findAlbumByName(allAlbums, newAlbumName) : undefined;
+  const canSubmitAlbum = !isCreatingNewAlbum || (Boolean(newAlbumName.trim()) && !duplicateAlbum);
 
   const submitAlbum = async () => {
+    if (isCreatingNewAlbum) {
+      const trimmed = newAlbumName.trim();
+      if (!trimmed) return;
+      if (duplicateAlbum) {
+        toast(t("albums.nameDuplicate"), "error");
+        return;
+      }
+    }
     setBusy(true);
     try {
-      let target = albumId;
-      if (target === "__new__" || !target) {
-        if (!newAlbumName.trim()) return;
+      let target = selectedAlbumId;
+      if (isCreatingNewAlbum) {
         const created = await api.createAlbum(newAlbumName.trim());
         target = created.id;
       }
@@ -64,7 +90,7 @@ export function BatchDialogs({
       onDone();
       onClose();
     } catch (err) {
-      toast(String(err), "error");
+      toast(isDuplicateAlbumError(err) ? t("albums.nameDuplicate") : String(err), "error");
     } finally {
       setBusy(false);
     }
@@ -134,14 +160,20 @@ export function BatchDialogs({
             <Button variant="ghost" onClick={onClose}>
               {t("common.cancel")}
             </Button>
-            <Button variant="primary" busy={busy} onClick={() => void submitAlbum()}>
+            <Button variant="primary" busy={busy} disabled={!canSubmitAlbum} onClick={() => void submitAlbum()}>
               {t("common.confirm")}
             </Button>
           </>
         }
       >
         <div className="space-y-3">
-          <Select value={albumId} onChange={(e) => setAlbumId(e.target.value)}>
+          <Select
+            value={selectedAlbumId}
+            onChange={(e) => {
+              setAlbumId(e.target.value);
+              if (e.target.value !== "__new__") setNewAlbumName("");
+            }}
+          >
             {albums.map((a) => (
               <option key={a.id} value={a.id}>
                 {a.name} ({a.item_count})
@@ -149,13 +181,33 @@ export function BatchDialogs({
             ))}
             <option value="__new__">+ {t("albums.create")}</option>
           </Select>
-          {(albumId === "__new__" || albums.length === 0) && (
-            <TextInput
-              autoFocus
-              value={newAlbumName}
-              onChange={(e) => setNewAlbumName(e.target.value)}
-              placeholder={t("albums.name")}
-            />
+          {isCreatingNewAlbum && (
+            <div className="space-y-1.5">
+              <TextInput
+                autoFocus
+                value={newAlbumName}
+                onChange={(e) => setNewAlbumName(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && canSubmitAlbum && void submitAlbum()}
+                placeholder={t("albums.name")}
+              />
+              {duplicateAlbum && (
+                <div className="flex items-center justify-between gap-2 text-[12px] text-danger">
+                  <span>{t("albums.nameDuplicate")}</span>
+                  {!duplicateAlbum.rules && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAlbumId(duplicateAlbum.id);
+                        setNewAlbumName("");
+                      }}
+                      className="shrink-0 font-medium text-accent hover:underline"
+                    >
+                      {t("albums.useExisting")}
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           )}
         </div>
       </Modal>

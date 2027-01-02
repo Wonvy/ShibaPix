@@ -6,6 +6,7 @@ import { computeHistogram, type Histogram, histogramHeights } from "../lib/histo
 import { type MessageKey, useLang, useT } from "../lib/i18n";
 import { formatDuration, formatSize } from "../lib/platform";
 import { useUi } from "../lib/store";
+import { PhotoColorCard } from "./ColorSwatches";
 import { cx } from "./ui";
 
 /** Shown on the photo at all times, so its colours are fixed rather than themed. */
@@ -210,6 +211,17 @@ export function PhotoInfoPanel({ item }: { item: GridItem }) {
                 {histogram === "error" ? t("info.histogramFailed") : t("common.loading")}
               </div>
             )}
+          </section>
+        )}
+
+        {detail?.color_palette && item.media_type !== "audio" && (
+          <section className="space-y-1.5">
+            <div className="text-[11px] text-white/50">{t("inspector.palette")}</div>
+            <PhotoColorCard
+              palette={detail.color_palette}
+              buckets={detail.color_buckets}
+              darkOverlay
+            />
           </section>
         )}
 

@@ -377,6 +377,89 @@ impl Writer {
             Self::Ffmpeg(w) => w.finish(),
         }
     }
+
+    fn create_video_only(out: &Path, (w, h): (u32, u32), fps: u32, tools: &Tools) -> Result<Self> {
+        #[cfg(windows)]
+        {
+            let scale = if fps >= 50 { 8u64 } else { 6u64 };
+            let bits = (u64::from(w) * u64::from(h) * scale).clamp(2_000_000, 28_000_000) as u32;
+            match crate::windows_media::Writer::create_video_only(out, (w, h), fps, bits) {
+                Ok(writer) => return Ok(Self::System(writer)),
+                Err(e) => tracing::warn!("Windows cannot write video-only MP4: {e}"),
+            }
+        }
+        Ok(Self::Ffmpeg(ffmpeg::Writer::create_video_only(out, (w, h), fps, tools)?))
+    }
+}
+
+/// Streaming video-only H.264 MP4 encoder accepting packed RGBA8888 frames (e.g. from Canvas).
+/// Writes to a temporary sibling file and atomically renames into `out` on `finish()`.
+pub struct VideoStreamWriter {
+    writer: Option<Writer>,
+    out: PathBuf,
+    temp: PathBuf,
+    width: u32,
+    height: u32,
+    nv12: Vec<u8>,
+}
+
+impl VideoStreamWriter {
+    pub fn create(out: &Path, width: u32, height: u32, fps: u32, tools: &Tools) -> Result<Self> {
+        let bad_dim = |v: u32| !(64..=4096).contains(&v) || v % 2 == 1;
+        if bad_dim(width) || bad_dim(height) || !(10..=60).contains(&fps) {
+            return Err(MediaError::Unsupported(
+                "video export needs even dimensions (64–4096) and 10–60 fps".into(),
+            ));
+        }
+        if let Some(parent) = out.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let temp = out.with_extension(format!("{}.part.mp4", uuid::Uuid::new_v4().simple()));
+        let writer = Writer::create_video_only(&temp, (width, height), fps, tools)?;
+        Ok(Self {
+            writer: Some(writer),
+            out: out.to_path_buf(),
+            temp,
+            width,
+            height,
+            nv12: Vec::new(),
+        })
+    }
+
+    pub fn write_rgba(&mut self, rgba: &[u8]) -> Result<()> {
+        let expected = self.width as usize * self.height as usize * 4;
+        if rgba.len() != expected {
+            return Err(MediaError::Unsupported(format!(
+                "frame size mismatch: got {} bytes, expected {expected}",
+                rgba.len()
+            )));
+        }
+        paint::rgba_to_nv12(rgba, self.width, self.height, &mut self.nv12);
+        let Some(writer) = self.writer.as_mut() else {
+            return Err(MediaError::Process("video writer already finalized".into()));
+        };
+        writer.picture(&self.nv12)
+    }
+
+    pub fn finish(mut self) -> Result<()> {
+        if let Some(writer) = self.writer.take() {
+            writer.finish()?;
+        }
+        if self.out.exists() {
+            let _ = std::fs::remove_file(&self.out);
+        }
+        std::fs::rename(&self.temp, &self.out)?;
+        Ok(())
+    }
+}
+
+impl Drop for VideoStreamWriter {
+    fn drop(&mut self) {
+        drop(self.writer.take());
+        if self.temp.exists() {
+            let _ = std::fs::remove_file(&self.temp);
+        }
+    }
 }
 
 /// Writes the film to `out`, an MP4. `None` if `keep_going`, which hears how far it is, says no.

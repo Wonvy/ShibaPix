@@ -113,6 +113,25 @@ export function PeopleView({
   const [dragUi, setDragUi] = useState<DragState | null>(null);
   const suppressClickRef = useRef(false);
 
+  const peopleScrollRef = useRef<HTMLDivElement>(null);
+  const selectedPersonRef = useRef(selectedPersonIds);
+  selectedPersonRef.current = selectedPersonIds;
+
+  const { marquee: peopleMarquee, onPointerDown: onPeopleMarqueeDown } = useMarqueeSelect({
+    scrollRef: peopleScrollRef,
+    itemAttr: "data-person-id",
+    getSelected: () => selectedPersonRef.current,
+    onChangeSelection: setSelectedPersonIds,
+    shouldStart: (e) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return false;
+      if (target.closest("[data-marquee-ignore], button, a, [role=radiogroup]")) return false;
+      const onPerson = Boolean(target.closest("[data-person-id]"));
+      if (!onPerson) return true;
+      return selectMode || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey;
+    },
+  });
+
   useEffect(() => {
     if (!faceScan.active) setStopping(false);
   }, [faceScan.active]);
@@ -527,25 +546,6 @@ export function PeopleView({
   };
 
   const inBatchBar = selectMode || selectedPersonIds.length > 0;
-  const peopleScrollRef = useRef<HTMLDivElement>(null);
-  const selectedPersonRef = useRef(selectedPersonIds);
-  selectedPersonRef.current = selectedPersonIds;
-
-  const { marquee: peopleMarquee, onPointerDown: onPeopleMarqueeDown } = useMarqueeSelect({
-    scrollRef: peopleScrollRef,
-    itemAttr: "data-person-id",
-    getSelected: () => selectedPersonRef.current,
-    onChangeSelection: setSelectedPersonIds,
-    shouldStart: (e) => {
-      const target = e.target as HTMLElement | null;
-      if (!target) return false;
-      if (target.closest("[data-marquee-ignore], button, a, [role=radiogroup]")) return false;
-      const onPerson = Boolean(target.closest("[data-person-id]"));
-      if (!onPerson) return true;
-      return selectMode || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey;
-    },
-  });
-
   const draggingPerson = dragUi?.active ? persons.find((p) => p.id === dragUi.sourceId) : null;
 
   const renderPersonCard = (person: Person) => {

@@ -243,11 +243,32 @@ impl Core {
             "media.get" => {
                 let id = req_str(&params, "id")?;
                 self.in_background(move |core| {
-                    let store = core.reader.lock().unwrap();
-                    let item = store.get_media(&id)?;
-                    let albums = store.albums_for_media(&id)?;
-                    let faces = store.list_faces_for_media(&id)?;
-                    let tags = store.tags_of(&[id])?;
+                    let (mut item, albums, faces, tags) = {
+                        let store = core.reader.lock().unwrap();
+                        let item = store.get_media(&id)?;
+                        let albums = store.albums_for_media(&id)?;
+                        let faces = store.list_faces_for_media(&id)?;
+                        let tags = store.tags_of(&[id.clone()])?;
+                        (item, albums, faces, tags)
+                    };
+                    // Lazily extract the color card from cached thumbnail on first inspection if
+                    // background backfill hasn't reached this item yet.
+                    if item.color_palette.as_deref().unwrap_or("").is_empty() && item.media_type != "audio" {
+                        let thumb = shibapix_media::thumbs::thumb_path(
+                            &core.cache_dir(),
+                            &item.id,
+                            shibapix_media::thumbs::ThumbSize::Sm,
+                        );
+                        if let Some(c) = shibapix_media::thumbs::read_color_facts(&thumb) {
+                            let _ = core.store.lock().unwrap().apply_colors(&[(
+                                item.id.clone(),
+                                c.palette.clone(),
+                                c.buckets,
+                            )]);
+                            item.color_palette = Some(c.palette);
+                            item.color_buckets = Some(c.buckets);
+                        }
+                    }
                     Ok(json!({ "item": item, "albums": albums, "faces": faces, "tags": tags }))
                 })
                 .await

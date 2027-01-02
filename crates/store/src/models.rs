@@ -94,6 +94,12 @@ pub struct MediaItem {
     pub compressed_path: Option<String>,
     pub compressed_size: Option<i64>,
     pub original_cleaned: bool,
+    /// Comma-separated top dominant hex swatches (up to 5, e.g. `"#2e7d32,#ededed"`).
+    #[serde(default)]
+    pub color_palette: Option<String>,
+    /// Bitmask of prominent perceptual color buckets (`1 << bucket`).
+    #[serde(default)]
+    pub color_buckets: Option<i32>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -136,6 +142,10 @@ pub struct MediaFilter {
     pub min_text_score: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_text_score: Option<i32>,
+    /// Perceptual color filter (`red`, `orange`, `yellow`, `green`, `cyan`, `blue`, `purple`,
+    /// `pink`, `brown`, `white`, `gray`, `black`, or comma-separated list).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
     /// "taken_desc" | "taken_asc" | "size_desc" | "name_asc" | "text_desc"
     pub sort: Option<String>,
     pub limit: Option<i64>,

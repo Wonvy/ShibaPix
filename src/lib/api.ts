@@ -57,6 +57,8 @@ export interface MediaItem {
   compressed_path: string | null;
   compressed_size: number | null;
   original_cleaned: boolean;
+  color_palette?: string | null;
+  color_buckets?: number | null;
 }
 
 /** What the grid and viewer need of an item. The full record comes from `api.getMediaDetail`. */
@@ -243,6 +245,7 @@ export interface MediaFilter {
   ids?: string[];
   min_text_score?: number;
   max_text_score?: number;
+  color?: string;
   sort?: string;
   limit?: number;
   offset?: number;

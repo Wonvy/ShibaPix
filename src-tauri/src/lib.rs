@@ -59,6 +59,31 @@ struct AppState {
     core: Arc<Core>,
 }
 
+enum VideoExportMsg {
+    Frame(Vec<u8>),
+    Finish(std::sync::mpsc::SyncSender<Result<(), String>>),
+    Abort,
+}
+
+struct VideoExportHandle {
+    tx: std::sync::mpsc::SyncSender<VideoExportMsg>,
+    error: Arc<std::sync::Mutex<Option<String>>>,
+}
+
+struct VideoExportState {
+    next_id: std::sync::atomic::AtomicU64,
+    sessions: std::sync::Mutex<std::collections::HashMap<String, VideoExportHandle>>,
+}
+
+impl VideoExportState {
+    fn new() -> Self {
+        Self {
+            next_id: std::sync::atomic::AtomicU64::new(1),
+            sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
+        }
+    }
+}
+
 fn center_on_screen<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
     if let (Ok(Some(monitor)), Ok(size)) = (window.current_monitor(), window.outer_size()) {
         let area = monitor.work_area().size;
@@ -113,6 +138,164 @@ async fn save_image_file(request: tauri::ipc::Request<'_>) -> Result<(), String>
         return Err("only .jpg and .png can be saved".into());
     }
     std::fs::write(&path, bytes).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn video_export_start(
+    app_state: tauri::State<'_, AppState>,
+    export_state: tauri::State<'_, VideoExportState>,
+    path: String,
+    width: u32,
+    height: u32,
+    fps: u32,
+) -> Result<String, String> {
+    let is_mp4 = std::path::Path::new(&path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("mp4"));
+    if !is_mp4 {
+        return Err("only .mp4 videos can be exported".into());
+    }
+    let core = Arc::clone(&app_state.core);
+    let out_path = std::path::PathBuf::from(path);
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
+    let (msg_tx, msg_rx) = std::sync::mpsc::sync_channel::<VideoExportMsg>(2);
+    let error = Arc::new(std::sync::Mutex::new(None::<String>));
+    let worker_error = Arc::clone(&error);
+
+    std::thread::Builder::new()
+        .name("shibapix-video-export".into())
+        .spawn(move || {
+            let mut writer = match core.open_video_stream(&out_path, width, height, fps) {
+                Ok(w) => {
+                    let _ = ready_tx.send(Ok(()));
+                    w
+                }
+                Err(e) => {
+                    let _ = ready_tx.send(Err(e.to_string()));
+                    return;
+                }
+            };
+
+            while let Ok(msg) = msg_rx.recv() {
+                match msg {
+                    VideoExportMsg::Frame(rgba) => {
+                        if let Err(e) = writer.write_rgba(&rgba) {
+                            *worker_error.lock().unwrap() = Some(e.to_string());
+                            return;
+                        }
+                    }
+                    VideoExportMsg::Finish(reply) => {
+                        let res = writer.finish().map_err(|e| e.to_string());
+                        if let Err(ref e) = res {
+                            *worker_error.lock().unwrap() = Some(e.clone());
+                        }
+                        let _ = reply.send(res);
+                        return;
+                    }
+                    VideoExportMsg::Abort => {
+                        return;
+                    }
+                }
+            }
+        })
+        .map_err(|e| e.to_string())?;
+
+    let init = tokio::task::spawn_blocking(move || ready_rx.recv())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|_| "video encoder worker exited unexpectedly".to_string())?;
+    init?;
+
+    let id = format!(
+        "vexp-{}",
+        export_state.next_id.fetch_add(1, Ordering::Relaxed)
+    );
+    export_state
+        .sessions
+        .lock()
+        .unwrap()
+        .insert(id.clone(), VideoExportHandle { tx: msg_tx, error });
+    Ok(id)
+}
+
+#[tauri::command]
+async fn video_export_frame(
+    export_state: tauri::State<'_, VideoExportState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<(), String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("expected binary frame data".into());
+    };
+    let id = request
+        .headers()
+        .get("id")
+        .and_then(|v| v.to_str().ok())
+        .ok_or("missing export session id")?
+        .to_string();
+    let (tx, error) = {
+        let guard = export_state.sessions.lock().unwrap();
+        let handle = guard.get(&id).ok_or("export session not found")?;
+        (handle.tx.clone(), Arc::clone(&handle.error))
+    };
+    if let Some(err) = error.lock().unwrap().clone() {
+        return Err(err);
+    }
+    let rgba = bytes.to_vec();
+    tokio::task::spawn_blocking(move || {
+        tx.send(VideoExportMsg::Frame(rgba)).map_err(|_| {
+            error
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| "video export stopped".into())
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn video_export_finish(
+    export_state: tauri::State<'_, VideoExportState>,
+    id: String,
+) -> Result<(), String> {
+    let handle = export_state
+        .sessions
+        .lock()
+        .unwrap()
+        .remove(&id)
+        .ok_or("export session not found")?;
+    if let Some(err) = handle.error.lock().unwrap().clone() {
+        return Err(err);
+    }
+    let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
+    tokio::task::spawn_blocking(move || {
+        if handle.tx.send(VideoExportMsg::Finish(reply_tx)).is_err() {
+            return Err(handle
+                .error
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| "video export stopped".into()));
+        }
+        reply_rx
+            .recv()
+            .map_err(|_| "video encoder did not finalize".to_string())?
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn video_export_abort(
+    export_state: tauri::State<'_, VideoExportState>,
+    id: String,
+) -> Result<(), String> {
+    if let Some(handle) = export_state.sessions.lock().unwrap().remove(&id) {
+        let _ = handle.tx.try_send(VideoExportMsg::Abort);
+    }
+    Ok(())
 }
 
 fn percent_decode(s: &str) -> Option<String> {
@@ -551,6 +734,7 @@ pub fn run() {
             });
 
             app.manage(AppState { core });
+            app.manage(VideoExportState::new());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -586,6 +770,10 @@ pub fn run() {
             drag_media,
             save_text_file,
             save_image_file,
+            video_export_start,
+            video_export_frame,
+            video_export_finish,
+            video_export_abort,
             sync_app_identity,
             sync_close_policy,
             hide_to_tray,

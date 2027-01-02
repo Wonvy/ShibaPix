@@ -10,8 +10,8 @@ use shibapix_faces::{
     DetectedFace, DetectorKind, OnnxFaceSession, Seen, keep_distinct, pets, semantic,
 };
 use shibapix_media::thumbs::{
-    ThumbSize, decode_image_for, facts_from_image, fast_resize_fit, save_face_crop,
-    save_thumbnail_from_image, thumb_path,
+    ThumbSize, color_facts_from_image, decode_image_for, facts_from_image, fast_resize_fit,
+    save_face_crop, save_thumbnail_from_image, thumb_path,
 };
 use shibapix_media::video;
 use shibapix_store::{NewFace, NewSighting, PetWork, StorageKind, ThumbUpdate, UnifiedAiWork};
@@ -721,17 +721,26 @@ fn build_thumb_update_from_decoded(
                 dhash: facts.dhash,
                 chat_confidence: facts.chat_confidence.as_u8(),
                 text_score: ok.then_some(facts.text_score),
+                color_palette: ok.then_some(facts.color_palette).flatten(),
+                color_buckets: ok.then_some(facts.color_buckets).flatten(),
             })
         }
         DecodedMedia::VideoFrames(frames) => {
             let (_, first) = frames.first()?;
             let ok = save_thumbnail_from_image(cache, &item.media_id, first, ThumbSize::Sm).is_ok();
+            let (color_palette, color_buckets) = if ok {
+                color_facts_from_image(first)
+            } else {
+                (None, None)
+            };
             Some(ThumbUpdate {
                 id: item.media_id.clone(),
                 ok,
                 dhash: None,
                 chat_confidence: 0,
                 text_score: None,
+                color_palette,
+                color_buckets,
             })
         }
     }

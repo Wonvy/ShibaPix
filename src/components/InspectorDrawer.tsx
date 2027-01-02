@@ -16,10 +16,12 @@ import {
   type Sighting,
   type StorageLocation,
 } from "../lib/api";
+import { toggleColorFilter } from "../lib/colors";
 import { formatDateTime, formatLocation } from "../lib/format";
 import { useLang, useT } from "../lib/i18n";
 import { formatDuration, formatSize, revealInDir } from "../lib/platform";
 import { useUi } from "../lib/store";
+import { PhotoColorCard } from "./ColorSwatches";
 import { TagEditor } from "./TagEditor";
 import { Badge, Button, IconButton } from "./ui";
 
@@ -45,6 +47,10 @@ export function InspectorDrawer({
   const open = useUi((s) => s.inspectorOpen);
   const mediaId = useUi((s) => s.inspectorMediaId);
   const setInspectorOpen = useUi((s) => s.setInspectorOpen);
+  const activeColor = useUi((s) => s.moreFilters.color);
+  const setMoreFilters = useUi((s) => s.setMoreFilters);
+  const activeView = useUi((s) => s.activeView);
+  const navigate = useUi((s) => s.navigate);
 
   const [detail, setDetail] = useState<{
     item: MediaItem;
@@ -108,6 +114,25 @@ export function InspectorDrawer({
               {item.duration_ms && <Badge>{formatDuration(item.duration_ms)}</Badge>}
             </div>
           </div>
+
+          {/* Photo Color Card ("照片色卡") */}
+          {item.media_type !== "audio" && item.color_palette && (
+            <section className="space-y-1.5">
+              <div className="text-[11.5px] text-fg-3">{t("inspector.palette")}</div>
+              <PhotoColorCard
+                palette={item.color_palette}
+                buckets={item.color_buckets}
+                activeColor={activeColor}
+                onFilterColor={(colorId) => {
+                  const next = toggleColorFilter(activeColor, colorId);
+                  if (activeView === "map") {
+                    navigate("timeline");
+                  }
+                  setMoreFilters({ color: next });
+                }}
+              />
+            </section>
+          )}
 
           {/* Camera EXIF */}
           {(item.camera_model || item.lens_model || item.aperture || item.iso) && (

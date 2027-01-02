@@ -294,3 +294,30 @@ pub fn to_nv12(img: &RgbImage, out: &mut Vec<u8>) {
         }
     });
 }
+
+/// Convert packed RGBA8888 pixels (e.g. HTML5 Canvas ImageData) directly to NV12 without an RGB copy.
+pub fn rgba_to_nv12(rgba: &[u8], width: u32, height: u32, out: &mut Vec<u8>) {
+    let (w, h) = (width as usize, height as usize);
+    out.resize(w * h * 3 / 2, 0);
+    let (light, color) = out.split_at_mut(w * h);
+    let row = w * 4;
+    let hd = h >= 720;
+    let (yr, yg, yb) = if hd { (47, 157, 16) } else { (66, 129, 25) };
+    let (ur, ug, ub) = if hd { (-26, -86, 112) } else { (-38, -74, 112) };
+    let (vr, vg, vb) = if hd { (112, -102, -10) } else { (112, -94, -18) };
+    light.par_chunks_mut(w).zip(rgba.par_chunks(row)).for_each(|(line, px)| {
+        for (y, p) in line.iter_mut().zip(px.chunks_exact(4)) {
+            let (r, g, b) = (i32::from(p[0]), i32::from(p[1]), i32::from(p[2]));
+            *y = (16 + ((yr * r + yg * g + yb * b + 128) >> 8)) as u8;
+        }
+    });
+    color.par_chunks_mut(w).zip(rgba.par_chunks(row * 2)).for_each(|(line, px)| {
+        let (upper, lower) = px.split_at(row);
+        for ((uv, a), b) in line.chunks_exact_mut(2).zip(upper.chunks_exact(8)).zip(lower.chunks_exact(8)) {
+            let sum = |i: usize| i32::from(a[i]) + i32::from(a[i + 4]) + i32::from(b[i]) + i32::from(b[i + 4]);
+            let (r, g, b) = (sum(0), sum(1), sum(2));
+            uv[0] = (128 + ((ur * r + ug * g + ub * b + 512) >> 10)) as u8;
+            uv[1] = (128 + ((vr * r + vg * g + vb * b + 512) >> 10)) as u8;
+        }
+    });
+}

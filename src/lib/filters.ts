@@ -6,7 +6,17 @@ type UiState = ReturnType<typeof useUi.getState>;
 /** Filters beyond source and stars. */
 export type MoreFilters = Pick<
   MediaFilter,
-  "tag" | "camera" | "lens" | "taken_from" | "taken_to" | "min_size" | "on_day" | "ids" | "min_text_score" | "max_text_score"
+  | "tag"
+  | "camera"
+  | "lens"
+  | "taken_from"
+  | "taken_to"
+  | "min_size"
+  | "on_day"
+  | "ids"
+  | "min_text_score"
+  | "max_text_score"
+  | "color"
 >;
 
 export type TextDensityPreset = "all" | "has_text" | "text_heavy" | "no_text";

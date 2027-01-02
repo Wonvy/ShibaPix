@@ -215,6 +215,43 @@ fn zooming_in_ends_where_it_should() {
     assert!(close(out.get_pixel(0, 179), [0, 255, 9], 1) && close(out.get_pixel(319, 0), [236, 18, 9], 2), "{:?}", out.get_pixel(319, 0));
 }
 
+#[test]
+fn rgba_to_nv12_matches_rgb_to_nv12_and_streams_mp4() {
+    let (w, h) = (160u32, 90u32);
+    let mut rgb = RgbImage::new(w, h);
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let r = ((x * 255) / w) as u8;
+            let g = ((y * 255) / h) as u8;
+            let b = 140u8;
+            rgb.put_pixel(x, y, Rgb([r, g, b]));
+            let off = ((y * w + x) * 4) as usize;
+            rgba[off] = r;
+            rgba[off + 1] = g;
+            rgba[off + 2] = b;
+            rgba[off + 3] = 255;
+        }
+    }
+    let (mut nv12_rgb, mut nv12_rgba) = (Vec::new(), Vec::new());
+    paint::to_nv12(&rgb, &mut nv12_rgb);
+    paint::rgba_to_nv12(&rgba, w, h, &mut nv12_rgba);
+    assert_eq!(nv12_rgb, nv12_rgba);
+
+    if !can_write() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("trail.mp4");
+    let mut writer = VideoStreamWriter::create(&out, w, h, 30, &tools(dir.path())).unwrap();
+    for _ in 0..15 {
+        writer.write_rgba(&rgba).unwrap();
+    }
+    writer.finish().unwrap();
+    let meta = std::fs::metadata(&out).unwrap();
+    assert!(meta.len() > 500, "expected non-empty MP4, got {} bytes", meta.len());
+}
+
 /// FILES=folder OUT=file.mp4 [MUSIC=file] [HEIGHT=2160] cargo test -p shibapix-media film -- --ignored --nocapture
 #[test]
 #[ignore]

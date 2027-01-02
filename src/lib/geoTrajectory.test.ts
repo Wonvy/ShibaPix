@@ -7,9 +7,15 @@ import {
   computeOverlapStrokeStyle,
   distanceToQuadBezier,
   evalQuadBezier,
+  exportFrameTimeline,
+  formatTrailSpeed,
   haversineKm,
+  MAX_TRAIL_SPEED,
+  MIN_TRAIL_SPEED,
   sampleTrajectoryAt,
   sliceQuadBezier,
+  sliderFromSpeed,
+  speedFromSlider,
   timeMsForStop,
 } from "./geoTrajectory.ts";
 
@@ -178,4 +184,50 @@ test("haversine distance computes known city separation accurately", () => {
   // Shanghai -> Beijing is ~1,068 km
   const km = haversineKm(31.2304, 121.4737, 39.9042, 116.4074);
   assert.ok(km > 1050 && km < 1090);
+});
+
+test("logarithmic speed slider spans 0.5x to 64x smoothly and round-trips", () => {
+  assert.equal(speedFromSlider(0), MIN_TRAIL_SPEED);
+  assert.equal(speedFromSlider(1), MAX_TRAIL_SPEED);
+
+  const s1 = speedFromSlider(sliderFromSpeed(1));
+  const s8 = speedFromSlider(sliderFromSpeed(8));
+  const s32 = speedFromSlider(sliderFromSpeed(32));
+  assert.equal(s1, 1);
+  assert.equal(s8, 8);
+  assert.equal(s32, 32);
+
+  assert.equal(formatTrailSpeed(0.5), "0.5×");
+  assert.equal(formatTrailSpeed(1), "1×");
+  assert.equal(formatTrailSpeed(16), "16×");
+});
+
+test("exportFrameTimeline scales trajectory cleanly to custom video duration with final hold", () => {
+  const pts = [
+    makePt("s0", 1000, 31.23, 121.47, "上海"),
+    makePt("s1", 2000, 30.27, 120.15, "杭州"),
+    makePt("s2", 3000, 32.06, 118.79, "南京"),
+  ];
+  const traj = buildGeoTrajectory(pts);
+  const fps = 30;
+  const totalFrames = 300; // 10 seconds
+
+  const first = exportFrameTimeline(traj, 0, totalFrames, fps, 1.5);
+  assert.equal(first.snap.currentStopIndex, 0);
+  assert.equal(first.isHoldTail, false);
+  assert.equal(first.arrivalElapsedMs, 0);
+
+  const mid = exportFrameTimeline(traj, 128, totalFrames, fps, 1.5);
+  assert.ok(mid.timeMs > 0 && mid.timeMs < traj.totalDurationMs);
+  assert.equal(mid.isHoldTail, false);
+
+  const holdStart = exportFrameTimeline(traj, 260, totalFrames, fps, 1.5);
+  assert.equal(holdStart.isHoldTail, true);
+  assert.equal(holdStart.snap.finished, true);
+  assert.equal(holdStart.snap.completedLegs, 2);
+
+  const last = exportFrameTimeline(traj, totalFrames - 1, totalFrames, fps, 1.5);
+  assert.equal(last.isHoldTail, true);
+  assert.equal(last.snap.finished, true);
+  assert.ok(last.arrivalElapsedMs > 1000);
 });

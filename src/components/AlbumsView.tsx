@@ -1,5 +1,6 @@
 import { ArrowLeft, FolderHeart, Pencil, Plus, Sparkles, Trash2 } from "lucide-react";
 import { useState } from "react";
+import { findAlbumByName, isDuplicateAlbumError } from "../lib/albums";
 import { type Album, api, thumbUrl } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { toast } from "./Toast";
@@ -53,6 +54,9 @@ export function AlbumsView({
     );
   }
 
+  const duplicateAlbum = findAlbumByName(albums, name, editing?.id);
+  const canSubmit = Boolean(name.trim()) && !duplicateAlbum;
+
   const openCreate = () => {
     setName("");
     setDesc("");
@@ -61,6 +65,10 @@ export function AlbumsView({
 
   const submitCreate = async () => {
     if (!name.trim()) return;
+    if (duplicateAlbum) {
+      toast(t("albums.nameDuplicate"), "error");
+      return;
+    }
     try {
       await api.createAlbum(name.trim(), desc.trim());
       setCreateOpen(false);
@@ -68,18 +76,22 @@ export function AlbumsView({
       setDesc("");
       onRefresh();
     } catch (err) {
-      toast(String(err), "error");
+      toast(isDuplicateAlbumError(err) ? t("albums.nameDuplicate") : String(err), "error");
     }
   };
 
   const submitEdit = async () => {
     if (!editing || !name.trim()) return;
+    if (duplicateAlbum) {
+      toast(t("albums.nameDuplicate"), "error");
+      return;
+    }
     try {
       await api.renameAlbum(editing.id, name.trim(), desc.trim());
       setEditing(null);
       onRefresh();
     } catch (err) {
-      toast(String(err), "error");
+      toast(isDuplicateAlbumError(err) ? t("albums.nameDuplicate") : String(err), "error");
     }
   };
 
@@ -198,7 +210,11 @@ export function AlbumsView({
             >
               {t("common.cancel")}
             </Button>
-            <Button variant="primary" onClick={() => void (editing ? submitEdit() : submitCreate())}>
+            <Button
+              variant="primary"
+              disabled={!canSubmit}
+              onClick={() => void (editing ? submitEdit() : submitCreate())}
+            >
               {editing ? t("common.save") : t("common.create")}
             </Button>
           </>
@@ -210,8 +226,11 @@ export function AlbumsView({
               autoFocus
               value={name}
               onChange={(e) => setName(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && void (editing ? submitEdit() : submitCreate())}
+              onKeyDown={(e) => e.key === "Enter" && canSubmit && void (editing ? submitEdit() : submitCreate())}
             />
+            {duplicateAlbum && (
+              <p className="mt-1 text-[12px] text-danger">{t("albums.nameDuplicate")}</p>
+            )}
           </Field>
           <Field label={t("albums.description")}>
             <TextInput value={desc} onChange={(e) => setDesc(e.target.value)} />

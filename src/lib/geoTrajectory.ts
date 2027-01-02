@@ -139,15 +139,95 @@ export function easeOutCubic(t: number): number {
 
 /**
  * Duration (ms at 1x) to traverse a leg of `distanceKm`:
- * short city hops stay crisp (~400ms), long inter-city/international flights sweep smoothly (~920ms).
+ * snappy enough for smooth browsing while letting long cross-country flights sweep gracefully.
  */
 export function legTravelDurationMs(distanceKm: number): number {
   const d = Math.max(0, distanceKm);
-  return Math.round(Math.max(380, Math.min(920, 380 + Math.log10(d + 1) * 160)));
+  return Math.round(Math.max(260, Math.min(720, 260 + Math.log10(d + 1) * 145)));
 }
 
-const INITIAL_STOP_DWELL_MS = 480;
-const ARRIVAL_DWELL_MS = 520;
+const INITIAL_STOP_DWELL_MS = 300;
+const ARRIVAL_DWELL_MS = 340;
+
+export const MIN_TRAIL_SPEED = 0.5;
+export const MAX_TRAIL_SPEED = 64;
+
+/**
+ * Map a normalized `[0, 1]` slider value logarithmically to playback speed (`0.5×` – `64×`),
+ * snapping to clean human-readable increments across both slow and ultra-fast ranges.
+ */
+export function speedFromSlider(pos01: number): number {
+  const t = Math.max(0, Math.min(1, pos01));
+  const raw = MIN_TRAIL_SPEED * (MAX_TRAIL_SPEED / MIN_TRAIL_SPEED) ** t;
+  if (raw < 2) return Math.round(raw * 10) / 10;
+  if (raw < 10) return Math.round(raw * 2) / 2;
+  return Math.min(MAX_TRAIL_SPEED, Math.round(raw));
+}
+
+/** Inverse mapping of `speedFromSlider`: playback speed -> normalized `[0, 1]` slider value. */
+export function sliderFromSpeed(speed: number): number {
+  const clamped = Math.max(MIN_TRAIL_SPEED, Math.min(MAX_TRAIL_SPEED, speed));
+  return Math.log(clamped / MIN_TRAIL_SPEED) / Math.log(MAX_TRAIL_SPEED / MIN_TRAIL_SPEED);
+}
+
+/** Compact formatted label for a playback speed (e.g. `0.5×`, `1×`, `2.5×`, `32×`). */
+export function formatTrailSpeed(speed: number): string {
+  const rounded = speed < 10 ? Math.round(speed * 10) / 10 : Math.round(speed);
+  return `${Number.isInteger(rounded) ? rounded.toFixed(0) : rounded.toFixed(1)}×`;
+}
+
+export interface ExportFrameState {
+  timeMs: number;
+  snap: TrajectoryPlaybackSnapshot;
+  /** Video clock elapsed ms (`frameIndex / fps * 1000`). */
+  videoElapsedMs: number;
+  /** Video-clock ms elapsed since `snap.currentStopIndex` was arrived at (for deterministic ripples/cards). */
+  arrivalElapsedMs: number;
+  /** True during the final hold period at the end of the exported video. */
+  isHoldTail: boolean;
+}
+
+/**
+ * Deterministically map an offline export frame (`0..totalFrames-1`) onto the trajectory timeline
+ * with an optional final hold tail so the complete stacked route stays visible at the end.
+ */
+export function exportFrameTimeline(
+  trajectory: GeoTrajectory,
+  frameIndex: number,
+  totalFrames: number,
+  fps: number,
+  holdSec = 1.5,
+): ExportFrameState {
+  const safeTotal = Math.max(1, totalFrames);
+  const f = Math.max(0, Math.min(safeTotal - 1, frameIndex));
+  const safeFps = Math.max(1, fps);
+  const videoElapsedMs = (f / safeFps) * 1000;
+
+  const maxHoldFrames = Math.floor(safeTotal * 0.25);
+  const holdFrames = Math.min(maxHoldFrames, Math.max(0, Math.round(holdSec * safeFps)));
+  const animFrames = Math.max(1, safeTotal - holdFrames);
+  const isHoldTail = f >= animFrames;
+  const animDurationMs = (animFrames / safeFps) * 1000;
+
+  const ratio = animFrames <= 1 ? 1 : Math.min(1, f / (animFrames - 1));
+  const timeMs = ratio * trajectory.totalDurationMs;
+  const snap = sampleTrajectoryAt(trajectory, timeMs);
+
+  let arrivalElapsedMs = videoElapsedMs;
+  if (trajectory.totalDurationMs > 0 && snap.currentStopIndex > 0) {
+    const arriveTimeMs = timeMsForStop(trajectory, snap.currentStopIndex);
+    const arriveVideoMs = (arriveTimeMs / trajectory.totalDurationMs) * animDurationMs;
+    arrivalElapsedMs = Math.max(0, videoElapsedMs - arriveVideoMs);
+  }
+
+  return {
+    timeMs,
+    snap,
+    videoElapsedMs,
+    arrivalElapsedMs,
+    isHoldTail,
+  };
+}
 
 export interface BuildTrajectoryOptions {
   /** Merge consecutive photos within this distance (km) into one chronological stop. Default 0.25 km. */

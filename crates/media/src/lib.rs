@@ -1,4 +1,5 @@
 pub mod chat;
+pub mod color;
 pub mod compress;
 pub mod dedup;
 pub mod edit;

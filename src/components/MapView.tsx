@@ -6,6 +6,8 @@ import {
   Compass,
   Crosshair,
   FastForward,
+  Film,
+  Gauge,
   Images,
   Layers,
   LocateFixed,
@@ -19,31 +21,40 @@ import {
   SkipForward,
   X,
 } from "lucide-react";
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { type GeoMediaPoint, type MapTileProvider, mapTileUrl, thumbUrl } from "../lib/api";
 import { formatDateTime, formatLocation, shortCityName } from "../lib/format";
 import { clusterGeoPoints, type GeoCluster } from "../lib/geoCluster";
 import { isInGcj02Region, projectDisplayCoord } from "../lib/geoCoord";
 import {
   buildGeoTrajectory,
-  computeCanonicalArc,
-  computeOverlapStrokeStyle,
   distanceToQuadBezier,
-  easeOutCubic,
-  evalQuadBezier,
+  formatTrailSpeed,
   type GeoTrajectory,
-  type QuadBezier,
+  MAX_TRAIL_SPEED,
+  MIN_TRAIL_SPEED,
   sampleTrajectoryAt,
-  sliceQuadBezier,
+  sliderFromSpeed,
+  speedFromSlider,
   timeMsForStop,
   type TrajectoryOverlapMode,
   type TrajectoryPlaybackSnapshot,
   type TrajectoryStop,
 } from "../lib/geoTrajectory";
+import {
+  type DrawnCorridorHit,
+  type DrawnStopHit,
+  drawTrajectoryScene,
+  formatDistanceKm,
+  formatShortDate,
+  parseCssColorRgb,
+  type Rgb,
+} from "../lib/geoTrajectoryRender";
 import { useLang, useT } from "../lib/i18n";
 import { isTauri, openExternal } from "../lib/platform";
 import { useUi } from "../lib/store";
 import { AudioTile } from "./AudioCard";
+import { MapTrailExportModal } from "./MapTrailExportModal";
 import { toast } from "./Toast";
 import { Badge, Button, cx, IconButton, isPageShortcut, Menu, MenuItem, MenuSeparator } from "./ui";
 
@@ -54,8 +65,7 @@ const MAP_STYLE_KEY = "shibapix.map.style";
 const MAP_SOURCE_KEY = "shibapix.map.source";
 const MAP_STRIP_COLLAPSED_KEY = "shibapix.map.stripCollapsed";
 const MAP_TRAIL_OVERLAP_KEY = "shibapix.map.trailOverlap";
-
-const TRAIL_SPEEDS = [0.5, 1, 2, 4, 8] as const;
+const MAP_TRAIL_SPEED_KEY = "shibapix.map.trailSpeed";
 
 interface TileConfig {
   provider: MapTileProvider;
@@ -146,77 +156,9 @@ function resolveTileConfig(
   }
 }
 
-type Rgb = [number, number, number];
-
-function parseCssColorRgb(raw: string): Rgb {
-  const s = raw.trim();
-  if (s.startsWith("#")) {
-    const hex = s.slice(1);
-    if (hex.length === 3) {
-      return [
-        parseInt(hex[0]! + hex[0]!, 16),
-        parseInt(hex[1]! + hex[1]!, 16),
-        parseInt(hex[2]! + hex[2]!, 16),
-      ];
-    }
-    if (hex.length >= 6) {
-      return [
-        parseInt(hex.slice(0, 2), 16),
-        parseInt(hex.slice(2, 4), 16),
-        parseInt(hex.slice(4, 6), 16),
-      ];
-    }
-  }
-  const m = s.match(/rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)/i);
-  if (m) {
-    return [Number(m[1]), Number(m[2]), Number(m[3])];
-  }
-  return [234, 74, 100];
-}
-
-function mixRgb(a: Rgb, b: Rgb, t: number): Rgb {
-  const k = Math.max(0, Math.min(1, t));
-  return [
-    Math.round(a[0] + (b[0] - a[0]) * k),
-    Math.round(a[1] + (b[1] - a[1]) * k),
-    Math.round(a[2] + (b[2] - a[2]) * k),
-  ];
-}
-
-function rgbaStr(rgb: Rgb, alpha: number): string {
-  return `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${alpha.toFixed(3)})`;
-}
-
-function formatDistanceKm(km: number): string {
-  if (km < 1) return `${Math.max(1, Math.round(km * 1000))} m`;
-  if (km < 10) return `${km.toFixed(1)} km`;
-  return `${Math.round(km).toLocaleString()} km`;
-}
-
-function formatShortDate(ts: number, lang: "zh" | "en"): string {
-  const d = new Date(ts * 1000);
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return lang === "zh" ? `${y}/${m}/${day}` : `${y}-${m}-${day}`;
-}
-
 interface MarkerEntry {
   marker: L.Marker;
   cluster: GeoCluster;
-}
-
-interface DrawnCorridorHit {
-  corridorId: number;
-  passes: number;
-  arc: QuadBezier;
-}
-
-interface DrawnStopHit {
-  stopIndex: number;
-  x: number;
-  y: number;
-  r: number;
 }
 
 interface HoveredCorridorInfo {
@@ -302,7 +244,14 @@ export function MapView({
   // Trajectory mode UI state
   const [trailOpen, setTrailOpen] = useState(false);
   const [trailPlaying, setTrailPlaying] = useState(false);
-  const [trailSpeedIdx, setTrailSpeedIdx] = useState(1); // 1x default
+  const [trailSpeed, setTrailSpeed] = useState<number>(() => {
+    const saved = Number(localStorage.getItem(MAP_TRAIL_SPEED_KEY));
+    if (Number.isFinite(saved) && saved >= MIN_TRAIL_SPEED && saved <= MAX_TRAIL_SPEED) {
+      return saved;
+    }
+    return 2;
+  });
+  const [exportModalOpen, setExportModalOpen] = useState(false);
   const [followCamera, setFollowCamera] = useState(false);
   const [showTrailPins, setShowTrailPins] = useState(false);
   const [activeStopIndex, setActiveStopIndex] = useState(0);
@@ -312,7 +261,11 @@ export function MapView({
   const [arrivalCardBelow, setArrivalCardBelow] = useState(false);
   const [hoveredCorridor, setHoveredCorridor] = useState<HoveredCorridorInfo | null>(null);
 
-  const trailSpeed = TRAIL_SPEEDS[trailSpeedIdx] ?? 1;
+  const updateTrailSpeed = (next: number) => {
+    const clamped = Math.max(MIN_TRAIL_SPEED, Math.min(MAX_TRAIL_SPEED, next));
+    setTrailSpeed(clamped);
+    localStorage.setItem(MAP_TRAIL_SPEED_KEY, String(clamped));
+  };
 
   const updateTileStyle = (next: TileStyle) => {
     setTileStyle(next);
@@ -397,6 +350,8 @@ export function MapView({
   activeStopIndexRef.current = activeStopIndex;
   const trailSpeedRef = useRef(trailSpeed);
   trailSpeedRef.current = trailSpeed;
+  const exportModalOpenRef = useRef(exportModalOpen);
+  exportModalOpenRef.current = exportModalOpen;
 
   // Exit trail cleanly if points drop below 2 stops while open.
   useEffect(() => {
@@ -495,302 +450,33 @@ export function MapView({
       ctx.save();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, size.x, size.y);
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
 
-      const baseRgb = accentRgbRef.current;
-      const dark = isDarkTileRef.current;
-      const mode = overlapModeRef.current;
-      const deepTarget: Rgb = dark ? [255, 226, 188] : [68, 12, 26];
-      const casingColor = dark ? "rgba(8, 10, 14, 0.52)" : "rgba(255, 255, 255, 0.72)";
-
-      // Project all stops up to the farthest reached stop (+ active leg destination if traveling).
-      const maxNeededStop = Math.min(
-        traj.stops.length - 1,
-        snap.activeLegIndex !== null ? snap.activeLegIndex + 1 : snap.currentStopIndex,
-      );
-      const stopPts = new Array<{ x: number; y: number }>(maxNeededStop + 1);
-      for (let i = 0; i <= maxNeededStop; i++) {
-        const s = traj.stops[i]!;
-        const p = map.latLngToContainerPoint([s.lat, s.lon]);
-        stopPts[i] = { x: p.x, y: p.y };
-      }
-
-      // Group completed legs by corridor so repeated routes stack with deeper tone and/or wider stroke.
-      const corridorLegs = new Map<number, number[]>();
-      for (let i = 0; i < snap.completedLegs; i++) {
-        const leg = traj.legs[i]!;
-        let list = corridorLegs.get(leg.corridorId);
-        if (!list) {
-          list = [];
-          corridorLegs.set(leg.corridorId, list);
-        }
-        list.push(i);
-      }
-
-      const corridorHits: DrawnCorridorHit[] = [];
-      const hovCorridor = hoveredCorridorIdRef.current;
-
-      if (mode === "depth") {
-        // Pure additive/composited depth stacking: draw every completed leg individually so exact
-        // AND partially overlapping trajectories physically deepen on canvas, plus richer ink per pass.
-        for (let i = 0; i < snap.completedLegs; i++) {
-          const leg = traj.legs[i]!;
-          const p0 = stopPts[leg.fromStopIndex]!;
-          const p1 = stopPts[leg.toStopIndex]!;
-          const arc = computeCanonicalArc(p0, p1);
-          const passIntensity = Math.min(1, Math.log2(leg.passIndex) / 3.2);
-          const strokeRgb = mixRgb(baseRgb, deepTarget, passIntensity * (dark ? 0.28 : 0.48));
-          const perPassAlpha = dark ? 0.28 : 0.26;
-
-          ctx.beginPath();
-          ctx.moveTo(arc.p0.x, arc.p0.y);
-          ctx.quadraticCurveTo(arc.cp.x, arc.cp.y, arc.p1.x, arc.p1.y);
-          ctx.strokeStyle = rgbaStr(strokeRgb, perPassAlpha);
-          ctx.lineWidth = 2.6;
-          ctx.stroke();
-        }
-        // Record corridor hit targets (and highlight hovered corridor cleanly).
-        for (const [cid, legIdxs] of corridorLegs) {
-          const repLeg = traj.legs[legIdxs[legIdxs.length - 1]!]!;
-          const arc = computeCanonicalArc(stopPts[repLeg.fromStopIndex]!, stopPts[repLeg.toStopIndex]!);
-          corridorHits.push({ corridorId: cid, passes: legIdxs.length, arc });
-          if (hovCorridor === cid) {
-            ctx.beginPath();
-            ctx.moveTo(arc.p0.x, arc.p0.y);
-            ctx.quadraticCurveTo(arc.cp.x, arc.cp.y, arc.p1.x, arc.p1.y);
-            ctx.strokeStyle = rgbaStr(baseRgb, 0.35);
-            ctx.lineWidth = 8.5;
-            ctx.stroke();
-            ctx.strokeStyle = rgbaStr(mixRgb(baseRgb, deepTarget, 0.45), 0.96);
-            ctx.lineWidth = 3.2;
-            ctx.stroke();
-          }
-        }
-      } else {
-        // "width" or "both": draw corridors sorted ascending by pass count so busiest routes rise on top.
-        const sortedCorridors = [...corridorLegs.entries()].sort((a, b) => a[1].length - b[1].length);
-
-        for (const [cid, legIdxs] of sortedCorridors) {
-          const passes = legIdxs.length;
-          const style = computeOverlapStrokeStyle(passes, mode);
-          const repLeg = traj.legs[legIdxs[legIdxs.length - 1]!]!;
-          const repFrom = stopPts[repLeg.fromStopIndex]!;
-          const repTo = stopPts[repLeg.toStopIndex]!;
-          const repArc = computeCanonicalArc(repFrom, repTo);
-          corridorHits.push({ corridorId: cid, passes, arc: repArc });
-
-          const strokeRgb = mixRgb(baseRgb, deepTarget, style.intensity * (dark ? 0.32 : 0.52));
-          const isHovered = hovCorridor === cid;
-
-          // Draw any distinct local branches (when zoomed in so endpoints are >14px apart on screen).
-          for (let j = 0; j < legIdxs.length - 1; j++) {
-            const leg = traj.legs[legIdxs[j]!]!;
-            const lf = stopPts[leg.fromStopIndex]!;
-            const lt = stopPts[leg.toStopIndex]!;
-            const sameDir =
-              Math.hypot(lf.x - repFrom.x, lf.y - repFrom.y) <= 14 &&
-              Math.hypot(lt.x - repTo.x, lt.y - repTo.y) <= 14;
-            const revDir =
-              !sameDir &&
-              Math.hypot(lf.x - repTo.x, lf.y - repTo.y) <= 14 &&
-              Math.hypot(lt.x - repFrom.x, lt.y - repFrom.y) <= 14;
-            if (sameDir || revDir) continue;
-            const bArc = computeCanonicalArc(lf, lt);
-            ctx.beginPath();
-            ctx.moveTo(bArc.p0.x, bArc.p0.y);
-            ctx.quadraticCurveTo(bArc.cp.x, bArc.cp.y, bArc.p1.x, bArc.p1.y);
-            ctx.strokeStyle = rgbaStr(baseRgb, mode === "both" ? 0.34 : 0.55);
-            ctx.lineWidth = 1.9;
-            ctx.stroke();
-          }
-
-          ctx.beginPath();
-          ctx.moveTo(repArc.p0.x, repArc.p0.y);
-          ctx.quadraticCurveTo(repArc.cp.x, repArc.cp.y, repArc.p1.x, repArc.p1.y);
-
-          if (isHovered) {
-            ctx.strokeStyle = rgbaStr(baseRgb, 0.32);
-            ctx.lineWidth = style.lineWidth + 7;
-            ctx.stroke();
-          } else if (passes >= 2) {
-            // Crisp cartographic casing underneath thickened corridors.
-            ctx.strokeStyle = casingColor;
-            ctx.lineWidth = style.lineWidth + 2.2;
-            ctx.stroke();
-          }
-
-          ctx.strokeStyle = rgbaStr(strokeRgb, isHovered ? Math.min(1, style.alpha + 0.18) : style.alpha);
-          ctx.lineWidth = isHovered ? style.lineWidth + 1.2 : style.lineWidth;
-          ctx.stroke();
-
-          // Subtle luminous / deep core for high-frequency corridors (3+ passes).
-          if (passes >= 3 && mode === "both") {
-            const coreRgb = dark ? mixRgb(baseRgb, [255, 245, 232], 0.55) : mixRgb(baseRgb, [45, 6, 16], 0.55);
-            ctx.strokeStyle = rgbaStr(coreRgb, dark ? 0.55 : 0.38);
-            ctx.lineWidth = Math.max(1.2, style.lineWidth * 0.28);
-            ctx.stroke();
-          }
-        }
-      }
-
-      drawnCorridorsRef.current = corridorHits;
-
-      // Active traveling leg + luminous comet tail + directional head
-      if (snap.activeLegIndex !== null) {
-        const leg = traj.legs[snap.activeLegIndex]!;
-        const fromPt = stopPts[leg.fromStopIndex]!;
-        const toPt = stopPts[leg.toStopIndex]!;
-        const fullArc = computeCanonicalArc(fromPt, toPt);
-        const tProg = snap.activeLegProgress;
-        const partial = sliceQuadBezier(fullArc, 0, tProg);
-
-        // Active path drawn so far
-        ctx.beginPath();
-        ctx.moveTo(partial.p0.x, partial.p0.y);
-        ctx.quadraticCurveTo(partial.cp.x, partial.cp.y, partial.p1.x, partial.p1.y);
-        ctx.strokeStyle = rgbaStr(baseRgb, 0.24);
-        ctx.lineWidth = 7;
-        ctx.stroke();
-        ctx.strokeStyle = rgbaStr(baseRgb, 0.92);
-        ctx.lineWidth = 3;
-        ctx.stroke();
-
-        // Bright comet tail behind moving head
-        const tailStart = Math.max(0, tProg - 0.32);
-        if (tProg > 0.01) {
-          const tail = sliceQuadBezier(fullArc, tailStart, tProg);
-          ctx.beginPath();
-          ctx.moveTo(tail.p0.x, tail.p0.y);
-          ctx.quadraticCurveTo(tail.cp.x, tail.cp.y, tail.p1.x, tail.p1.y);
-          ctx.strokeStyle = dark ? "rgba(255, 255, 255, 0.82)" : rgbaStr(mixRgb(baseRgb, [255, 255, 255], 0.45), 0.9);
-          ctx.lineWidth = 2.2;
-          ctx.stroke();
-        }
-
-        const { point: head, angle } = evalQuadBezier(fullArc, tProg);
-        // Outer glow halo
-        ctx.beginPath();
-        ctx.arc(head.x, head.y, 11.5, 0, Math.PI * 2);
-        ctx.fillStyle = rgbaStr(baseRgb, 0.24);
-        ctx.fill();
-
-        // Accent beacon ring
-        ctx.beginPath();
-        ctx.arc(head.x, head.y, 5.5, 0, Math.PI * 2);
-        ctx.fillStyle = rgbaStr(baseRgb, 1);
-        ctx.fill();
-        ctx.strokeStyle = "#ffffff";
-        ctx.lineWidth = 2;
-        ctx.stroke();
-
-        // Subtle forward directional chevron
-        const tipDist = 11;
-        ctx.save();
-        ctx.translate(head.x, head.y);
-        ctx.rotate(angle);
-        ctx.beginPath();
-        ctx.moveTo(tipDist, 0);
-        ctx.lineTo(tipDist - 4.5, -3.2);
-        ctx.lineTo(tipDist - 4.5, 3.2);
-        ctx.closePath();
-        ctx.fillStyle = dark ? "#ffffff" : rgbaStr(baseRgb, 0.95);
-        ctx.fill();
-        ctx.restore();
-      }
-
-      // Visited stop nodes (deduplicated visually by keeping latest stop per screen position, active on top)
-      const reachedStopCount = snap.completedLegs + 1;
-      const stopHits: DrawnStopHit[] = [];
-      const hovStop = hoveredStopIndexRef.current;
-
-      for (let i = 0; i < reachedStopCount && i < stopPts.length; i++) {
-        const pt = stopPts[i]!;
-        const stop = traj.stops[i]!;
-        const isCurrent = i === snap.currentStopIndex && snap.activeLegIndex === null;
-        const isHovered = i === hovStop;
-        const baseR = 3.6 + Math.min(2.8, Math.log2(stop.items.length + 1) * 0.68);
-        const r = isCurrent ? baseR + 2 : isHovered ? baseR + 1.8 : baseR;
-        stopHits.push({ stopIndex: i, x: pt.x, y: pt.y, r: Math.max(10, r + 6) });
-
-        if (isHovered || isCurrent) {
-          ctx.beginPath();
-          ctx.arc(pt.x, pt.y, r + 5.5, 0, Math.PI * 2);
-          ctx.fillStyle = rgbaStr(baseRgb, isCurrent ? 0.24 : 0.18);
-          ctx.fill();
-        }
-
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
-        ctx.fillStyle = isCurrent
-          ? "#ffffff"
-          : dark
-            ? "#ffffff"
-            : rgbaStr(mixRgb(baseRgb, [48, 8, 18], 0.18), 0.95);
-        ctx.fill();
-        ctx.strokeStyle = isCurrent
-          ? rgbaStr(baseRgb, 1)
-          : dark
-            ? rgbaStr(baseRgb, 0.95)
-            : "#ffffff";
-        ctx.lineWidth = isCurrent ? 2.6 : 1.75;
-        ctx.stroke();
-      }
-      drawnStopsRef.current = stopHits;
-
-      // Expanding sonar ripple arrival animation when reaching a different location
-      let needsContinue = false;
       const ripple = rippleRef.current;
-      if (ripple && ripple.stopIndex < stopPts.length) {
-        const elapsed = (nowPerfMs - ripple.startPerfMs) / 880;
-        if (elapsed >= 0 && elapsed < 1) {
-          needsContinue = true;
-          const pt = stopPts[ripple.stopIndex]!;
+      const res = drawTrajectoryScene(ctx, {
+        trajectory: traj,
+        snap,
+        project: (lat, lon) => {
+          const p = map.latLngToContainerPoint([lat, lon]);
+          return { x: p.x, y: p.y };
+        },
+        mode: overlapModeRef.current,
+        baseRgb: accentRgbRef.current,
+        isDarkTile: isDarkTileRef.current,
+        hoveredCorridorId: hoveredCorridorIdRef.current,
+        hoveredStopIndex: hoveredStopIndexRef.current,
+        ripple: ripple
+          ? { stopIndex: ripple.stopIndex, elapsedMs: nowPerfMs - ripple.startPerfMs }
+          : null,
+      });
 
-          // Soft flash burst
-          const flashT = Math.min(1, elapsed * 1.8);
-          const flashR = 6 + easeOutCubic(flashT) * 20;
-          ctx.beginPath();
-          ctx.arc(pt.x, pt.y, flashR, 0, Math.PI * 2);
-          ctx.fillStyle = rgbaStr(baseRgb, (1 - flashT) * 0.28);
-          ctx.fill();
-
-          // Primary sonar ring
-          const p1 = easeOutCubic(elapsed);
-          ctx.beginPath();
-          ctx.arc(pt.x, pt.y, 7 + p1 * 38, 0, Math.PI * 2);
-          ctx.strokeStyle = rgbaStr(baseRgb, (1 - p1) * 0.88);
-          ctx.lineWidth = Math.max(0.8, 2.8 * (1 - p1 * 0.72));
-          ctx.stroke();
-
-          // Secondary staggered sonar ring
-          if (elapsed > 0.18) {
-            const p2 = easeOutCubic((elapsed - 0.18) / 0.82);
-            ctx.beginPath();
-            ctx.arc(pt.x, pt.y, 6 + p2 * 28, 0, Math.PI * 2);
-            ctx.strokeStyle = dark
-              ? `rgba(255, 255, 255, ${((1 - p2) * 0.7).toFixed(3)})`
-              : rgbaStr(baseRgb, (1 - p2) * 0.65);
-            ctx.lineWidth = Math.max(0.7, 2.1 * (1 - p2 * 0.7));
-            ctx.stroke();
-          }
-
-          // Popping center dot
-          const pop = Math.sin(Math.min(1, elapsed * 2.4) * Math.PI);
-          ctx.beginPath();
-          ctx.arc(pt.x, pt.y, 5.5 + pop * 2.4, 0, Math.PI * 2);
-          ctx.fillStyle = "#ffffff";
-          ctx.fill();
-          ctx.strokeStyle = rgbaStr(baseRgb, 1);
-          ctx.lineWidth = 2.6;
-          ctx.stroke();
-        } else if (elapsed >= 1) {
-          rippleRef.current = null;
-        }
+      drawnCorridorsRef.current = res.corridorHits;
+      drawnStopsRef.current = res.stopHits;
+      if (ripple && !res.rippleActive && nowPerfMs - ripple.startPerfMs >= 880) {
+        rippleRef.current = null;
       }
 
       ctx.restore();
-      return { needsContinue, snap };
+      return { needsContinue: res.rippleActive, snap };
     },
     [],
   );
@@ -1489,7 +1175,7 @@ export function MapView({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const ui = useUi.getState();
-      if (ui.lightboxMediaId || ui.slideshow || ui.studio || ui.editing || !isPageShortcut(e)) return;
+      if (ui.lightboxMediaId || ui.slideshow || ui.studio || ui.editing || exportModalOpenRef.current || !isPageShortcut(e)) return;
       if (e.key === "Escape" && trailOpenRef.current) {
         e.preventDefault();
         exitTrailMode();
@@ -1813,14 +1499,43 @@ export function MapView({
                   <Button size="sm" variant="ghost" onClick={showAllTrail}>
                     <FastForward size={13} /> {t("map.trailShowAll")}
                   </Button>
-                  <button
-                    type="button"
-                    title={t("map.trailSpeed")}
-                    onClick={() => setTrailSpeedIdx((i) => (i + 1) % TRAIL_SPEEDS.length)}
-                    className="tabular ml-0.5 inline-flex h-7 min-w-[38px] items-center justify-center rounded-md bg-hover px-2 text-[11.5px] font-semibold text-fg transition-colors hover:bg-active"
-                  >
-                    {trailSpeed}×
-                  </button>
+                  <div className="mx-0.5 h-4 w-px bg-line-strong" />
+                  {/* Continuous Logarithmic Speed Slider (0.5x – 64x) */}
+                  {(() => {
+                    const sliderPos = sliderFromSpeed(trailSpeed) * 100;
+                    const estSec = Math.max(0.1, trajectory.totalDurationMs / (trailSpeed * 1000));
+                    const estLabel = estSec < 10 ? estSec.toFixed(1) : String(Math.round(estSec));
+                    return (
+                      <div
+                        className="flex items-center gap-1.5 rounded-lg bg-hover/70 px-2 py-0.5"
+                        title={t("map.trailSpeedSlider", { sec: estLabel })}
+                      >
+                        <Gauge size={13} className="shrink-0 text-fg-3" />
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          step={0.5}
+                          value={sliderPos}
+                          aria-label={t("map.trailSpeed")}
+                          onChange={(e) => {
+                            const next = speedFromSlider(Number(e.target.value) / 100);
+                            updateTrailSpeed(next);
+                          }}
+                          style={{ "--fill": `${sliderPos.toFixed(1)}%` } as CSSProperties}
+                          className="slider w-[82px] sm:w-[96px]"
+                        />
+                        <button
+                          type="button"
+                          onDoubleClick={() => updateTrailSpeed(1)}
+                          onClick={() => updateTrailSpeed(trailSpeed >= 32 ? 1 : trailSpeed < 4 ? 4 : trailSpeed < 16 ? 16 : 64)}
+                          className="tabular min-w-[34px] text-right text-[11.5px] font-semibold text-fg transition-colors hover:text-accent"
+                        >
+                          {formatTrailSpeed(trailSpeed)}
+                        </button>
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Live Chronological Readout */}
@@ -1894,6 +1609,18 @@ export function MapView({
                   >
                     <MapPin size={14} />
                   </IconButton>
+                  <div className="h-4 w-px bg-line-strong" />
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      trailPlayingRef.current = false;
+                      setTrailPlaying(false);
+                      setExportModalOpen(true);
+                    }}
+                  >
+                    <Film size={13} /> {t("map.exportVideo")}
+                  </Button>
                   <IconButton label={t("map.trailClose")} onClick={exitTrailMode}>
                     <X size={14} />
                   </IconButton>
@@ -2049,6 +1776,34 @@ export function MapView({
             ))}
         </div>
       )}
+
+      {/* Custom-Duration Trajectory Video Export Dialog */}
+      <MapTrailExportModal
+        open={exportModalOpen}
+        onClose={() => setExportModalOpen(false)}
+        trajectory={trajectory}
+        initialOverlapMode={overlapMode}
+        provider={tileCfg.provider}
+        overlayProvider={tileCfg.overlayProvider}
+        maxZoom={tileCfg.maxZoom}
+        browserTone={tileCfg.browserTone}
+        attributionText={tileCfg.attribution}
+        isDarkTile={isDarkTile}
+        baseRgb={accentRgbRef.current}
+        getCurrentView={() => {
+          const map = mapRef.current;
+          if (!map) return undefined;
+          const center = map.getCenter();
+          const size = map.getSize();
+          return {
+            centerLat: center.lat,
+            centerLon: center.lng,
+            zoom: map.getZoom(),
+            viewWidth: size.x,
+            viewHeight: size.y,
+          };
+        }}
+      />
     </div>
   );
 }

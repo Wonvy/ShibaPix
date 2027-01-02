@@ -103,7 +103,7 @@ pub struct Writer {
     to: Option<ChildStdin>,
     errors: Option<std::thread::JoinHandle<String>>,
     // Deleted when the film is done.
-    _sound: Sound,
+    _sound: Option<Sound>,
 }
 
 struct Sound(PathBuf);
@@ -139,7 +139,30 @@ impl Writer {
             let _ = err.map(|mut e| e.read_to_string(&mut text));
             text
         });
-        Ok(Self { child, to, errors: Some(errors), _sound: sound })
+        Ok(Self { child, to, errors: Some(errors), _sound: Some(sound) })
+    }
+
+    pub fn create_video_only(out: &Path, (w, h): (u32, u32), fps: u32, tools: &Tools) -> Result<Self> {
+        let ffmpeg = binary(tools)?;
+        let cs = if h >= 720 { "bt709" } else { "smpte170m" };
+        let mut child = tool_command(ffmpeg)
+            .args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "nv12", "-color_range", "tv", "-colorspace", cs])
+            .args(["-s", &format!("{w}x{h}"), "-r", &fps.to_string(), "-i", "pipe:0"])
+            .args(["-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p"])
+            .args(["-colorspace", cs, "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"])
+            .args(["-movflags", "+faststart", "-f", "mp4"])
+            .arg(out)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let (to, err) = (child.stdin.take(), child.stderr.take());
+        let errors = std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = err.map(|mut e| e.read_to_string(&mut text));
+            text
+        });
+        Ok(Self { child, to, errors: Some(errors), _sound: None })
     }
 
     fn reason(&mut self) -> MediaError {

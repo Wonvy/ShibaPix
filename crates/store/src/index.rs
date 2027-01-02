@@ -74,6 +74,10 @@ pub struct ThumbUpdate {
     pub chat_confidence: u8,
     /// Offline visual text-density score (`0..=100`) for images.
     pub text_score: Option<u8>,
+    /// Comma-separated top dominant hex swatches (up to 5).
+    pub color_palette: Option<String>,
+    /// Bitmask of prominent perceptual color buckets.
+    pub color_buckets: Option<i32>,
 }
 
 /// One media item queued for the unified single-pass AI scanner (decode once, run all needed models).
@@ -121,6 +125,8 @@ impl Store {
             ("location_name", "location_name TEXT"),
             ("semantic_scanned", "semantic_scanned INTEGER NOT NULL DEFAULT 0"),
             ("text_score", "text_score INTEGER"),
+            ("color_palette", "color_palette TEXT"),
+            ("color_buckets", "color_buckets INTEGER"),
         ] {
             if !cols.contains(name) {
                 self.conn.execute(&format!("ALTER TABLE media_items ADD COLUMN {ddl}"), [])?;
@@ -150,7 +156,8 @@ impl Store {
              CREATE INDEX IF NOT EXISTS idx_media_pending ON media_items(storage_id) WHERE indexed = 0;
              CREATE INDEX IF NOT EXISTS idx_media_unthumbed ON media_items(taken_at DESC) WHERE thumb_ready = 0;
              CREATE INDEX IF NOT EXISTS idx_media_location ON media_items(location_name) WHERE location_name IS NOT NULL;
-             CREATE INDEX IF NOT EXISTS idx_media_text_score ON media_items(deleted, text_score);",
+             CREATE INDEX IF NOT EXISTS idx_media_text_score ON media_items(deleted, text_score);
+             CREATE INDEX IF NOT EXISTS idx_media_color_buckets ON media_items(deleted, color_buckets);",
         )?;
         Ok(())
     }
@@ -177,6 +184,8 @@ impl Store {
                     sha256 = CASE WHEN {SAME} THEN sha256 END,
                     dhash = CASE WHEN {SAME} THEN dhash END,
                     text_score = CASE WHEN {SAME} THEN text_score END,
+                    color_palette = CASE WHEN {SAME} THEN color_palette END,
+                    color_buckets = CASE WHEN {SAME} THEN color_buckets END,
                     category = CASE WHEN {SAME} THEN category ELSE excluded.category END,
                     size_bytes = excluded.size_bytes,
                     modified_at = excluded.modified_at"
@@ -356,10 +365,18 @@ impl Store {
             if u.ok {
                 tx.prepare_cached(
                     "UPDATE media_items SET thumb_ready = 1, dhash = COALESCE(?2, dhash),
-                        text_score = COALESCE(?3, text_score)
+                        text_score = COALESCE(?3, text_score),
+                        color_palette = COALESCE(?4, color_palette),
+                        color_buckets = COALESCE(?5, color_buckets)
                      WHERE id = ?1",
                 )?
-                .execute(params![u.id, u.dhash, u.text_score.map(i32::from)])?;
+                .execute(params![
+                    u.id,
+                    u.dhash,
+                    u.text_score.map(i32::from),
+                    u.color_palette,
+                    u.color_buckets
+                ])?;
             } else {
                 tx.prepare_cached("UPDATE media_items SET thumb_attempts = thumb_attempts + 1 WHERE id = ?1")?
                     .execute(params![u.id])?;
@@ -495,6 +512,38 @@ impl Store {
         self.set_setting("category_version", &serde_json::json!(CLASSIFIER_VERSION))
     }
 
+    /// Cached-thumbnail images & videos (including screenshots / WeChat screenshots) whose color
+    /// card has not been extracted yet.
+    pub fn list_color_backfill_ids(&self, limit: i64) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id FROM media_items
+             WHERE deleted = 0 AND media_type IN ('image', 'video') AND thumb_ready = 1
+               AND color_buckets IS NULL
+             ORDER BY taken_at DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Persist extracted color palettes & bucket bitmasks in a single transaction.
+    pub fn apply_colors(&self, updates: &[(String, String, i32)]) -> Result<usize> {
+        if updates.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let mut changed = 0usize;
+        for (id, palette, buckets) in updates {
+            changed += tx
+                .prepare_cached(
+                    "UPDATE media_items SET color_palette = ?2, color_buckets = ?3 WHERE id = ?1",
+                )?
+                .execute(params![id, palette, buckets])?;
+        }
+        tx.commit()?;
+        Ok(changed)
+    }
+
     /// Number of items per source category, for the filter menu.
     pub fn category_counts(&self, storage_id: Option<&str>) -> Result<HashMap<String, i64>> {
         let mut stmt = self.conn.prepare_cached(
@@ -583,7 +632,7 @@ mod tests {
             .unwrap();
         assert_eq!(s.list_pending_files(&sid, 0, 10).unwrap().len(), 1, "a restart only sees what is left");
 
-        let thumb = |ok| ThumbUpdate { id: "id1-10".into(), ok, dhash: Some("ff".into()), chat_confidence: 0, text_score: Some(10) };
+        let thumb = |ok| ThumbUpdate { id: "id1-10".into(), ok, dhash: Some("ff".into()), chat_confidence: 0, text_score: Some(10), color_palette: Some("#1e88e5,#ffffff".into()), color_buckets: Some((1 << 5) | (1 << 9)) };
         s.apply_thumbs(&[thumb(true)]).unwrap();
         s.set_favorite(&["id1-10".into()], true).unwrap();
         s.set_rating(&["id1-10".into()], 4).unwrap();
@@ -604,7 +653,7 @@ mod tests {
         let raw = FoundFile { format: "raw", ..found(2, 10) };
         s.index_files(&sid, &[found(1, 10), raw], 1).unwrap();
         let read = |id: &str| MetaUpdate { id: id.into(), taken_at: 5, ..Default::default() };
-        let failed = ThumbUpdate { id: "id2-10".into(), ok: false, dhash: None, chat_confidence: 0, text_score: None };
+        let failed = ThumbUpdate { id: "id2-10".into(), ok: false, dhash: None, chat_confidence: 0, text_score: None, color_palette: None, color_buckets: None };
         s.apply_metadata(&[read("id1-10"), read("id2-10")]).unwrap();
         (0..MAX_THUMB_ATTEMPTS).for_each(|_| drop(s.apply_thumbs(std::slice::from_ref(&failed)).unwrap()));
         s.migrate_index_columns().unwrap();
@@ -623,7 +672,7 @@ mod tests {
         s.index_files(&sid, &[found(1, 10)], 1).unwrap();
         for _ in 0..MAX_THUMB_ATTEMPTS {
             assert_eq!(s.list_thumb_work(&sid, 10).unwrap().len(), 1);
-            s.apply_thumbs(&[ThumbUpdate { id: "id1-10".into(), ok: false, dhash: None, chat_confidence: 0, text_score: None }])
+            s.apply_thumbs(&[ThumbUpdate { id: "id1-10".into(), ok: false, dhash: None, chat_confidence: 0, text_score: None, color_palette: None, color_buckets: None }])
                 .unwrap();
         }
         assert!(s.list_thumb_work(&sid, 10).unwrap().is_empty());
@@ -692,9 +741,9 @@ mod tests {
 
         // Confidence 1 promotes only known screenshots, not chat_media or uncategorized.
         s.apply_thumbs(&[
-            ThumbUpdate { id: "id1-10".into(), ok: true, dhash: None, chat_confidence: 1, text_score: Some(60) },
-            ThumbUpdate { id: "id2-10".into(), ok: true, dhash: None, chat_confidence: 1, text_score: Some(5) },
-            ThumbUpdate { id: "id3-10".into(), ok: true, dhash: None, chat_confidence: 1, text_score: Some(30) },
+            ThumbUpdate { id: "id1-10".into(), ok: true, dhash: None, chat_confidence: 1, text_score: Some(60), color_palette: Some("#95ec69,#ededed".into()), color_buckets: Some((1 << 3) | (1 << 9)) },
+            ThumbUpdate { id: "id2-10".into(), ok: true, dhash: None, chat_confidence: 1, text_score: Some(5), color_palette: Some("#e53935,#ffffff".into()), color_buckets: Some((1 << 0) | (1 << 9)) },
+            ThumbUpdate { id: "id3-10".into(), ok: true, dhash: None, chat_confidence: 1, text_score: Some(30), color_palette: Some("#1e88e5".into()), color_buckets: Some(1 << 5) },
         ]).unwrap();
         let count_chat = || {
             let f = MediaFilter { category: Some(CATEGORY_CHAT_SCREENSHOT.into()), ..Default::default() };
@@ -704,10 +753,10 @@ mod tests {
 
         // Confidence 2 promotes chat_media + vertical non-camera images, never camera or landscape.
         s.apply_thumbs(&[
-            ThumbUpdate { id: "id2-10".into(), ok: true, dhash: None, chat_confidence: 2, text_score: Some(5) },
-            ThumbUpdate { id: "id3-10".into(), ok: true, dhash: None, chat_confidence: 2, text_score: Some(30) },
-            ThumbUpdate { id: "id4-10".into(), ok: true, dhash: None, chat_confidence: 2, text_score: Some(0) },
-            ThumbUpdate { id: "id5-10".into(), ok: true, dhash: None, chat_confidence: 2, text_score: Some(0) },
+            ThumbUpdate { id: "id2-10".into(), ok: true, dhash: None, chat_confidence: 2, text_score: Some(5), color_palette: None, color_buckets: None },
+            ThumbUpdate { id: "id3-10".into(), ok: true, dhash: None, chat_confidence: 2, text_score: Some(30), color_palette: None, color_buckets: None },
+            ThumbUpdate { id: "id4-10".into(), ok: true, dhash: None, chat_confidence: 2, text_score: Some(0), color_palette: None, color_buckets: None },
+            ThumbUpdate { id: "id5-10".into(), ok: true, dhash: None, chat_confidence: 2, text_score: Some(0), color_palette: None, color_buckets: None },
         ]).unwrap();
         assert_eq!(count_chat(), 3);
         assert_eq!(s.list_chat_candidates().unwrap().len(), 0);
@@ -731,6 +780,23 @@ mod tests {
         }).unwrap();
         assert_eq!(no_text.len(), 1);
         assert_eq!(no_text[0].id, "id2-10");
+
+        // Color filter works on WeChat screenshots as well as regular photos, and preserves palette.
+        let green_chats = s.list_media(&MediaFilter {
+            category: Some(CATEGORY_CHAT_SCREENSHOT.into()),
+            color: Some("green".into()),
+            ..Default::default()
+        }).unwrap();
+        assert_eq!(green_chats.len(), 1);
+        assert_eq!(green_chats[0].id, "id1-10");
+        assert_eq!(green_chats[0].color_palette.as_deref(), Some("#95ec69,#ededed"));
+
+        let red_and_white = s.list_media(&MediaFilter {
+            color: Some("red,white".into()),
+            ..Default::default()
+        }).unwrap();
+        assert_eq!(red_and_white.len(), 1);
+        assert_eq!(red_and_white[0].id, "id2-10");
 
         let sorted: Vec<Vec<serde_json::Value>> = serde_json::from_str(
             &s.list_media_compact(&MediaFilter {

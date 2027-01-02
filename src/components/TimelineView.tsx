@@ -36,6 +36,7 @@ import {
 } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type Album, api, type GridItem, type Person, thumbUrl } from "../lib/api";
+import { findColorSwatch, parseColorFilter } from "../lib/colors";
 import { groupMediaByDay } from "../lib/format";
 import {
   computeMasonryLayout,
@@ -44,11 +45,12 @@ import {
   type MasonryLayout,
   visibleMasonryCards,
 } from "../lib/gridLayout";
-import { useLang, useT } from "../lib/i18n";
+import { type MessageKey, useLang, useT } from "../lib/i18n";
 import { dayStart, dayValue, type TextDensityPreset, textPresetOf, textPresetPatch } from "../lib/filters";
 import { type Memory, onThisDay } from "../lib/memories";
 import { dragOut, formatDuration, formatSize, revealInDir } from "../lib/platform";
 import { formatYearMonth, type MonthAnchor } from "../lib/timelineScrubber";
+import { ColorSwatchPicker } from "./ColorSwatches";
 import { MarqueeOverlay, useMarqueeSelect } from "./MarqueeOverlay";
 import { toast } from "./Toast";
 import { AudioTile } from "./AudioCard";
@@ -136,6 +138,8 @@ export const TimelineView = memo(function TimelineView({
   const setSort = useUi((s) => s.setSort);
   const textPreset = textPresetOf(more);
   const showTextTools = categoryFilter !== "all" || textPreset !== "all";
+  const activeColors = parseColorFilter(more.color);
+  const showColorStrip = showTextTools || activeColors.length > 0;
   const filterNames = [
     categoryFilter !== "all" && t(`category.${categoryFilter}`),
     textPreset !== "all" &&
@@ -146,6 +150,10 @@ export const TimelineView = memo(function TimelineView({
             ? "textFilter.has"
             : "textFilter.none",
       ),
+    activeColors.length > 0 &&
+      activeColors
+        .map((c) => t(`color.${c}` as MessageKey))
+        .join("+"),
     ratingFilter > 0 && t(ratingFilter === 5 ? "rating.exact" : "rating.atLeast", { n: ratingFilter }),
     more.tag && `#${more.tag}`,
     more.camera,
@@ -687,96 +695,89 @@ export const TimelineView = memo(function TimelineView({
     </>
   );
 
-  if (!loading && items.length === 0) {
-    return (
-      <EmptyState
-        icon={hasStorages ? <Images size={36} strokeWidth={1.25} /> : <FolderPlus size={36} strokeWidth={1.25} />}
-        title={hasStorages ? t("empty.noMatches") : t("empty.title")}
-        hint={hasStorages ? undefined : t("empty.subtitle")}
-      >
-        {hasStorages ? (
-          <Button
-            variant="secondary"
-            onClick={clearFilters}
-          >
-            {t("empty.clearFilters")}
-          </Button>
-        ) : (
-          <>
-            <Button variant="primary" onClick={onQuickAddLocal}>
-              <FolderPlus size={15} />
-              {t("empty.addLocal")}
-            </Button>
-            <Button variant="secondary" onClick={onOpenAddStorage}>
-              <HardDrive size={15} />
-              {t("empty.addStorage")}
-            </Button>
-          </>
+  const filterBar = filtered && (
+    <div className="flex shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 px-6 pb-2 text-[12.5px]">
+      <span className="flex items-center gap-1.5 font-medium text-fg">
+        {activeColors.length > 0 && (
+          <span className="inline-flex items-center gap-0.5">
+            {activeColors.map((c) => {
+              const sw = findColorSwatch(c);
+              return sw ? (
+                <span
+                  key={c}
+                  style={{ backgroundColor: sw.hex }}
+                  className="size-2.5 rounded-full ring-1 ring-line-strong"
+                />
+              ) : null;
+            })}
+          </span>
         )}
-      </EmptyState>
-    );
-  }
-
-  return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      {filtered && (
-        <div className="flex shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 px-6 pb-2 text-[12.5px]">
-          <span className="font-medium text-fg">
-            {filterNames.join(" · ")}
-          </span>
-          <span className="tabular text-fg-3">
-            {t("category.summary", { n: items.length, size: formatSize(totalBytes) })}
-          </span>
-          <span className="min-w-0 flex-1 basis-48 text-[12px] text-fg-3">
-            {quickSelect ? t("timeline.quickSelectHint") : categoryFilter !== "all" ? t("category.hint") : ""}
-          </span>
-          {more.tag && <TagManager tag={more.tag} />}
-          {showTextTools && (
-            <div className="flex items-center gap-0.5 rounded-lg bg-hover p-0.5" role="group" aria-label={t("filter.text")}>
-              {(
-                [
-                  ["all", t("textFilter.all")],
-                  ["has_text", t("textFilter.has")],
-                  ["text_heavy", t("textFilter.heavy")],
-                  ["no_text", t("textFilter.none")],
-                ] as [TextDensityPreset, string][]
-              ).map(([preset, label]) => (
-                <button
-                  key={preset}
-                  type="button"
-                  aria-pressed={textPreset === preset}
-                  onClick={() => setMoreFilters(textPresetPatch(preset))}
-                  className={cx(
-                    "h-6 whitespace-nowrap rounded-md px-2 text-[11.5px] font-medium transition-colors",
-                    textPreset === preset ? "bg-active text-fg shadow-xs" : "text-fg-3 hover:text-fg",
-                  )}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          )}
-          {showTextTools && (
-            <Button
-              size="sm"
-              variant={sort === "text_desc" ? "primary" : "secondary"}
-              onClick={() => setSort(sort === "text_desc" ? "taken_desc" : "text_desc")}
+        {filterNames.join(" · ")}
+      </span>
+      <span className="tabular text-fg-3">
+        {t("category.summary", { n: items.length, size: formatSize(totalBytes) })}
+      </span>
+      <span className="min-w-0 flex-1 basis-48 text-[12px] text-fg-3">
+        {quickSelect ? t("timeline.quickSelectHint") : categoryFilter !== "all" ? t("category.hint") : ""}
+      </span>
+      {more.tag && <TagManager tag={more.tag} />}
+      {showColorStrip && (
+        <div className="flex items-center rounded-lg bg-hover px-2 py-1">
+          <ColorSwatchPicker
+            compact
+            value={more.color}
+            onChange={(color) => setMoreFilters({ color })}
+          />
+        </div>
+      )}
+      {showTextTools && (
+        <div className="flex items-center gap-0.5 rounded-lg bg-hover p-0.5" role="group" aria-label={t("filter.text")}>
+          {(
+            [
+              ["all", t("textFilter.all")],
+              ["has_text", t("textFilter.has")],
+              ["text_heavy", t("textFilter.heavy")],
+              ["no_text", t("textFilter.none")],
+            ] as [TextDensityPreset, string][]
+          ).map(([preset, label]) => (
+            <button
+              key={preset}
+              type="button"
+              aria-pressed={textPreset === preset}
+              onClick={() => setMoreFilters(textPresetPatch(preset))}
+              className={cx(
+                "h-6 whitespace-nowrap rounded-md px-2 text-[11.5px] font-medium transition-colors",
+                textPreset === preset ? "bg-active text-fg shadow-xs" : "text-fg-3 hover:text-fg",
+              )}
             >
-              <ArrowDownWideNarrow size={13} />
-              {t("textFilter.sortDesc")}
-            </Button>
-          )}
-          {categoryFilter !== "all" && (
-            <Button
-              size="sm"
-              variant="secondary"
-              busy={reclassifying}
-              onClick={() => void handleReclassify()}
-            >
-              {!reclassifying && <RefreshCw size={12.5} />}
-              {t("category.reclassify")}
-            </Button>
-          )}
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+      {showTextTools && (
+        <Button
+          size="sm"
+          variant={sort === "text_desc" ? "primary" : "secondary"}
+          onClick={() => setSort(sort === "text_desc" ? "taken_desc" : "text_desc")}
+        >
+          <ArrowDownWideNarrow size={13} />
+          {t("textFilter.sortDesc")}
+        </Button>
+      )}
+      {categoryFilter !== "all" && (
+        <Button
+          size="sm"
+          variant="secondary"
+          busy={reclassifying}
+          onClick={() => void handleReclassify()}
+        >
+          {!reclassifying && <RefreshCw size={12.5} />}
+          {t("category.reclassify")}
+        </Button>
+      )}
+      {items.length > 0 && (
+        <>
           <Button
             size="sm"
             variant="secondary"
@@ -816,11 +817,50 @@ export const TimelineView = memo(function TimelineView({
               {t("category.deleteSelected", { n: selectedIds.length })}
             </Button>
           )}
-          <Button size="sm" variant="ghost" onClick={clearFilters}>
-            <X size={13} /> {t("empty.clearFilters")}
-          </Button>
-        </div>
+        </>
       )}
+      <Button size="sm" variant="ghost" onClick={clearFilters}>
+        <X size={13} /> {t("empty.clearFilters")}
+      </Button>
+    </div>
+  );
+
+  if (!loading && items.length === 0) {
+    return (
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {filterBar}
+        <EmptyState
+          icon={hasStorages ? <Images size={36} strokeWidth={1.25} /> : <FolderPlus size={36} strokeWidth={1.25} />}
+          title={hasStorages ? t("empty.noMatches") : t("empty.title")}
+          hint={hasStorages ? undefined : t("empty.subtitle")}
+        >
+          {hasStorages ? (
+            <Button
+              variant="secondary"
+              onClick={clearFilters}
+            >
+              {t("empty.clearFilters")}
+            </Button>
+          ) : (
+            <>
+              <Button variant="primary" onClick={onQuickAddLocal}>
+                <FolderPlus size={15} />
+                {t("empty.addLocal")}
+              </Button>
+              <Button variant="secondary" onClick={onOpenAddStorage}>
+                <HardDrive size={15} />
+                {t("empty.addStorage")}
+              </Button>
+            </>
+          )}
+        </EmptyState>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      {filterBar}
       {!filtered && quickSelect && (
         <div className="flex shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 px-6 pb-2 text-[12.5px]">
           <span className="font-medium text-fg">{t("timeline.quickSelect")}</span>

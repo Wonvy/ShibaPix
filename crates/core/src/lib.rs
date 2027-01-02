@@ -31,6 +31,7 @@ mod watcher;
 pub use export::{Export, Photos};
 pub use import::Import;
 pub use local_api::AiChange;
+pub use shibapix_media::film::VideoStreamWriter;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -386,6 +387,27 @@ impl Core {
             .ok()
             .and_then(|m| m.get("ffmpeg_path").and_then(|v| v.as_str()).map(String::from))
             .filter(|s| !s.trim().is_empty())
+    }
+
+    /// Open a streaming H.264 MP4 encoder for offscreen canvas video exports (e.g. map route trail).
+    pub fn open_video_stream(
+        &self,
+        out: &Path,
+        width: u32,
+        height: u32,
+        fps: u32,
+    ) -> Result<VideoStreamWriter> {
+        let ffmpeg = self.custom_ffmpeg_locked(&self.reader.lock().unwrap());
+        let tools = shibapix_media::film::Tools {
+            cache_dir: self.cache_dir(),
+            ffmpeg,
+        };
+        VideoStreamWriter::create(out, width, height, fps, &tools).map_err(|e| match e {
+            shibapix_media::MediaError::FfmpegMissing(msg) => {
+                CoreError::Internal(format!("FFMPEG_MISSING: {msg}"))
+            }
+            other => CoreError::Internal(other.to_string()),
+        })
     }
 
     /// Ultra-fast 3-tier thumbnail bytes lookup:

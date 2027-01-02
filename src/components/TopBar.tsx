@@ -33,6 +33,7 @@ import {
   useActivityStore,
   useUi,
 } from "../lib/store";
+import { ColorFilterPopover } from "./ColorSwatches";
 import { FilterPanel } from "./FilterPanel";
 import { toast } from "./Toast";
 import { cx, IconButton, Menu, MenuItem, Slider, Spinner } from "./ui";
@@ -115,6 +116,8 @@ export const TopBar = memo(function TopBar({
   const groupOverride = useUi((s) => s.groupOverride);
   const setGroupOverride = useUi((s) => s.setGroupOverride);
   const categoryFilter = useUi((s) => s.categoryFilter);
+  const moreFilters = useUi((s) => s.moreFilters);
+  const setMoreFilters = useUi((s) => s.setMoreFilters);
   const quickSelect = useUi((s) => s.quickSelect);
   const setQuickSelect = useUi((s) => s.setQuickSelect);
   const semanticSearchMode = useUi((s) => s.semanticSearchMode);
@@ -222,6 +225,11 @@ export const TopBar = memo(function TopBar({
               </button>
             ))}
           </div>
+
+          <ColorFilterPopover
+            value={moreFilters.color}
+            onChange={(color) => setMoreFilters({ color })}
+          />
 
           <FilterPanel categoryCounts={categoryCounts} />
         </>

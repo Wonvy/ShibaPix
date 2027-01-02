@@ -407,11 +407,11 @@ unsafe fn picture_of_planes(sample: &IMFSample, kind: &IMFMediaType, fill: [(u32
     Ok(Some(DynamicImage::ImageRgb8(out)))
 }
 
-/// Writes an MP4 with H.264 and AAC.
+/// Writes an MP4 with H.264 (and optional AAC audio).
 pub struct Writer {
     sink: IMFSinkWriter,
     video: u32,
-    audio: u32,
+    audio: Option<u32>,
     pictures: i64,
     samples: i64,
     fps: u32,
@@ -421,6 +421,20 @@ pub struct Writer {
 
 impl Writer {
     pub fn create(path: &Path, (w, h): (u32, u32), fps: u32, rate: u32, bits_per_second: u32) -> Result<Self> {
+        Self::create_inner(path, (w, h), fps, Some(rate), bits_per_second)
+    }
+
+    pub fn create_video_only(path: &Path, (w, h): (u32, u32), fps: u32, bits_per_second: u32) -> Result<Self> {
+        Self::create_inner(path, (w, h), fps, None, bits_per_second)
+    }
+
+    fn create_inner(
+        path: &Path,
+        (w, h): (u32, u32),
+        fps: u32,
+        audio_rate: Option<u32>,
+        bits_per_second: u32,
+    ) -> Result<Self> {
         let com = start()?;
         let wide = wide(path);
         let pair = |a: u32, b: u32| (u64::from(a) << 32) | u64::from(b);
@@ -441,15 +455,6 @@ impl Writer {
                 kind.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
                 Ok(kind)
             };
-            let sound = |format: &GUID| -> Result<IMFMediaType> {
-                let kind = MFCreateMediaType()?;
-                kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
-                kind.SetGUID(&MF_MT_SUBTYPE, format)?;
-                kind.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
-                kind.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, rate)?;
-                kind.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
-                Ok(kind)
-            };
             let sink = MFCreateSinkWriterFromURL(PCWSTR(wide.as_ptr()), None, None)?;
             let coded = picture(&MFVideoFormat_H264)?;
             coded.SetUINT32(&MF_MT_AVG_BITRATE, bits_per_second)?;
@@ -458,15 +463,38 @@ impl Writer {
             let raw = picture(&MFVideoFormat_NV12)?;
             raw.SetUINT32(&MF_MT_DEFAULT_STRIDE, w)?;
             sink.SetInputMediaType(video, &raw, None)?;
-            let coded = sound(&MFAudioFormat_AAC)?;
-            coded.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 24_000)?;
-            let audio = sink.AddStream(&coded)?;
-            let raw = sound(&MFAudioFormat_PCM)?;
-            raw.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)?;
-            raw.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, rate * 4)?;
-            sink.SetInputMediaType(audio, &raw, None)?;
+            let audio = if let Some(rate) = audio_rate {
+                let sound = |format: &GUID| -> Result<IMFMediaType> {
+                    let kind = MFCreateMediaType()?;
+                    kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+                    kind.SetGUID(&MF_MT_SUBTYPE, format)?;
+                    kind.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+                    kind.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, rate)?;
+                    kind.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
+                    Ok(kind)
+                };
+                let coded = sound(&MFAudioFormat_AAC)?;
+                coded.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 24_000)?;
+                let stream = sink.AddStream(&coded)?;
+                let raw = sound(&MFAudioFormat_PCM)?;
+                raw.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)?;
+                raw.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, rate * 4)?;
+                sink.SetInputMediaType(stream, &raw, None)?;
+                Some(stream)
+            } else {
+                None
+            };
             sink.BeginWriting()?;
-            Ok(Self { sink, video, audio, pictures: 0, samples: 0, fps, rate, _com: com })
+            Ok(Self {
+                sink,
+                video,
+                audio,
+                pictures: 0,
+                samples: 0,
+                fps,
+                rate: audio_rate.unwrap_or(0),
+                _com: com,
+            })
         }
     }
 
@@ -497,13 +525,16 @@ impl Writer {
 
     /// Left and right in turns, 16 bits each.
     pub fn sound(&mut self, pcm: &[i16]) -> Result<()> {
+        let Some(audio) = self.audio else {
+            return Ok(());
+        };
         if pcm.is_empty() {
             return Ok(());
         }
         let bytes: Vec<u8> = pcm.iter().flat_map(|v| v.to_le_bytes()).collect();
         let (from, to) = (self.samples, self.samples + pcm.len() as i64 / 2);
         let at = |n: i64| n * 1000 * PER_MS / i64::from(self.rate);
-        unsafe { self.write(self.audio, &bytes, at(from), at(to))? };
+        unsafe { self.write(audio, &bytes, at(from), at(to))? };
         self.samples = to;
         Ok(())
     }

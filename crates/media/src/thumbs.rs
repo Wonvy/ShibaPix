@@ -305,22 +305,46 @@ pub struct ThumbFacts {
     pub dhash: Option<String>,
     pub chat_confidence: crate::chat::ChatConfidence,
     pub text_score: u8,
+    pub color_palette: Option<String>,
+    pub color_buckets: Option<i32>,
 }
 
-/// Compute dHash, chat-screenshot confidence, and text density directly from an in-memory image
-/// (zero disk re-read / zero second decode).
+/// Compute dHash, chat-screenshot confidence, text density, and color palette directly from an
+/// in-memory image (zero disk re-read / zero second decode).
 pub fn facts_from_image(img: &DynamicImage) -> ThumbFacts {
     let rgb = img.to_rgb8();
+    let colors = crate::color::extract_color_facts(&rgb);
     ThumbFacts {
         dhash: Some(crate::scanner::compute_dhash_from_image(img)),
         chat_confidence: crate::chat::detect_chat_screenshot(&rgb),
         text_score: crate::text_density::detect_text_density(&rgb),
+        color_palette: (!colors.palette.is_empty()).then_some(colors.palette),
+        color_buckets: (colors.buckets != 0).then_some(colors.buckets),
     }
 }
 
+/// Extract only the color palette and bucket bitmask from an in-memory image (used for videos
+/// and fast startup color backfills).
+pub fn color_facts_from_image(img: &DynamicImage) -> (Option<String>, Option<i32>) {
+    let rgb = img.to_rgb8();
+    let colors = crate::color::extract_color_facts(&rgb);
+    (
+        (!colors.palette.is_empty()).then_some(colors.palette),
+        (colors.buckets != 0).then_some(colors.buckets),
+    )
+}
+
+/// Extract color palette and bucket bitmask from a cached thumbnail file on disk.
+pub fn read_color_facts(thumb: &Path) -> Option<crate::color::ColorFacts> {
+    let img = image::open(thumb).ok()?;
+    let rgb = img.to_rgb8();
+    let facts = crate::color::extract_color_facts(&rgb);
+    (!facts.palette.is_empty() && facts.buckets != 0).then_some(facts)
+}
+
 /// Single-pass thumbnail creation + visual analysis: decodes the original image ONCE, saves the
-/// `Sm` JPEG thumbnail, and computes dHash, chat-screenshot confidence, and text density directly
-/// from the in-memory pixels (no second decode from disk).
+/// `Sm` JPEG thumbnail, and computes dHash, chat-screenshot confidence, text density, and color
+/// swatches directly from the in-memory pixels (no second decode from disk).
 pub fn ensure_thumbnail_with_facts(
     cache_dir: &Path,
     media_id: &str,
@@ -335,6 +359,14 @@ pub fn ensure_thumbnail_with_facts(
     if out_path.is_file() {
         let facts = if media_type == "image" {
             read_thumb_facts_with_tall_fallback(cache_dir, media_id, &out_path, Some(src_path), format, custom_ffmpeg)
+        } else if media_type == "video" {
+            read_color_facts(&out_path)
+                .map(|c| ThumbFacts {
+                    color_palette: Some(c.palette),
+                    color_buckets: Some(c.buckets),
+                    ..Default::default()
+                })
+                .unwrap_or_default()
         } else {
             ThumbFacts::default()
         };
@@ -345,7 +377,18 @@ pub fn ensure_thumbnail_with_facts(
     }
     if media_type == "video" {
         let ok = ensure_thumbnail(cache_dir, media_id, src_path, media_type, format, ThumbSize::Sm, custom_ffmpeg).is_ok();
-        return (ok, ThumbFacts::default());
+        let facts = if ok {
+            read_color_facts(&out_path)
+                .map(|c| ThumbFacts {
+                    color_palette: Some(c.palette),
+                    color_buckets: Some(c.buckets),
+                    ..Default::default()
+                })
+                .unwrap_or_default()
+        } else {
+            ThumbFacts::default()
+        };
+        return (ok, facts);
     }
     // Tall scrolling screenshots shrink too narrow at 360px long edge; decode at 1400px once so
     // both chat-layout and text-density analysis have sharp glyph strokes.
@@ -381,6 +424,7 @@ pub fn read_thumb_facts_with_tall_fallback(
     let Ok(img) = image::open(sm_thumb) else { return ThumbFacts::default() };
     let dhash = Some(crate::scanner::compute_dhash_from_image(&img));
     let rgb = img.to_rgb8();
+    let colors = crate::color::extract_color_facts(&rgb);
     let mut conf = crate::chat::detect_chat_screenshot(&rgb);
     let mut text_score = crate::text_density::detect_text_density(&rgb);
     if rgb.width() < 110 && rgb.height() >= 250 {
@@ -409,7 +453,13 @@ pub fn read_thumb_facts_with_tall_fallback(
             }
         }
     }
-    ThumbFacts { dhash, chat_confidence: conf, text_score }
+    ThumbFacts {
+        dhash,
+        chat_confidence: conf,
+        text_score,
+        color_palette: (!colors.palette.is_empty()).then_some(colors.palette),
+        color_buckets: (colors.buckets != 0).then_some(colors.buckets),
+    }
 }
 
 /// Remove cached thumbnails of a file whose content changed.
