@@ -5466,7 +5466,7 @@ dependencies = [
 
 [[package]]
 name = "shibapix-core"
-version = "0.6.8"
+version = "0.6.9"
 dependencies = [
  "argon2",
  "axum",
@@ -5503,7 +5503,7 @@ dependencies = [
 
 [[package]]
 name = "shibapix-desktop"
-version = "0.6.8"
+version = "0.6.9"
 dependencies = [
  "drag",
  "image",
@@ -5525,7 +5525,7 @@ dependencies = [
 
 [[package]]
 name = "shibapix-faces"
-version = "0.6.8"
+version = "0.6.9"
 dependencies = [
  "futures-util",
  "hex",
@@ -5543,7 +5543,7 @@ dependencies = [
 
 [[package]]
 name = "shibapix-media"
-version = "0.6.8"
+version = "0.6.9"
 dependencies = [
  "ab_glyph",
  "chrono",
@@ -5569,7 +5569,7 @@ dependencies = [
 
 [[package]]
 name = "shibapix-storage"
-version = "0.6.8"
+version = "0.6.9"
 dependencies = [
  "chrono",
  "hex",
@@ -5588,7 +5588,7 @@ dependencies = [
 
 [[package]]
 name = "shibapix-store"
-version = "0.6.8"
+version = "0.6.9"
 dependencies = [
  "chrono",
  "rusqlite",
