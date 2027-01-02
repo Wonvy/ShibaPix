@@ -33,9 +33,11 @@ import { formatDuration, formatSize, hasInsetTitlebar, hasWindowControls, WINDOW
 import { revealMediaWithFeedback } from "../lib/reveal";
 import { beginPointerFileDrag } from "../lib/useNativeDrag";
 import { useUi } from "../lib/store";
-import { AudioFilmstripThumb, AudioPlayer } from "./AudioCard";
+import { AudioPlayer } from "./AudioCard";
 import { LiveClip } from "./LivePhoto";
+import { MediaPlaceholder, SmartThumb } from "./MediaThumb";
 import { PhotoInfoPanel } from "./PhotoInfoPanel";
+import { SmartVideoPlayer } from "./SmartVideoPlayer";
 import { toast } from "./Toast";
 import {
   Button,
@@ -59,9 +61,10 @@ interface LightboxProps {
   onRate: (ids: string[], rating: number) => void;
   onDelete: (ids: string[]) => void;
   onRefresh: () => void;
+  onFfmpegInstalled?: () => void;
 }
 
-export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, onRefresh }: LightboxProps) {
+export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, onRefresh, onFfmpegInstalled }: LightboxProps) {
   const t = useT();
   const lang = useLang();
   const mediaId = useUi((s) => s.lightboxMediaId);
@@ -118,11 +121,13 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
   const [editingFace, setEditingFace] = useState<FaceDetection | null>(null);
   const [personNameInput, setPersonNameInput] = useState("");
   const [selectedPersonId, setSelectedPersonId] = useState<string>("");
+  const [photoError, setPhotoError] = useState(false);
 
   useEffect(() => {
     setZoom(1);
     setPan({ x: 0, y: 0 });
     setCompareMode(Boolean(initialCompare && item?.has_compressed));
+    setPhotoError(false);
   }, [mediaId, initialCompare, item?.has_compressed]);
 
   useEffect(() => {
@@ -557,22 +562,19 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
         )}
 
         {item.media_type === "video" ? (
-          <div className="flex max-h-full max-w-full flex-col items-center gap-2">
-            <video
-              ref={videoRef}
-              key={item.id}
-              src={mediaUrl(item.id)}
-              controls
-              autoPlay
-              className="max-h-[75vh] max-w-[88vw] rounded-lg bg-black"
-            />
-            <div className="flex items-center gap-3 text-[12px] text-white/65">
-              {detail?.video_codec && <span>{detail?.video_codec}</span>}
-              {detail?.audio_codec && <span>{detail?.audio_codec}</span>}
-              {item.duration_ms && <span className="tabular">{formatDuration(item.duration_ms)}</span>}
-              {detail?.bitrate && <span className="tabular">{Math.round(detail?.bitrate / 1000)} kbps</span>}
-            </div>
-          </div>
+          <SmartVideoPlayer
+            id={item.id}
+            fileName={item.file_name}
+            format={item.format}
+            videoCodec={detail?.video_codec}
+            audioCodec={detail?.audio_codec}
+            durationMs={item.duration_ms}
+            bitrate={detail?.bitrate}
+            absPath={detail?.abs_path}
+            videoRef={videoRef}
+            showMetaBar
+            onFfmpegInstalled={onFfmpegInstalled}
+          />
         ) : item.media_type === "audio" ? (
           <AudioPlayer item={item} detail={detail} audioRef={audioRef} />
         ) : compareMode && hasCompare ? (
@@ -619,6 +621,18 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
           </div>
         ) : (
           /* High-res Photo with Zoom/Pan & Interactive Face Bounding Boxes */
+          photoError ? (
+            <div className="flex h-[min(320px,54vh)] w-[min(420px,80vw)] flex-col overflow-hidden rounded-2xl">
+              <MediaPlaceholder
+                id={item.id}
+                mediaType={item.media_type}
+                fileName={item.file_name}
+                format={item.format}
+                dark
+                className="rounded-2xl"
+              />
+            </div>
+          ) : (
           <div
             className="relative inline-flex items-center justify-center"
             style={{
@@ -632,8 +646,9 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
               key={item.id}
               src={mediaUrl(item.id)}
               crossOrigin="anonymous"
-              alt={item.file_name}
+              alt=""
               draggable={false}
+              onError={() => setPhotoError(true)}
               className="block rounded-sm object-contain"
               style={{
                 maxHeight: "76vh",
@@ -675,6 +690,7 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
                 </button>
               ))}
           </div>
+          )
         )}
       </div>
 
@@ -709,16 +725,15 @@ export function Lightbox({ items, persons, onToggleFavorite, onRate, onDelete, o
                     : "opacity-45 hover:opacity-100",
                 )}
               >
-                {thumb.media_type === "audio" ? (
-                  <AudioFilmstripThumb />
-                ) : (
-                  <img
-                    src={thumbUrl(thumb.id, "sm")}
-                    alt={thumb.file_name}
-                    draggable={false}
-                    className="size-full object-cover"
-                  />
-                )}
+                <SmartThumb
+                  id={thumb.id}
+                  mediaType={thumb.media_type}
+                  fileName={thumb.file_name}
+                  format={thumb.format}
+                  size="sm"
+                  micro
+                  dark
+                />
               </button>
             );
           })}

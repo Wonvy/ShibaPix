@@ -45,7 +45,7 @@ use shibapix_faces::{
 };
 use shibapix_media::thumbs::{
     ThumbSize, decode_image_any, ensure_preview, ensure_thumbnail, ensure_thumbnail_with_facts,
-    save_face_crop, thumb_path,
+    forget_thumbs, save_face_crop, thumb_path,
 };
 use shibapix_media::video;
 use shibapix_store::{Store, StoreError};
@@ -484,6 +484,7 @@ impl Core {
                 custom_ffmpeg.as_deref(),
             );
             if !ok {
+                self.prune_if_externally_deleted(&item);
                 return Err(CoreError::Internal(format!(
                     "Could not generate thumbnail for {}",
                     item.file_name
@@ -511,7 +512,10 @@ impl Core {
                 size,
                 custom_ffmpeg.as_deref(),
             )
-            .map_err(|e| CoreError::Internal(e.to_string()))?
+            .map_err(|e| {
+                self.prune_if_externally_deleted(&item);
+                CoreError::Internal(e.to_string())
+            })?
         };
 
         let raw = std::fs::read(&out_path)?;
@@ -520,7 +524,48 @@ impl Core {
         Ok(arc)
     }
 
-    /// Resolve the file to serve for `shibapix://localhost/media/{id}`.
+    /// If an item's source file no longer exists on disk while its storage root is genuinely online,
+    /// mark it deleted in SQLite, drop cached thumbnails, and notify the UI so externally deleted
+    /// "ghost" files disappear immediately instead of sticking around forever.
+    pub(crate) fn prune_if_externally_deleted(&self, item: &shibapix_store::MediaItem) -> bool {
+        if item.abs_path.starts_with("r2://") {
+            return false;
+        }
+        if !matches!(Path::new(&item.abs_path).try_exists(), Ok(false)) {
+            return false;
+        }
+        let Ok(storage) = self.reader.lock().unwrap().get_storage(&item.storage_id) else {
+            return false;
+        };
+        if storage.kind == shibapix_store::StorageKind::R2 {
+            return false;
+        }
+        let root = Path::new(&storage.root_path);
+        let root_ready = match storage.kind {
+            shibapix_store::StorageKind::Local => indexer::is_online(root),
+            shibapix_store::StorageKind::Nas => {
+                // Require at least one entry in a NAS share so an empty unmounted mountpoint never prunes.
+                std::fs::read_dir(root).is_ok_and(|mut it| it.next().is_some())
+            }
+            shibapix_store::StorageKind::R2 => false,
+        };
+        if !root_ready {
+            return false;
+        }
+        let pruned = self
+            .store
+            .lock()
+            .unwrap()
+            .mark_media_missing(&item.id)
+            .unwrap_or(false);
+        if pruned {
+            forget_thumbs(&self.cache_dir(), &item.id);
+            self.thumb_cache.forget(&item.id);
+            let _ = self.store.lock().unwrap().pair_live_photos(&item.storage_id);
+            self.emit(Event::LibraryChanged);
+        }
+        pruned
+    }
     /// For HEIC/RAW images, returns a high-res cached JPEG preview for cross-platform WebView rendering.
     /// For non-web-native audio formats (or when `converted` is requested), transcodes to cached AAC `.m4a`.
     pub fn resolve_media_file(&self, media_id: &str) -> Result<(PathBuf, String)> {
@@ -535,6 +580,9 @@ impl Core {
             let ff = self.custom_ffmpeg_locked(&store);
             (item, ff)
         };
+        if self.prune_if_externally_deleted(&item) {
+            return Err(CoreError::BadRequest("File was removed from disk".into()));
+        }
         if item.media_type == "image" && matches!(item.format.as_str(), "heic" | "raw") {
             let preview = ensure_preview(
                 &self.cache_dir(),
@@ -545,6 +593,40 @@ impl Core {
             )
             .map_err(|e| CoreError::Internal(e.to_string()))?;
             return Ok((preview, "image/jpeg".into()));
+        }
+        if item.media_type == "video" {
+            // Containers WebView cannot decode natively (MKV/AVI/MTS/3GP), OR explicit `converted`
+            // fallback triggered when WebView reports H.265/HEVC black screen or codec error.
+            let auto_convert = matches!(item.format.as_str(), "mkv" | "avi" | "mts" | "3gp");
+            if converted || auto_convert {
+                let out = self
+                    .cache_dir()
+                    .join("video")
+                    .join(format!("{}-{}-h264.mp4", item.id, item.modified_at));
+                let non_empty = |p: &Path| p.metadata().is_ok_and(|m| m.len() > 0);
+                if non_empty(&out) {
+                    return Ok((out, "video/mp4".into()));
+                }
+                let key_lock = self
+                    .thumb_cache
+                    .lock_key(&format!("video:{}:{}", item.id, item.modified_at));
+                let _key_guard = key_lock.lock().unwrap();
+                if non_empty(&out) {
+                    return Ok((out, "video/mp4".into()));
+                }
+                let _slot = self.thumb_cache.acquire_decode_slot();
+                if non_empty(&out) {
+                    return Ok((out, "video/mp4".into()));
+                }
+                match video::make_playable_video(Path::new(&item.abs_path), &out, custom_ffmpeg.as_deref()) {
+                    Ok(()) => return Ok((out, "video/mp4".into())),
+                    Err(shibapix_media::MediaError::FfmpegMissing(msg)) if converted => {
+                        return Err(CoreError::Internal(format!("FFMPEG_MISSING: {msg}")));
+                    }
+                    Err(e) if converted => return Err(CoreError::Internal(e.to_string())),
+                    Err(_) => {}
+                }
+            }
         }
         if item.media_type == "audio" {
             let auto_convert = matches!(item.format.as_str(), "amr" | "wma" | "mka" | "3ga");

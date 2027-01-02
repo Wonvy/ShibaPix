@@ -663,9 +663,12 @@ export function renewPhoto(mediaId: string): void {
   localStorage.setItem(VERSIONS_KEY, JSON.stringify(versions));
 }
 
-export function thumbUrl(mediaId: string, size: "sm" | "md" | "lg" = "sm"): string {
+export function thumbUrl(mediaId: string, size: "sm" | "md" | "lg" = "sm", retry = 0): string {
   if (!isTauri) return `https://picsum.photos/seed/${encodeURIComponent(mediaId)}/480/360`;
-  return `${schemeOrigin()}/thumb/${encodeURIComponent(mediaId)}?size=${size}${versions[mediaId] ? `&v=${versions[mediaId]}` : ""}`;
+  const params = [`size=${size}`];
+  if (versions[mediaId]) params.push(`v=${versions[mediaId]}`);
+  if (retry > 0) params.push(`r=${retry}`);
+  return `${schemeOrigin()}/thumb/${encodeURIComponent(mediaId)}?${params.join("&")}`;
 }
 
 export type MapTileProvider =
@@ -698,11 +701,12 @@ export function mapTileUrl(provider: MapTileProvider = "osm"): string {
   }
 }
 
-export function mediaUrl(mediaId: string, converted = false): string {
+export function mediaUrl(mediaId: string, converted = false, attempt = 0): string {
   if (!isTauri) return `https://picsum.photos/seed/${encodeURIComponent(mediaId)}/1600/1080`;
   const params: string[] = [];
   if (converted) params.push("converted");
   if (versions[mediaId]) params.push(`v=${versions[mediaId]}`);
+  if (attempt > 0) params.push(`r=${attempt}`);
   const qs = params.length > 0 ? `?${params.join("&")}` : "";
   return `${schemeOrigin()}/media/${encodeURIComponent(mediaId)}${qs}`;
 }
@@ -982,11 +986,74 @@ export const api = {
   clearLogs: () => rpc<{ freed_bytes: number }>("logs.clear"),
 };
 
+let mockFaceInstalled: Record<FaceModelPresetId, boolean> = {
+  buffalo_s: true,
+  buffalo_l: false,
+  antelopev2: false,
+};
+let mockFaceActive: FaceModelPresetId = "buffalo_s";
+let mockSemanticInstalled = false;
+
+function buildMockFaceStatus(): FaceModelStatus {
+  const presets = (
+    [
+      { id: "buffalo_s" as const, det: "SCRFD-500M 5-pt", emb: "MobileFaceNet", mb: 16, detB: 2_540_000, embB: 13_630_000 },
+      { id: "buffalo_l" as const, det: "SCRFD-10G 5-pt", emb: "ResNet50 ArcFace", mb: 191, detB: 16_900_000, embB: 174_200_000 },
+      { id: "antelopev2" as const, det: "SCRFD-10G 5-pt", emb: "Glint360K R100", mb: 277, detB: 16_900_000, embB: 261_500_000 },
+    ]
+  ).map((p) => {
+    const ready = mockFaceInstalled[p.id];
+    return {
+      id: p.id,
+      detector_label: p.det,
+      embedder_label: p.emb,
+      approx_mb: p.mb,
+      detector_ready: ready,
+      embedder_ready: ready,
+      detector_bytes: ready ? p.detB : 0,
+      embedder_bytes: ready ? p.embB : 0,
+      ready,
+    };
+  });
+  const cur = presets.find((p) => p.id === mockFaceActive) ?? presets[0]!;
+  return {
+    models_dir: "models/faces",
+    detector_ready: cur.detector_ready,
+    detector_bytes: cur.detector_bytes,
+    landmarks_ready: cur.detector_ready,
+    embedder_ready: cur.embedder_ready,
+    embedder_bytes: cur.embedder_bytes,
+    ready: cur.ready,
+    active_preset: cur.id,
+    detector_label: cur.detector_label,
+    embedder_label: cur.embedder_label,
+    presets,
+  };
+}
+
+function buildMockSemanticStatus(): SemanticStatus {
+  const r = mockSemanticInstalled;
+  return {
+    models: {
+      models_dir: "models/semantic",
+      visual_ready: r,
+      visual_bytes: r ? 172_400_000 : 0,
+      text_ready: r,
+      text_bytes: r ? 156_800_000 : 0,
+      vocab_ready: r,
+      ready: r,
+    },
+    scanning: false,
+    indexed: r ? 12 : 0,
+    waiting: r ? 0 : 12,
+  };
+}
+
 // Lightweight fallback for browser-only Vite dev preview
 function browserMockRpc(method: string, _params?: Record<string, unknown>): unknown {
   if (method === "status") {
     return {
-      version: "0.1.0",
+      version: "0.6.10",
       data_dir: "Browser Preview Mode",
       cache_dir: "Browser Cache",
       cache_bytes: 0,
@@ -999,54 +1066,25 @@ function browserMockRpc(method: string, _params?: Record<string, unknown>): unkn
         mozjpeg_builtin: true,
         oxipng_builtin: true,
       },
-      face_models: {
-        models_dir: "models/faces",
-        detector_ready: false,
-        detector_bytes: 0,
-        landmarks_ready: false,
-        embedder_ready: false,
-        embedder_bytes: 0,
-        ready: false,
-        active_preset: "buffalo_s",
-        detector_label: "SCRFD-500M 5-pt",
-        embedder_label: "MobileFaceNet",
-        presets: [
-          {
-            id: "buffalo_s",
-            detector_label: "SCRFD-500M 5-pt",
-            embedder_label: "MobileFaceNet",
-            approx_mb: 16,
-            detector_ready: false,
-            embedder_ready: false,
-            detector_bytes: 0,
-            embedder_bytes: 0,
-            ready: false,
-          },
-          {
-            id: "buffalo_l",
-            detector_label: "SCRFD-10G 5-pt",
-            embedder_label: "ResNet50 ArcFace",
-            approx_mb: 191,
-            detector_ready: false,
-            embedder_ready: false,
-            detector_bytes: 0,
-            embedder_bytes: 0,
-            ready: false,
-          },
-          {
-            id: "antelopev2",
-            detector_label: "SCRFD-10G 5-pt",
-            embedder_label: "Glint360K R100",
-            approx_mb: 277,
-            detector_ready: false,
-            embedder_ready: false,
-            detector_bytes: 0,
-            embedder_bytes: 0,
-            ready: false,
-          },
-        ],
-      },
+      face_models: buildMockFaceStatus(),
+      semantic_models: buildMockSemanticStatus().models,
     };
+  }
+  if (method === "faces.model_status") return buildMockFaceStatus();
+  if (method === "faces.download_models") {
+    const preset = (_params?.preset as FaceModelPresetId | undefined) ?? mockFaceActive;
+    mockFaceInstalled = { ...mockFaceInstalled, [preset]: true };
+    mockFaceActive = preset;
+    return buildMockFaceStatus();
+  }
+  if (method === "faces.select_preset") {
+    const preset = (_params?.preset as FaceModelPresetId | undefined) ?? mockFaceActive;
+    mockFaceActive = preset;
+    return buildMockFaceStatus();
+  }
+  if (method === "semantic.download_models") {
+    mockSemanticInstalled = true;
+    return buildMockSemanticStatus().models;
   }
   if (method === "stats.space") {
     return {
@@ -1239,12 +1277,7 @@ function browserMockRpc(method: string, _params?: Record<string, unknown>): unkn
   };
   if (method === "pets.status") return { models: { ready: false, missing_bytes: 108752596 }, scanning: false, waiting: 0, species: {}, pets: [] };
   if (method === "semantic.status") {
-    return {
-      models: { models_dir: "models/semantic", visual_ready: false, visual_bytes: 0, text_ready: false, text_bytes: 0, vocab_ready: false, ready: false },
-      scanning: false,
-      indexed: 0,
-      waiting: 0,
-    };
+    return buildMockSemanticStatus();
   }
   if (method === "semantic.search" || method === "semantic.similar") return [];
   if (["pets.unnamed", "pets.sightings", "pets.suggestions", "pets.in_photo"].includes(method)) return [];

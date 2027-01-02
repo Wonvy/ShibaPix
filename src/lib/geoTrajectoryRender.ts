@@ -1085,30 +1085,6 @@ function drawArrivalCardOnCanvas(
   ctx.restore();
 }
 
-function drawCoverImage(
-  ctx: CanvasRenderingContext2D,
-  img: HTMLImageElement,
-  dx: number,
-  dy: number,
-  dw: number,
-  dh: number,
-): void {
-  const srcAspect = img.naturalWidth / Math.max(1, img.naturalHeight);
-  const dstAspect = dw / Math.max(1, dh);
-  let sw = img.naturalWidth;
-  let sh = img.naturalHeight;
-  let sx = 0;
-  let sy = 0;
-  if (srcAspect > dstAspect) {
-    sw = sh * dstAspect;
-    sx = (img.naturalWidth - sw) * 0.5;
-  } else if (srcAspect < dstAspect) {
-    sh = sw / dstAspect;
-    sy = (img.naturalHeight - sh) * 0.5;
-  }
-  ctx.drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh);
-}
-
 /**
  * Draw a single clipped vertical odometer digit slot (`0–9`) gliding from `fromDigit` to `toDigit`.
  */
@@ -1476,8 +1452,9 @@ export function buildOutroLabels(
 }
 
 /**
- * Render the cinematic Ending Summary Page (片尾汇总页) onto the export Canvas,
- * adapting cleanly across portrait (9:16, 3:4), square (1:1), landscape (16:9, 4:3), and ultrawide (21:9).
+ * Render the full-frame data-focused Ending Summary Page (片尾汇总页) onto the export Canvas,
+ * filling portrait (9:16, 3:4), square (1:1), landscape (16:9, 4:3), and ultrawide (21:9) frames
+ * with bold KPI cards and a ranked top-cities bar chart (no bottom photo strip).
  */
 function drawEndingSummaryOnCanvas(
   ctx: CanvasRenderingContext2D,
@@ -1485,7 +1462,6 @@ function drawEndingSummaryOnCanvas(
     summary: TrajectorySummary;
     labels: OutroCanvasLabels;
     outroProgress: number;
-    thumbsById: Map<string, HTMLImageElement | null>;
     width: number;
     height: number;
     scale: number;
@@ -1498,7 +1474,6 @@ function drawEndingSummaryOnCanvas(
     summary,
     labels,
     outroProgress,
-    thumbsById,
     width,
     height,
     scale: s,
@@ -1512,145 +1487,126 @@ function drawEndingSummaryOnCanvas(
 
   const bgAlpha = easeOutCubic(Math.min(1, p / 0.22));
   const cardIn = easeOutCubic(Math.min(1, Math.max(0, (p - 0.04) / 0.24)));
-  const countT = easeOutCubic(Math.min(1, Math.max(0, (p - 0.08) / 0.36)));
+  const countT = easeOutCubic(Math.min(1, Math.max(0, (p - 0.08) / 0.38)));
   const fontFamily = `"Inter", "PingFang SC", "Microsoft YaHei", sans-serif`;
   const isPortrait = height > width * 1.05;
+  const isSquare = !isPortrait && width < height * 1.18;
   const isUltraWide = width > height * 2.0;
 
   ctx.save();
 
-  // 1. Soft cinematic veil keeping the completed trajectory subtly visible around the edges
+  // 1. Soft cinematic veil keeping the completed trajectory faintly visible at frame edges
   const grad = ctx.createRadialGradient(
     width * 0.5,
     height * 0.5,
-    Math.min(width, height) * 0.08,
+    Math.min(width, height) * 0.06,
     width * 0.5,
     height * 0.5,
     Math.max(width, height) * 0.72,
   );
   if (dark) {
-    grad.addColorStop(0, `rgba(12, 14, 19, ${(0.80 * bgAlpha).toFixed(3)})`);
-    grad.addColorStop(1, `rgba(8, 10, 14, ${(0.62 * bgAlpha).toFixed(3)})`);
+    grad.addColorStop(0, `rgba(11, 13, 18, ${(0.84 * bgAlpha).toFixed(3)})`);
+    grad.addColorStop(1, `rgba(8, 10, 14, ${(0.68 * bgAlpha).toFixed(3)})`);
   } else {
-    grad.addColorStop(0, `rgba(248, 245, 239, ${(0.86 * bgAlpha).toFixed(3)})`);
-    grad.addColorStop(1, `rgba(235, 231, 222, ${(0.68 * bgAlpha).toFixed(3)})`);
+    grad.addColorStop(0, `rgba(248, 245, 239, ${(0.88 * bgAlpha).toFixed(3)})`);
+    grad.addColorStop(1, `rgba(235, 231, 222, ${(0.72 * bgAlpha).toFixed(3)})`);
   }
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, width, height);
 
-  // 2. Responsive glass card layout calculation
-  const uiScale = isUltraWide ? s * 0.92 : s;
-  const cardW = isPortrait
-    ? Math.min(width * 0.86, 660 * uiScale)
-    : Math.min(width * 0.78, 860 * uiScale);
-  const padX = Math.round((isPortrait ? 28 : 38) * uiScale);
-  const padY = Math.round((isPortrait ? 30 : 32) * uiScale);
-  const innerW = cardW - padX * 2;
-
-  const eyebrowH = Math.round(24 * uiScale);
-  const titleFont = Math.round((isPortrait ? 30 : 34) * uiScale);
-  const spanFont = Math.round(13.5 * uiScale);
-  const headerH = eyebrowH + 12 * uiScale + Math.round(titleFont * 1.2) + 8 * uiScale + Math.round(spanFont * 1.3);
-
-  const statCols = isPortrait ? 2 : 4;
-  const statRows = isPortrait ? 2 : 1;
-  const statGap = Math.round(12 * uiScale);
-  const statTileW = (innerW - statGap * (statCols - 1)) / statCols;
-  const statTileH = Math.round((isPortrait ? 104 : 112) * uiScale);
-  const statsBlockH = statTileH * statRows + statGap * (statRows - 1);
-
-  const hasTopCities = summary.topCities.length > 0;
-  const citiesBlockH = hasTopCities ? Math.round(30 * uiScale) : 0;
-
-  const loadedThumbs = summary.highlightMediaIds
-    .map((id) => thumbsById.get(id) ?? null)
-    .filter((img): img is HTMLImageElement => Boolean(img && img.naturalWidth > 0))
-    .slice(0, isPortrait ? 4 : 5);
-  const thumbGap = Math.round(10 * uiScale);
-  const thumbCount = loadedThumbs.length;
-  const thumbW = thumbCount > 0 ? (innerW - thumbGap * (thumbCount - 1)) / thumbCount : 0;
-  const thumbH = thumbCount > 0 ? Math.min(Math.round((isPortrait ? 92 : 104) * uiScale), Math.round(thumbW * 0.78)) : 0;
-
-  const footerH = Math.round(20 * uiScale);
-  const sectionGap = Math.round((isPortrait ? 22 : 20) * uiScale);
-  const cardH =
-    padY * 2 +
-    headerH +
-    sectionGap +
-    statsBlockH +
-    (hasTopCities ? sectionGap * 0.85 + citiesBlockH : 0) +
-    (thumbCount > 0 ? sectionGap * 0.85 + thumbH : 0) +
-    sectionGap * 0.75 +
-    footerH;
-
+  // 2. Full-frame editorial poster card filling ~90% x ~88% of the canvas
+  const cardW = Math.round(width * (isUltraWide ? 0.88 : 0.90));
+  const cardH = Math.round(height * 0.88);
   const cardX = (width - cardW) * 0.5;
-  const liftY = (1 - cardIn) * 26 * uiScale;
+  const liftY = (1 - cardIn) * 24 * s;
   const cardY = (height - cardH) * 0.5 + liftY;
+
+  const padX = Math.round(cardW * (isPortrait ? 0.062 : 0.045));
+  const padY = Math.round(cardH * (isPortrait ? 0.042 : 0.052));
+  const innerW = cardW - padX * 2;
+  const innerH = cardH - padY * 2;
+  const secGap = Math.round(Math.max(14 * s, innerH * (isPortrait ? 0.026 : 0.034)));
 
   ctx.globalAlpha = cardIn;
 
   // Card surface + shadow + top accent shimmer bar
   ctx.save();
-  ctx.shadowColor = dark ? "rgba(0, 0, 0, 0.62)" : "rgba(0, 0, 0, 0.16)";
-  ctx.shadowBlur = 42 * uiScale;
-  ctx.shadowOffsetY = 14 * uiScale;
-  roundRectPath(ctx, cardX, cardY, cardW, cardH, 22 * uiScale);
-  ctx.fillStyle = dark ? "rgba(21, 23, 29, 0.90)" : "rgba(255, 255, 255, 0.94)";
+  ctx.shadowColor = dark ? "rgba(0, 0, 0, 0.64)" : "rgba(0, 0, 0, 0.16)";
+  ctx.shadowBlur = 42 * s;
+  ctx.shadowOffsetY = 14 * s;
+  roundRectPath(ctx, cardX, cardY, cardW, cardH, 24 * s);
+  ctx.fillStyle = dark ? "rgba(19, 21, 27, 0.92)" : "rgba(255, 255, 255, 0.95)";
   ctx.fill();
   ctx.restore();
 
-  roundRectPath(ctx, cardX, cardY, cardW, cardH, 22 * uiScale);
-  ctx.strokeStyle = dark ? "rgba(255, 255, 255, 0.12)" : "rgba(0, 0, 0, 0.08)";
-  ctx.lineWidth = Math.max(1, 1.2 * uiScale);
+  roundRectPath(ctx, cardX, cardY, cardW, cardH, 24 * s);
+  ctx.strokeStyle = dark ? "rgba(255, 255, 255, 0.13)" : "rgba(0, 0, 0, 0.08)";
+  ctx.lineWidth = Math.max(1, 1.3 * s);
   ctx.stroke();
 
-  // Subtle accent highlight bar along top edge of card
   ctx.save();
-  roundRectPath(ctx, cardX, cardY, cardW, cardH, 22 * uiScale);
+  roundRectPath(ctx, cardX, cardY, cardW, cardH, 24 * s);
   ctx.clip();
   const topBarGrad = ctx.createLinearGradient(cardX, cardY, cardX + cardW, cardY);
-  topBarGrad.addColorStop(0, rgbaStr(baseRgb, 0.1));
-  topBarGrad.addColorStop(0.5, rgbaStr(baseRgb, 0.95));
-  topBarGrad.addColorStop(1, rgbaStr(baseRgb, 0.1));
+  topBarGrad.addColorStop(0, rgbaStr(baseRgb, 0.08));
+  topBarGrad.addColorStop(0.5, rgbaStr(baseRgb, 0.96));
+  topBarGrad.addColorStop(1, rgbaStr(baseRgb, 0.08));
   ctx.fillStyle = topBarGrad;
-  ctx.fillRect(cardX, cardY, cardW, Math.max(3, 3.5 * uiScale));
+  ctx.fillRect(cardX, cardY, cardW, Math.max(3, 4 * s));
   ctx.restore();
 
-  const fgPrimary = dark ? "#f5f6f8" : "#16171a";
-  const fgSecondary = dark ? "#a8adb8" : "#565a64";
-  const fgMuted = dark ? "#7c828f" : "#808590";
-  const tileBg = dark ? "rgba(255, 255, 255, 0.055)" : "rgba(20, 22, 28, 0.045)";
-  const tileBorder = dark ? "rgba(255, 255, 255, 0.08)" : "rgba(0, 0, 0, 0.06)";
+  const fgPrimary = dark ? "#f5f6f8" : "#15161a";
+  const fgSecondary = dark ? "#a8aeb9" : "#555964";
+  const fgMuted = dark ? "#7c8290" : "#7e8490";
+  const tileBg = dark ? "rgba(255, 255, 255, 0.055)" : "rgba(20, 22, 28, 0.042)";
+  const tileBorder = dark ? "rgba(255, 255, 255, 0.09)" : "rgba(0, 0, 0, 0.065)";
+  const accentTileBg = rgbaStr(baseRgb, dark ? 0.11 : 0.075);
+  const accentTileBorder = rgbaStr(baseRgb, dark ? 0.34 : 0.24);
+  const centerX = cardX + cardW * 0.5;
+
+  // 3. Header Band
+  const eyebrowH = Math.round(Math.max(24 * s, Math.min(34 * s, innerH * 0.042)));
+  const titleFont = Math.round(
+    Math.max(22 * s, Math.min(isPortrait ? 46 * s : 44 * s, innerW * (isPortrait ? 0.068 : 0.046), innerH * 0.072)),
+  );
+  const spanFont = Math.round(Math.max(12 * s, Math.min(20 * s, innerH * 0.028)));
+  const hGap1 = Math.round(Math.max(8 * s, innerH * 0.014));
+  const hGap2 = Math.round(Math.max(6 * s, innerH * 0.010));
 
   let curY = cardY + padY;
-  const centerX = width * 0.5;
 
-  // Eyebrow pill
-  ctx.font = `600 ${Math.round(11 * uiScale)}px ${fontFamily}`;
-  const eyeW = ctx.measureText(labels.eyebrow).width + 24 * uiScale;
+  ctx.font = `600 ${Math.round(eyebrowH * 0.45)}px ${fontFamily}`;
+  const eyeW = ctx.measureText(labels.eyebrow).width + Math.round(eyebrowH * 1.15);
   roundRectPath(ctx, centerX - eyeW * 0.5, curY, eyeW, eyebrowH, 999);
-  ctx.fillStyle = rgbaStr(baseRgb, dark ? 0.2 : 0.12);
+  ctx.fillStyle = rgbaStr(baseRgb, dark ? 0.22 : 0.13);
   ctx.fill();
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.fillStyle = rgbaStr(baseRgb, 1);
   ctx.fillText(labels.eyebrow, centerX, curY + eyebrowH * 0.52);
-  curY += eyebrowH + 12 * uiScale;
+  curY += eyebrowH + hGap1;
 
-  // Main title
-  ctx.font = `700 ${titleFont}px ${fontFamily}`;
+  ctx.font = `800 ${titleFont}px ${fontFamily}`;
   ctx.fillStyle = fgPrimary;
   ctx.textBaseline = "top";
   ctx.fillText(truncateCanvasText(ctx, labels.title, innerW), centerX, curY);
-  curY += Math.round(titleFont * 1.2) + 8 * uiScale;
+  curY += Math.round(titleFont * 1.18) + hGap2;
 
-  // Date span subtitle
   ctx.font = `500 ${spanFont}px ${fontFamily}`;
   ctx.fillStyle = fgSecondary;
   ctx.fillText(truncateCanvasText(ctx, labels.dateSpan, innerW), centerX, curY);
-  curY += Math.round(spanFont * 1.3) + sectionGap;
+  curY += Math.round(spanFont * 1.32);
 
-  // 4 Hero Stat Tiles (count-up animated)
+  // 4. Footer Band reservation
+  const footerH = Math.round(Math.max(24 * s, Math.min(44 * s, innerH * 0.052)));
+  const footerY = cardY + cardH - padY - footerH;
+
+  // 5. Main Data Body spanning cleanly from header to footer
+  const bodyY = curY + secGap;
+  const bodyH = Math.max(120, footerY - secGap - bodyY);
+  const topCities = summary.topCities.slice(0, 5);
+  const hasTopCities = topCities.length > 0;
+
   const animPhotos = Math.max(1, Math.round(summary.totalItems * countT));
   const targetCities = summary.hasNamedCities ? summary.cityCount : summary.placeCount;
   const animCities = Math.max(1, Math.round(targetCities * countT));
@@ -1660,123 +1616,221 @@ function drawEndingSummaryOnCanvas(
     : String(Math.max(1, Math.round(summary.stopCount * countT)));
 
   const stats = [
-    { label: labels.statPhotos, value: animPhotos.toLocaleString(), sub: labels.statPhotosSub ?? labels.statCitiesSub },
-    { label: labels.statCities, value: animCities.toLocaleString(), sub: labels.statCitiesSub },
-    { label: labels.statDistance, value: animDist, sub: labels.statDistanceSub },
-    { label: labels.statFourthLabel, value: animFourth, sub: labels.statFourthSub },
+    {
+      label: labels.statPhotos,
+      value: animPhotos.toLocaleString(),
+      sub:
+        labels.statPhotosSub ??
+        (lang === "zh"
+          ? `跨越 ${Math.max(1, summary.yearCount)} 个年份`
+          : `${Math.max(1, summary.yearCount)} ${summary.yearCount === 1 ? "year" : "years"}`),
+      accent: false,
+    },
+    {
+      label: labels.statCities,
+      value: animCities.toLocaleString(),
+      sub: labels.statCitiesSub,
+      accent: false,
+    },
+    {
+      label: labels.statDistance,
+      value: animDist,
+      sub: labels.statDistanceSub,
+      accent: false,
+    },
+    {
+      label: labels.statFourthLabel,
+      value: animFourth,
+      sub: labels.statFourthSub,
+      accent: Boolean(summary.topCorridor),
+    },
   ];
 
-  // If photo count has no video sub-label, show year span cleanly instead of duplicating city sub
-  if (!labels.statPhotosSub) {
-    stats[0]!.sub = lang === "zh" ? `跨越 ${summary.yearCount} 个年份` : `${summary.yearCount} ${summary.yearCount === 1 ? "year" : "years"}`;
-  }
+  // Helper: draw 4 KPI tiles filling an arbitrary bounding box (gx, gy, gw, gh)
+  const drawStatsGrid = (
+    gx: number,
+    gy: number,
+    gw: number,
+    gh: number,
+    cols: number,
+    rows: number,
+  ) => {
+    const gap = Math.round(Math.max(10 * s, Math.min(gw, gh) * 0.032));
+    const tileW = (gw - gap * (cols - 1)) / cols;
+    const tileH = (gh - gap * (rows - 1)) / rows;
+    const labelFont = Math.round(Math.max(11 * s, Math.min(20 * s, tileH * 0.125, tileW * 0.078)));
+    const subFont = Math.round(Math.max(10.5 * s, Math.min(18 * s, tileH * 0.115, tileW * 0.072)));
 
-  for (let i = 0; i < stats.length; i++) {
-    const col = i % statCols;
-    const row = Math.floor(i / statCols);
-    const tx = cardX + padX + col * (statTileW + statGap);
-    const ty = curY + row * (statTileH + statGap);
-    const st = stats[i]!;
+    for (let i = 0; i < stats.length; i++) {
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      const tx = gx + col * (tileW + gap);
+      const ty = gy + row * (tileH + gap);
+      const st = stats[i]!;
 
-    roundRectPath(ctx, tx, ty, statTileW, statTileH, 14 * uiScale);
+      roundRectPath(ctx, tx, ty, tileW, tileH, 16 * s);
+      ctx.fillStyle = st.accent ? accentTileBg : tileBg;
+      ctx.fill();
+      ctx.strokeStyle = st.accent ? accentTileBorder : tileBorder;
+      ctx.lineWidth = Math.max(1, 1.15 * s);
+      ctx.stroke();
+
+      const tileCx = tx + tileW * 0.5;
+      const tileCy = ty + tileH * 0.5;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+
+      // Auto-scale hero numeral cleanly to fill tile width & height without truncation
+      const rawValFont = Math.round(
+        Math.max(22 * s, Math.min(58 * s, tileH * 0.34, tileW * (st.value.length > 8 ? 0.155 : 0.22))),
+      );
+      let valFont = rawValFont;
+      ctx.font = `800 ${valFont}px ${fontFamily}`;
+      const maxValW = tileW - 24 * s;
+      const measuredW = ctx.measureText(st.value).width;
+      if (measuredW > maxValW && measuredW > 0) {
+        valFont = Math.max(Math.round(16 * s), Math.floor((valFont * maxValW) / measuredW));
+      }
+
+      const labelY = tileCy - valFont * 0.62 - labelFont * 0.65;
+      const subY = tileCy + valFont * 0.62 + subFont * 0.68;
+
+      ctx.font = `500 ${labelFont}px ${fontFamily}`;
+      ctx.fillStyle = fgSecondary;
+      ctx.fillText(truncateCanvasText(ctx, st.label, tileW - 20 * s), tileCx, Math.max(ty + labelFont * 1.1, labelY));
+
+      ctx.font = `800 ${valFont}px ${fontFamily}`;
+      ctx.fillStyle = st.accent ? rgbaStr(baseRgb, 1) : fgPrimary;
+      ctx.fillText(st.value, tileCx, tileCy);
+
+      ctx.font = `500 ${subFont}px ${fontFamily}`;
+      ctx.fillStyle = st.accent ? fgSecondary : fgMuted;
+      ctx.fillText(truncateCanvasText(ctx, st.sub, tileW - 20 * s), tileCx, Math.min(ty + tileH - subFont * 1.1, subY));
+    }
+  };
+
+  // Helper: draw full-bleed Ranked Top Cities bar chart filling (cx, cy, cw, ch)
+  const drawCitiesLeaderboard = (cx: number, cy: number, cw: number, ch: number) => {
+    roundRectPath(ctx, cx, cy, cw, ch, 18 * s);
     ctx.fillStyle = tileBg;
     ctx.fill();
     ctx.strokeStyle = tileBorder;
-    ctx.lineWidth = Math.max(1, uiScale);
+    ctx.lineWidth = Math.max(1, 1.15 * s);
     ctx.stroke();
 
-    const tileCx = tx + statTileW * 0.5;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "top";
+    const innerPadX = Math.round(Math.max(18 * s, cw * 0.045));
+    const innerPadY = Math.round(Math.max(14 * s, ch * 0.055));
+    const contentW = cw - innerPadX * 2;
+    const headFont = Math.round(Math.max(12 * s, Math.min(20 * s, ch * 0.055)));
 
-    // Label
-    ctx.font = `500 ${Math.round(11.5 * uiScale)}px ${fontFamily}`;
-    ctx.fillStyle = fgSecondary;
-    ctx.fillText(truncateCanvasText(ctx, st.label, statTileW - 16 * uiScale), tileCx, ty + 14 * uiScale);
-
-    // Big hero numeral
-    const valFont = Math.round((st.value.length > 8 ? 22 : 28) * uiScale);
-    ctx.font = `700 ${valFont}px ${fontFamily}`;
-    ctx.fillStyle = i === 0 || i === 1 ? fgPrimary : i === 3 && summary.topCorridor ? rgbaStr(baseRgb, 1) : fgPrimary;
-    ctx.fillText(truncateCanvasText(ctx, st.value, statTileW - 16 * uiScale), tileCx, ty + 36 * uiScale);
-
-    // Sub caption
-    ctx.font = `500 ${Math.round(11 * uiScale)}px ${fontFamily}`;
-    ctx.fillStyle = fgMuted;
-    ctx.fillText(truncateCanvasText(ctx, st.sub, statTileW - 16 * uiScale), tileCx, ty + statTileH - 25 * uiScale);
-  }
-  curY += statsBlockH;
-
-  // Top Cities Pill Row
-  if (hasTopCities) {
-    curY += sectionGap * 0.85;
-    const pillH = Math.round(28 * uiScale);
-    const pillGap = Math.round(8 * uiScale);
-    ctx.font = `500 ${Math.round(12 * uiScale)}px ${fontFamily}`;
-
-    const pills: { text: string; w: number }[] = [];
-    let totalPillW = 0;
-    for (const c of summary.topCities) {
-      const text = `${c.label} · ${c.count}`;
-      const w = Math.min(180 * uiScale, ctx.measureText(text).width + 22 * uiScale);
-      const nextTotal = totalPillW + (pills.length > 0 ? pillGap : 0) + w;
-      if (nextTotal > innerW && pills.length > 0) break;
-      pills.push({ text, w });
-      totalPillW = nextTotal;
-    }
-
-    let px = centerX - totalPillW * 0.5;
-    ctx.textAlign = "center";
+    // Section Header
+    const headY = cy + innerPadY + headFont * 0.5;
     ctx.textBaseline = "middle";
-    for (const pill of pills) {
-      roundRectPath(ctx, px, curY, pill.w, pillH, 999);
-      ctx.fillStyle = tileBg;
+    ctx.textAlign = "left";
+    ctx.font = `600 ${headFont}px ${fontFamily}`;
+    ctx.fillStyle = fgPrimary;
+    ctx.fillText(labels.topCitiesLabel, cx + innerPadX, headY);
+
+    ctx.textAlign = "right";
+    ctx.font = `500 ${Math.round(headFont * 0.85)}px ${fontFamily}`;
+    ctx.fillStyle = fgMuted;
+    const totalLabel =
+      lang === "zh"
+        ? `共 ${targetCities.toLocaleString()} 个地点 · 占比`
+        : `${targetCities.toLocaleString()} places · share`;
+    ctx.fillText(totalLabel, cx + cw - innerPadX, headY);
+
+    const listTop = cy + innerPadY + headFont + Math.round(Math.max(12 * s, ch * 0.04));
+    const listBottom = cy + ch - innerPadY;
+    const listH = Math.max(40, listBottom - listTop);
+    const n = topCities.length;
+    const rowH = listH / Math.max(1, n);
+    const maxCityCount = Math.max(1, topCities[0]!.count);
+    const totalItemsSafe = Math.max(1, summary.totalItems);
+
+    const nameFont = Math.round(Math.max(12 * s, Math.min(22 * s, rowH * 0.31)));
+    const countFont = Math.round(Math.max(11 * s, Math.min(19 * s, rowH * 0.27)));
+    const barH = Math.round(Math.max(6 * s, Math.min(13 * s, rowH * 0.16)));
+
+    for (let i = 0; i < n; i++) {
+      const c = topCities[i]!;
+      const ry = listTop + i * rowH;
+      const rowMidY = ry + rowH * 0.5;
+      const textY = rowMidY - barH * 0.85;
+      const barY = rowMidY + barH * 0.35;
+
+      // Rank badge (01..05)
+      const rankStr = String(i + 1).padStart(2, "0");
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.font = `700 ${Math.round(nameFont * 0.88)}px ${fontFamily}`;
+      ctx.fillStyle = i === 0 ? rgbaStr(baseRgb, 1) : fgMuted;
+      ctx.fillText(rankStr, cx + innerPadX, textY);
+
+      const rankW = Math.round(nameFont * 1.9);
+      const countAnimated = Math.max(1, Math.round(c.count * countT));
+      const pct = Math.max(1, Math.round((c.count / totalItemsSafe) * 100));
+      const countStr = `${countAnimated.toLocaleString()}  ·  ${pct}%`;
+
+      ctx.font = `600 ${countFont}px ${fontFamily}`;
+      const countW = ctx.measureText(countStr).width;
+      ctx.textAlign = "right";
+      ctx.fillStyle = i === 0 ? fgPrimary : fgSecondary;
+      ctx.fillText(countStr, cx + cw - innerPadX, textY);
+
+      // City Name
+      ctx.textAlign = "left";
+      ctx.font = `600 ${nameFont}px ${fontFamily}`;
+      ctx.fillStyle = fgPrimary;
+      const maxNameW = Math.max(40, contentW - rankW - countW - 14 * s);
+      ctx.fillText(truncateCanvasText(ctx, c.label, maxNameW), cx + innerPadX + rankW, textY);
+
+      // Bar track + animated gradient fill
+      const barX = cx + innerPadX;
+      roundRectPath(ctx, barX, barY, contentW, barH, 999);
+      ctx.fillStyle = dark ? "rgba(255, 255, 255, 0.08)" : "rgba(0, 0, 0, 0.07)";
       ctx.fill();
-      ctx.strokeStyle = tileBorder;
-      ctx.lineWidth = Math.max(1, uiScale);
-      ctx.stroke();
-      ctx.fillStyle = fgSecondary;
-      ctx.fillText(truncateCanvasText(ctx, pill.text, pill.w - 14 * uiScale), px + pill.w * 0.5, curY + pillH * 0.52);
-      px += pill.w + pillGap;
+
+      const fillRatio = Math.max(0.04, (c.count / maxCityCount) * countT);
+      const fillW = Math.max(barH, contentW * fillRatio);
+      roundRectPath(ctx, barX, barY, fillW, barH, 999);
+      const barGrad = ctx.createLinearGradient(barX, barY, barX + fillW, barY);
+      const alphaEnd = i === 0 ? 1.0 : Math.max(0.45, 0.85 - i * 0.1);
+      barGrad.addColorStop(0, rgbaStr(baseRgb, alphaEnd * 0.65));
+      barGrad.addColorStop(1, rgbaStr(baseRgb, alphaEnd));
+      ctx.fillStyle = barGrad;
+      ctx.fill();
     }
-    curY += citiesBlockH;
+  };
+
+  if (isPortrait) {
+    if (hasTopCities) {
+      const statsH = Math.round((bodyH - secGap) * 0.49);
+      const citiesH = bodyH - secGap - statsH;
+      drawStatsGrid(cardX + padX, bodyY, innerW, statsH, 2, 2);
+      drawCitiesLeaderboard(cardX + padX, bodyY + statsH + secGap, innerW, citiesH);
+    } else {
+      drawStatsGrid(cardX + padX, bodyY, innerW, bodyH, 2, 2);
+    }
+  } else if (hasTopCities) {
+    const colGap = Math.round(Math.max(14 * s, innerW * 0.025));
+    const leftW = Math.round((innerW - colGap) * (isSquare ? 0.52 : 0.55));
+    const rightW = innerW - colGap - leftW;
+    drawStatsGrid(cardX + padX, bodyY, leftW, bodyH, 2, 2);
+    drawCitiesLeaderboard(cardX + padX + leftW + colGap, bodyY, rightW, bodyH);
+  } else {
+    drawStatsGrid(cardX + padX, bodyY, innerW, bodyH, isSquare ? 2 : 4, isSquare ? 2 : 1);
   }
 
-  // Highlight Memory Filmstrip (cascading entrance)
-  if (thumbCount > 0) {
-    curY += sectionGap * 0.85;
-    for (let i = 0; i < thumbCount; i++) {
-      const img = loadedThumbs[i]!;
-      const delay = 0.16 + i * 0.045;
-      const tIn = easeOutCubic(Math.min(1, Math.max(0, (p - delay) / 0.22)));
-      const tx = cardX + padX + i * (thumbW + thumbGap);
-      const ty = curY + (1 - tIn) * 14 * uiScale;
+  // 6. Quiet Brand Footer with top hairline
+  ctx.fillStyle = tileBorder;
+  ctx.fillRect(cardX + padX, footerY, innerW, Math.max(1, s));
 
-      ctx.save();
-      ctx.globalAlpha = cardIn * tIn;
-      roundRectPath(ctx, tx, ty, thumbW, thumbH, 10 * uiScale);
-      ctx.clip();
-      drawCoverImage(ctx, img, tx, ty, thumbW, thumbH);
-      ctx.restore();
-
-      ctx.save();
-      ctx.globalAlpha = cardIn * tIn;
-      roundRectPath(ctx, tx, ty, thumbW, thumbH, 10 * uiScale);
-      ctx.strokeStyle = dark ? "rgba(255, 255, 255, 0.14)" : "rgba(0, 0, 0, 0.09)";
-      ctx.lineWidth = Math.max(1, uiScale);
-      ctx.stroke();
-      ctx.restore();
-    }
-    curY += thumbH;
-  }
-
-  // Quiet Brand Footer
-  curY += sectionGap * 0.75;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.font = `500 ${Math.round(11.5 * uiScale)}px ${fontFamily}`;
+  ctx.font = `500 ${Math.round(Math.max(11 * s, Math.min(16 * s, footerH * 0.42)))}px ${fontFamily}`;
   ctx.fillStyle = fgMuted;
-  ctx.fillText(labels.brandFooter, centerX, curY + footerH * 0.5);
+  ctx.fillText(labels.brandFooter, centerX, footerY + footerH * 0.58);
 
   ctx.restore();
 }
@@ -2056,14 +2110,11 @@ export async function exportTrajectoryVideo(
     : null;
   if (signal.aborted) throw new DOMException("Cancelled", "AbortError");
 
-  // 2. Preload unique cover thumbnails when arrival cards or ending summary filmstrip are enabled
+  // 2. Preload unique cover thumbnails when arrival cards are enabled
   const thumbsById = new Map<string, HTMLImageElement | null>();
   const neededIds = new Set<string>();
   if (showArrivalCard) {
     for (const s of trajectory.stops) neededIds.add(s.cover.id);
-  }
-  if (showOutro) {
-    for (const id of summary.highlightMediaIds) neededIds.add(id);
   }
   if (neededIds.size > 0) {
     onProgress({ phase: "thumbs", percent: 14 });
@@ -2196,7 +2247,6 @@ export async function exportTrajectoryVideo(
         summary,
         labels: labels.outro,
         outroProgress,
-        thumbsById,
         width,
         height,
         scale,

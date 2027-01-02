@@ -69,6 +69,99 @@ nav option { color:#17181c; background:#fff; }
 #stars { display:flex; }
 #view.film .bar.bottom { bottom:64px; background:none; }
 .tile i { position:absolute; left:5px; bottom:4px; color:#fff; font-size:11px; font-style:normal; text-shadow:0 0 3px #000; }
+.tile.missing { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px; background:linear-gradient(145deg,color-mix(in srgb,var(--accent) 10%,var(--tile)),var(--tile)); color:var(--dim); }
+.tile.missing b { width:34px; height:34px; border-radius:10px; background:color-mix(in srgb,var(--fg) 8%,transparent); display:flex; align-items:center; justify-content:center; font-size:15px; font-weight:600; color:var(--fg); }
+.tile.missing small { font-size:10px; font-weight:600; letter-spacing:.04em; opacity:.75; }
+
+/* ---------------------------------------------------------------- Footprint Map View */
+#map-view { position:fixed; inset:0; z-index:4; background:#101318; color:#f2f2f4; overflow:hidden; }
+#map-view.mp-light { background:#eceef2; color:#17181c; }
+.mp-shell { position:relative; width:100%; height:100%; }
+.mp-canvas { position:absolute; inset:0; touch-action:none; display:block; }
+.mp-top { position:absolute; top:0; left:0; right:0; z-index:2; padding:calc(env(safe-area-inset-top) + 10px) 12px 0; display:flex; flex-direction:column; gap:8px; pointer-events:none; }
+.mp-top-row, .mp-filter-row { display:flex; align-items:center; gap:6px; pointer-events:auto; }
+.mp-btn, .mp-select { height:34px; border:0; border-radius:17px; padding:0 12px; background:rgba(18,20,26,.78); color:#fff; font-size:13px; font-weight:550; backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); box-shadow:0 2px 10px rgba(0,0,0,.22); border:1px solid rgba(255,255,255,.12); }
+#map-view.mp-light .mp-btn, #map-view.mp-light .mp-select { background:rgba(255,255,255,.88); color:#17181c; border-color:rgba(0,0,0,.08); }
+.mp-title-pill { flex:1; min-width:0; height:34px; padding:0 12px; border-radius:17px; background:rgba(18,20,26,.78); border:1px solid rgba(255,255,255,.12); backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); display:flex; align-items:center; gap:6px; overflow:hidden; }
+#map-view.mp-light .mp-title-pill { background:rgba(255,255,255,.88); border-color:rgba(0,0,0,.08); }
+.mp-title { font-size:13.5px; font-weight:650; flex:none; }
+.mp-meta { font-size:11.5px; opacity:.72; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-variant-numeric:tabular-nums; }
+.mp-icon-btn { flex:none; padding:0 10px; font-size:12.5px; }
+.mp-select { appearance:none; max-width:34vw; }
+.mp-select option { color:#17181c; background:#fff; }
+.mp-trail-btn { margin-left:auto; flex:none; background:var(--accent) !important; color:#fff !important; border-color:transparent !important; }
+.mp-trail-btn.is-active { background:rgba(24,26,32,.88) !important; border-color:rgba(255,255,255,.2) !important; }
+
+.mp-clock { position:absolute; left:12px; top:calc(env(safe-area-inset-top) + 98px); z-index:2; pointer-events:none; padding:8px 13px 9px; border-radius:16px; background:rgba(14,16,22,.76); border:1px solid rgba(255,255,255,.14); backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px); color:#fff; min-width:104px; box-shadow:0 8px 24px rgba(0,0,0,.3); }
+.mp-clock-year { font-size:28px; line-height:1.05; font-weight:750; letter-spacing:-.02em; font-variant-numeric:tabular-nums; }
+.mp-clock-year.roll { animation:mp-roll .28s ease-out; }
+@keyframes mp-roll { from { opacity:.3; transform:translateY(8px); } to { opacity:1; transform:none; } }
+.mp-clock-md { margin-top:2px; font-size:12.5px; font-weight:600; color:rgba(255,255,255,.82); font-variant-numeric:tabular-nums; }
+.mp-clock-place { margin-top:4px; font-size:11.5px; color:#ff8097; font-weight:600; max-width:140px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+
+.mp-arrival { position:absolute; left:12px; right:12px; bottom:calc(env(safe-area-inset-bottom) + 128px); z-index:2; display:flex; justify-content:center; pointer-events:none; }
+.mp-arrival-card { pointer-events:auto; display:flex; align-items:center; gap:10px; max-width:340px; width:100%; padding:8px 10px; border-radius:16px; border:1px solid rgba(255,255,255,.14); background:rgba(16,18,24,.84); color:#fff; backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px); text-align:left; box-shadow:0 10px 28px rgba(0,0,0,.36); }
+.mp-arrival-thumb { width:44px; height:44px; border-radius:10px; overflow:hidden; flex:none; background:#23262f; display:flex; align-items:center; justify-content:center; font-size:18px; }
+.mp-arrival-thumb img { width:100%; height:100%; object-fit:cover; display:block; }
+.mp-arrival-body { min-width:0; flex:1; }
+.mp-arrival-row { display:flex; align-items:center; gap:6px; }
+.mp-arrival-city { font-size:14px; font-weight:650; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.mp-arrival-visit { flex:none; font-size:10.5px; font-weight:600; padding:1px 7px; border-radius:99px; background:rgba(228,48,77,.28); color:#ff8097; }
+.mp-arrival-date { margin-top:2px; font-size:11.5px; color:rgba(255,255,255,.72); font-variant-numeric:tabular-nums; }
+
+.mp-deck { position:absolute; left:10px; right:10px; bottom:calc(env(safe-area-inset-bottom) + 12px); z-index:2; padding:10px 12px; border-radius:18px; background:rgba(16,18,24,.86); border:1px solid rgba(255,255,255,.14); backdrop-filter:blur(16px); -webkit-backdrop-filter:blur(16px); color:#fff; display:flex; flex-direction:column; gap:8px; box-shadow:0 10px 30px rgba(0,0,0,.38); }
+.mp-deck-row { display:flex; align-items:center; gap:8px; }
+.mp-deck-sub { gap:6px; flex-wrap:wrap; }
+.mp-circle-btn { width:34px; height:34px; flex:none; border:0; border-radius:50%; background:rgba(255,255,255,.14); color:#fff; font-size:15px; display:flex; align-items:center; justify-content:center; }
+.mp-progress, .mp-speed { flex:1; min-width:64px; accent-color:var(--accent); height:4px; }
+.mp-pct, .mp-speed-val, .mp-speed-lbl { font-size:11.5px; color:rgba(255,255,255,.78); font-variant-numeric:tabular-nums; flex:none; }
+.mp-chip { height:28px; padding:0 10px; border-radius:14px; border:1px solid rgba(255,255,255,.16); background:rgba(255,255,255,.1); color:#fff; font-size:12px; font-weight:550; flex:none; }
+.mp-chip.on { background:var(--accent); border-color:transparent; }
+
+.mp-sheet { position:absolute; left:0; right:0; bottom:0; z-index:3; padding:10px 12px calc(env(safe-area-inset-bottom) + 12px); border-radius:20px 20px 0 0; background:rgba(16,18,24,.9); border-top:1px solid rgba(255,255,255,.14); backdrop-filter:blur(16px); -webkit-backdrop-filter:blur(16px); color:#fff; box-shadow:0 -8px 28px rgba(0,0,0,.36); }
+#map-view.mp-light .mp-sheet { background:rgba(255,255,255,.94); color:#17181c; border-top-color:rgba(0,0,0,.08); }
+.mp-sheet-head { display:flex; align-items:center; gap:8px; margin-bottom:10px; }
+.mp-sheet-info { min-width:0; flex:1; }
+.mp-sheet-place { display:block; font-size:14.5px; font-weight:650; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.mp-sheet-sub { display:block; font-size:11.5px; opacity:.68; font-variant-numeric:tabular-nums; }
+.mp-sheet-close { width:30px; height:30px; flex:none; border:0; border-radius:50%; background:rgba(128,128,140,.22); font-size:14px; }
+#map-view.mp-light .mp-sheet .mp-chip { background:rgba(0,0,0,.06); color:#17181c; border-color:rgba(0,0,0,.1); }
+.mp-sheet-strip { display:flex; gap:6px; overflow-x:auto; scrollbar-width:none; padding-bottom:2px; }
+.mp-sheet-strip::-webkit-scrollbar { display:none; }
+.mp-strip-tile { position:relative; width:82px; height:82px; flex:none; padding:0; border:0; border-radius:10px; overflow:hidden; background:#23262f; }
+.mp-strip-tile img { width:100%; height:100%; object-fit:cover; display:block; }
+.mp-ph { width:100%; height:100%; display:flex; align-items:center; justify-content:center; color:rgba(255,255,255,.65); font-size:20px; background:linear-gradient(145deg,#2b2f3a,#1b1e26); }
+.mp-strip-vid { position:absolute; right:5px; bottom:5px; padding:1px 5px; border-radius:6px; background:rgba(0,0,0,.62); color:#fff; font-size:10px; }
+
+.mp-summary { position:absolute; inset:0; z-index:4; padding:calc(env(safe-area-inset-top) + 18px) 16px calc(env(safe-area-inset-bottom) + 18px); background:rgba(8,10,14,.74); backdrop-filter:blur(10px); -webkit-backdrop-filter:blur(10px); display:flex; align-items:center; justify-content:center; }
+.mp-sum-card { width:min(420px,100%); max-height:100%; overflow-y:auto; padding:22px 18px 18px; border-radius:24px; background:linear-gradient(165deg,#1b1d25,#121319); border:1px solid rgba(255,255,255,.14); color:#fff; box-shadow:0 20px 50px rgba(0,0,0,.55); display:flex; flex-direction:column; gap:14px; }
+.mp-sum-badge { align-self:center; padding:3px 12px; border-radius:99px; background:rgba(228,48,77,.2); border:1px solid rgba(228,48,77,.4); color:#ff7b93; font-size:11.5px; font-weight:650; }
+.mp-sum-title { margin:0; text-align:center; font-size:21px; font-weight:750; line-height:1.25; }
+.mp-sum-sub { margin-top:-8px; text-align:center; font-size:12px; color:rgba(255,255,255,.65); font-variant-numeric:tabular-nums; }
+.mp-sum-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+.mp-stat { padding:12px; border-radius:16px; background:rgba(255,255,255,.05); border:1px solid rgba(255,255,255,.08); text-align:center; display:flex; flex-direction:column; gap:3px; }
+.mp-stat small { font-size:11px; color:rgba(255,255,255,.6); }
+.mp-stat strong { font-size:24px; font-weight:750; line-height:1.15; font-variant-numeric:tabular-nums; }
+.mp-stat strong.accent { color:#ff5d7a; }
+.mp-stat span { font-size:11.5px; color:rgba(255,255,255,.72); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.mp-sum-bars { padding:12px; border-radius:16px; background:rgba(255,255,255,.04); border:1px solid rgba(255,255,255,.08); display:flex; flex-direction:column; gap:8px; }
+.mp-bars-title { font-size:12px; font-weight:600; color:rgba(255,255,255,.75); }
+.mp-bar-row { display:grid; grid-template-columns:16px 68px 1fr auto; align-items:center; gap:8px; font-size:12px; }
+.mp-bar-rank { color:rgba(255,255,255,.48); font-weight:650; text-align:center; font-variant-numeric:tabular-nums; }
+.mp-bar-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:550; }
+.mp-bar-track { height:7px; border-radius:99px; background:rgba(255,255,255,.1); overflow:hidden; }
+.mp-bar-fill { height:100%; border-radius:99px; background:linear-gradient(90deg,#e4304d,#ff758f); }
+.mp-bar-val { font-variant-numeric:tabular-nums; font-size:11.5px; color:rgba(255,255,255,.88); }
+.mp-bar-val em { font-style:normal; color:rgba(255,255,255,.5); margin-left:3px; }
+.mp-sum-actions { display:flex; gap:10px; justify-content:center; padding-top:2px; }
+.mp-sum-actions .mp-btn { flex:1; height:40px; border-radius:20px; margin-left:0; }
+
+.mp-empty { position:absolute; inset:0; z-index:2; display:flex; align-items:center; justify-content:center; padding:24px; }
+.mp-empty-box { max-width:300px; text-align:center; padding:24px 20px; border-radius:20px; background:rgba(16,18,24,.85); border:1px solid rgba(255,255,255,.12); color:#fff; display:flex; flex-direction:column; align-items:center; gap:10px; }
+.mp-empty-ico { font-size:32px; }
+.mp-empty-title { font-size:16px; }
+.mp-empty-hint { margin:0; font-size:13px; color:rgba(255,255,255,.7); line-height:1.5; }
+#view { z-index:6; }
 </style>
 </head>
 <body>
@@ -85,6 +178,7 @@ nav option { color:#17181c; background:#fff; }
   <progress max="1" value="0"></progress>
   <small></small>
 </section>
+<section id="map-view" hidden></section>
 <div id="view" hidden>
   <div class="bar top">
     <button id="close"></button>
@@ -98,13 +192,14 @@ nav option { color:#17181c; background:#fff; }
     <div id="stars" role="group"></div>
   </div>
 </div>
+<script src="/lan_map.js"></script>
 <script>
 "use strict";
 const zh = navigator.language.toLowerCase().startsWith("zh");
 const T = zh
-  ? { all:"全部", image:"照片", video:"视频", audio:"音频", favorite:"收藏", album:"相册", month:"年月", like:"收藏", star:"{n} 星", unsaved:"没有保存，请重试", noclip:"这段实况无法播放", close:"返回", save:"下载", empty:"这里还没有照片或文件", lost:"连接断开了。请确认手机和电脑在同一网络，或在电脑上重新扫码。", loading:"加载中…",
+  ? { all:"全部", image:"照片", video:"视频", audio:"音频", favorite:"收藏", map:"足迹", album:"相册", month:"年月", like:"收藏", star:"{n} 星", unsaved:"没有保存，请重试", noclip:"这段实况无法播放", close:"返回", save:"下载", empty:"这里还没有照片或文件", lost:"连接断开了。请确认手机和电脑在同一网络，或在电脑上重新扫码。", loading:"加载中…",
       add:"导入", importing:"正在导入 {a} / {b}", keep:"完成前请保持此页面打开、屏幕亮着", done:"已导入 {n} 个", exists:"{n} 个已存在，已跳过", failed:"{n} 个没有传完", refused:"{n} 个不是支持的媒体格式", off:"电脑上已关闭导入", retry:"重试", ok:"好" }
-  : { all:"All", image:"Photos", video:"Videos", audio:"Audio", favorite:"Favorites", album:"Albums", month:"Month", like:"Favorite", star:"{n} stars", unsaved:"Not saved, please try again", noclip:"This clip cannot be played", close:"Back", save:"Download", empty:"Nothing here yet", lost:"Connection lost. Check that both devices share a network, or scan the code again.", loading:"Loading…",
+  : { all:"All", image:"Photos", video:"Videos", audio:"Audio", favorite:"Favorites", map:"Footprints", album:"Albums", month:"Month", like:"Favorite", star:"{n} stars", unsaved:"Not saved, please try again", noclip:"This clip cannot be played", close:"Back", save:"Download", empty:"Nothing here yet", lost:"Connection lost. Check that both devices share a network, or scan the code again.", loading:"Loading…",
       add:"Import", importing:"Importing {a} of {b}", keep:"Keep this page open and the screen on until it is done", done:"{n} imported", exists:"{n} already there, skipped", failed:"{n} did not arrive", refused:"{n} in an unsupported format", off:"Importing was turned off on the computer", retry:"Try again", ok:"OK" };
 document.documentElement.lang = zh ? "zh" : "en";
 const $ = (id) => document.getElementById(id);
@@ -115,7 +210,7 @@ const fullTime = new Intl.DateTimeFormat(locale, { dateStyle:"medium", timeStyle
 // Column order of list_media_compact in crates/store/src/index.rs.
 const ID = 0, NAME = 1, KIND = 2, FMT = 3, W = 4, H = 5, DURATION = 6, TAKEN = 7, FAVORITE = 9, RATING = 14, LIVE = 15;
 
-let items = [], rows = [], total = 0, cell = 0, show = "all", album = "", raw = "", request = 0;
+let items = [], viewItems = [], allById = new Map(), rows = [], total = 0, cell = 0, show = "all", album = "", raw = "", request = 0;
 const grid = $("grid"), note = $("note"), view = $("view"), stage = $("stage"), bar = $("thumb-bar");
 const say = (text) => { note.textContent = text; note.hidden = !text; };
 
@@ -129,7 +224,11 @@ async function load() {
     if (!res.ok) throw new Error(res.status);
     const text = await res.text();
     if (mine !== request) return;
-    if (text !== raw) { raw = text; items = JSON.parse(text); layout(); }
+    if (text !== raw) {
+      raw = text; items = JSON.parse(text);
+      if (show === "all" && !album) { allById = new Map(items.map((m) => [m[ID], m])); }
+      layout();
+    }
     $("count").textContent = items.length;
     say(items.length ? "" : T.empty);
   } catch {
@@ -187,7 +286,14 @@ function paint() {
         const s = document.createElement("span"); s.textContent = m[DURATION] ? duration(m[DURATION]) : String(m[FMT] || "AUDIO").toUpperCase(); b.append(s);
       } else {
         const img = new Image();
-        img.alt = m[NAME]; img.decoding = "async"; img.src = `/thumb/${m[ID]}?size=sm`;
+        img.alt = ""; img.decoding = "async"; img.src = `/thumb/${m[ID]}?size=sm`;
+        img.onerror = () => {
+          img.remove();
+          b.classList.add("missing");
+          const ic = document.createElement("b"); ic.textContent = isVideo ? "▶" : "✦";
+          const fm = document.createElement("small"); fm.textContent = String(m[FMT] || (isVideo ? "VIDEO" : "IMG")).toUpperCase();
+          b.prepend(ic, fm);
+        };
         b.append(img);
         if (isVideo) { const s = document.createElement("span"); s.textContent = m[DURATION] ? `▶ ${duration(m[DURATION])}` : "▶"; b.append(s); }
       }
@@ -242,6 +348,10 @@ for (const key of ["all", "image", "video", "audio", "favorite"]) {
   const b = document.createElement("button");
   b.value = key; b.textContent = T[key]; b.onclick = () => select(key); filters.append(b);
 }
+const mapBtn = document.createElement("button");
+mapBtn.value = "map"; mapBtn.textContent = `📍 ${T.map}`;
+mapBtn.onclick = () => openMap();
+filters.append(mapBtn);
 // Jump to a month of what is shown.
 const months = document.createElement("select");
 months.setAttribute("aria-label", T.month);
@@ -333,23 +443,59 @@ async function sendAll() {
 addEventListener("beforeunload", (e) => { if (sending) e.preventDefault(); });
 refreshInfo();
 
+// ---------------------------------------------------------------- footprint map
+let lanMap = null;
+function geoToCompact(g) {
+  const cached = allById.get(g[0]);
+  if (cached) return cached;
+  const row = new Array(17).fill(0);
+  row[ID] = g[0]; row[NAME] = g[1]; row[KIND] = g[2]; row[FMT] = "";
+  row[W] = g[7] || 0; row[H] = g[8] || 0; row[DURATION] = null; row[TAKEN] = g[3];
+  row[FAVORITE] = g[9] ? 1 : 0; row[RATING] = 0; row[LIVE] = 0;
+  return row;
+}
+function openMap() {
+  if (!lanMap && window.createShibaLanMap) {
+    lanMap = window.createShibaLanMap({
+      root: $("map-view"),
+      zh,
+      onClose: () => history.back(),
+      onOpenMedia: (geoList, idx) => {
+        viewItems = geoList.map(geoToCompact);
+        history.pushState({ photo:true }, "");
+        view.hidden = false; view.classList.remove("clean"); document.body.style.overflow = "hidden";
+        open(idx);
+      },
+    });
+  }
+  if (!lanMap || lanMap.isOpen()) return;
+  history.pushState({ map:true }, "");
+  document.body.style.overflow = "hidden";
+  lanMap.show();
+}
+
 // ---------------------------------------------------------------- viewer
 let at = -1, zoom = 1, px = 0, py = 0, picture = null;
 $("close").textContent = T.close; $("save").textContent = T.save;
 grid.addEventListener("click", (e) => {
   const tile = e.target.closest(".tile");
   if (!tile) return;
+  viewItems = items;
   history.pushState({ photo:true }, "");
   view.hidden = false; view.classList.remove("clean"); document.body.style.overflow = "hidden";
   open(Number(tile.dataset.i));
 });
 function open(i) {
   at = i; zoom = 1; px = py = 0;
-  const m = items[i], isVideo = m[KIND] === 1, isAudio = m[KIND] === 2;
+  const m = viewItems[i], isVideo = m[KIND] === 1, isAudio = m[KIND] === 2;
   stage.replaceChildren(); stage.style.transform = ""; stage.className = (isVideo || isAudio) ? "video" : "";
   if (isVideo) {
     const v = document.createElement("video");
+    let converted = false;
     v.controls = true; v.playsInline = true; v.autoplay = true; v.poster = `/thumb/${m[ID]}?size=md`; v.src = `/media/${m[ID]}`;
+    const fallback = () => { if (!converted) { converted = true; v.src = `/media/${m[ID]}?converted`; } };
+    v.onloadedmetadata = () => { if (v.videoWidth === 0) fallback(); };
+    v.onerror = fallback;
     stage.append(v); picture = null;
   } else if (isAudio) {
     const card = document.createElement("div"); card.className = "audio-card";
@@ -364,13 +510,14 @@ function open(i) {
   } else {
     // The preview shows at once; the original replaces it when it has arrived.
     const small = new Image(), full = new Image();
-    small.src = `/thumb/${m[ID]}?size=md`; full.alt = m[NAME]; full.style.opacity = 0;
+    small.src = `/thumb/${m[ID]}?size=md`; small.onerror = () => { small.style.visibility = "hidden"; };
+    full.alt = m[NAME]; full.style.opacity = 0;
     full.onload = () => { full.style.opacity = 1; small.style.visibility = "hidden"; };
     full.src = `/media/${m[ID]}`;
     picture = document.createElement("div"); picture.style.display = "grid"; picture.append(small, full);
     stage.append(picture);
   }
-  for (const n of [i + 1, i - 1]) if (items[n] && items[n][KIND] === 0) new Image().src = `/thumb/${items[n][ID]}?size=md`;
+  for (const n of [i + 1, i - 1]) if (viewItems[n] && viewItems[n][KIND] === 0) new Image().src = `/thumb/${viewItems[n][ID]}?size=md`;
   const [name, info] = $("caption").children;
   name.textContent = m[NAME];
   const extra = m[W] ? ` · ${m[W]}×${m[H]}` : m[DURATION] ? ` · ${duration(m[DURATION])}` : "";
@@ -387,26 +534,26 @@ heart.setAttribute("aria-label", T.like);
 for (let n = 1; n <= 5; n++) {
   const b = document.createElement("button");
   b.setAttribute("aria-label", T.star.replace("{n}", n));
-  b.onclick = () => mark(RATING, items[at][RATING] === n ? 0 : n);
+  b.onclick = () => mark(RATING, viewItems[at][RATING] === n ? 0 : n);
   stars.append(b);
 }
-heart.onclick = () => mark(FAVORITE, items[at][FAVORITE] ? 0 : 1);
+heart.onclick = () => mark(FAVORITE, viewItems[at][FAVORITE] ? 0 : 1);
 function showMarks() {
-  const m = items[at];
+  const m = viewItems[at];
   heart.textContent = m[FAVORITE] ? "♥" : "♡"; heart.setAttribute("aria-pressed", String(!!m[FAVORITE]));
   [...stars.children].forEach((b, i) => { b.textContent = i < m[RATING] ? "★" : "☆"; b.setAttribute("aria-pressed", String(i < m[RATING])); });
 }
 async function mark(column, value) {
-  const m = items[at], old = m[column];
+  const m = viewItems[at], old = m[column];
   m[column] = value; showMarks();
   const change = column === RATING ? `rating=${value}` : `favorite=${!!value}`;
   const ok = await fetch(`/mark?id=${encodeURIComponent(m[ID])}&${change}`, { method:"POST", headers:{ "x-shibapix":"1" } }).then((r) => r.ok, () => false);
-  if (!ok) { m[column] = old; if (items[at] === m) { showMarks(); $("caption").children[1].textContent = T.unsaved; } }
+  if (!ok) { m[column] = old; if (viewItems[at] === m) { showMarks(); $("caption").children[1].textContent = T.unsaved; } }
   raw = "";
 }
 $("clip").onclick = () => {
   if (stage.querySelector("video")) return;
-  const m = items[at], v = document.createElement("video");
+  const m = viewItems[at], v = document.createElement("video");
   let converted = false;
   v.playsInline = true; v.autoplay = true; v.src = `/live/${m[ID]}`;
   v.onloadedmetadata = () => {
@@ -416,24 +563,32 @@ $("clip").onclick = () => {
   v.onerror = () => {
     if (!converted) { converted = true; v.src = `/live/${m[ID]}?converted`; return; }
     v.remove();
-    if (items[at] === m) $("caption").children[1].textContent = T.noclip;
+    if (viewItems[at] === m) $("caption").children[1].textContent = T.noclip;
   };
   stage.append(v);
 };
 function closeView() {
-  view.hidden = true; stage.replaceChildren(); document.body.style.overflow = ""; at = -1;
+  view.hidden = true; stage.replaceChildren();
+  if (!lanMap || !lanMap.isOpen()) document.body.style.overflow = "";
+  at = -1;
   // Marks set in the viewer show on the tiles.
   if (!raw) { shown.forEach((els) => els.forEach((e) => e.remove())); shown.clear(); paint(); }
 }
 $("close").onclick = () => history.back();
-addEventListener("popstate", () => { if (!view.hidden) closeView(); });
-addEventListener("keydown", (e) => {
-  if (view.hidden) return;
-  if (e.key === "Escape") history.back();
-  else if (e.key === "ArrowRight") step(1);
-  else if (e.key === "ArrowLeft") step(-1);
+addEventListener("popstate", () => {
+  if (!view.hidden) { closeView(); return; }
+  if (lanMap && lanMap.isOpen()) { lanMap.hide(); document.body.style.overflow = ""; }
 });
-const step = (d) => { if (items[at + d]) open(at + d); };
+addEventListener("keydown", (e) => {
+  if (!view.hidden) {
+    if (e.key === "Escape") history.back();
+    else if (e.key === "ArrowRight") step(1);
+    else if (e.key === "ArrowLeft") step(-1);
+  } else if (lanMap && lanMap.isOpen() && e.key === "Escape") {
+    history.back();
+  }
+});
+const step = (d) => { if (viewItems[at + d]) open(at + d); };
 
 const transform = () => { if (picture) picture.style.transform = `translate(${px}px,${py}px) scale(${zoom})`; };
 function clampPan() {
@@ -488,7 +643,7 @@ stage.addEventListener("pointerup", release);
 stage.addEventListener("pointercancel", release);
 
 // Coming back to the page later: pick up new photos, or say that access was turned off.
-document.addEventListener("visibilitychange", () => { if (!document.hidden && view.hidden && !sending) { load(); refreshInfo(); } });
+document.addEventListener("visibilitychange", () => { if (!document.hidden && view.hidden && !sending) { load(); refreshInfo(); if (lanMap && lanMap.isOpen()) lanMap.refresh(); } });
 select("all");
 </script>
 </body>

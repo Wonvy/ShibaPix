@@ -370,6 +370,8 @@ export interface ActivityState {
   semanticScan: { processed: number; total: number } | null;
   modelDownload: { active: boolean; model: string; percent: number };
   petsVersion: number;
+  /** Incremented as FFmpeg installs or background thumbnail warming finishes so placeholder tiles auto-reload. */
+  thumbEpoch: number;
 }
 
 export const useActivityStore = create<ActivityState>()(() => ({
@@ -380,4 +382,9 @@ export const useActivityStore = create<ActivityState>()(() => ({
   semanticScan: null,
   modelDownload: { active: false, model: "", percent: 0 },
   petsVersion: 0,
+  thumbEpoch: 0,
 }));
+
+export function bumpThumbEpoch(): void {
+  useActivityStore.setState((s) => ({ thumbEpoch: s.thumbEpoch + 1 }));
+}

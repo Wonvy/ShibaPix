@@ -1,12 +1,13 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowLeft, AudioLines, Check, Play, RotateCcw, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, mediaUrl, subscribeEvents, thumbUrl, type TrashItem, type TrashStatus } from "../lib/api";
+import { api, mediaUrl, subscribeEvents, type TrashItem, type TrashStatus } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { formatDuration, formatSize, hasInsetTitlebar, hasWindowControls, WINDOW_CONTROLS_WIDTH } from "../lib/platform";
 import { useUi } from "../lib/store";
-import { AudioTile } from "./AudioCard";
 import { MarqueeOverlay, useMarqueeSelect } from "./MarqueeOverlay";
+import { SmartThumb } from "./MediaThumb";
+import { SmartVideoPlayer } from "./SmartVideoPlayer";
 import { toast } from "./Toast";
 import { Button, cx, EmptyState, isPageShortcut, Modal, PageHeader, Select, Tip } from "./ui";
 
@@ -249,11 +250,14 @@ export function TrashView({ onRefreshLibrary }: { onRefreshLibrary: () => void }
                         )}
                         style={{ height: cell }}
                       >
-                        {item.media_type === "audio" ? (
-                          <AudioTile id={item.id} fileName={item.file_name} compact />
-                        ) : (
-                          <img src={thumbUrl(item.id)} alt="" loading="lazy" draggable={false} className="size-full object-cover" />
-                        )}
+                        <SmartThumb
+                          id={item.id}
+                          mediaType={item.media_type ?? (item.is_video ? "video" : "image")}
+                          fileName={item.file_name}
+                          size="sm"
+                          dense={item.media_type === "audio"}
+                          loading="lazy"
+                        />
                         <span
                           className={cx(
                             "absolute left-2 top-2 flex size-5 items-center justify-center rounded-full text-white transition-opacity",
@@ -333,7 +337,12 @@ export function TrashView({ onRefreshLibrary }: { onRefreshLibrary: () => void }
           </div>
           <div className="flex min-h-0 flex-1 items-center justify-center p-4">
             {preview.is_video ? (
-              <video src={mediaUrl(preview.id)} controls autoPlay className="max-h-full max-w-full" />
+              <SmartVideoPlayer
+                id={preview.id}
+                fileName={preview.file_name}
+                durationMs={preview.duration_ms}
+                videoClassName="max-h-[82vh] max-w-[90vw] rounded-lg bg-black"
+              />
             ) : preview.media_type === "audio" ? (
               <div className="flex w-full max-w-md flex-col items-center gap-4 rounded-2xl border border-white/10 bg-white/[0.06] p-6 text-center">
                 <div className="flex size-14 items-center justify-center rounded-2xl bg-accent/20 text-accent">

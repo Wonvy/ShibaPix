@@ -31,6 +31,7 @@ use crate::{Core, CoreError, Event, Result};
 const PREFERRED_PORT: u16 = 8688;
 const COOKIE: &str = "shibapix";
 const PAGE: &str = include_str!("lan.html");
+const MAP_JS: &str = include_str!("lan_map.js");
 const LOCKED: &str = include_str!("lan_locked.html");
 const CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; \
                    img-src 'self' data:; frame-ancestors 'none'; form-action 'none'; base-uri 'none'";
@@ -246,6 +247,11 @@ fn router(shared: Arc<Shared>) -> axum::Router {
     axum::Router::new()
         .route("/api/library", get(library))
         .route("/api/albums", get(albums))
+        .route("/api/geo", get(geo))
+        .route(
+            "/lan_map.js",
+            get(|| async { ([(header::CONTENT_TYPE, "application/javascript; charset=utf-8")], MAP_JS) }),
+        )
         .layer(CompressionLayer::new())
         .route("/", get(|| async { ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], PAGE) }))
         .route("/api/info", get(info))
@@ -256,6 +262,7 @@ fn router(shared: Arc<Shared>) -> axum::Router {
         .route("/thumb/{id}", get(thumb))
         .route("/media/{id}", get(media))
         .route("/download/{id}", get(download))
+        .route("/map/{provider}/{z}/{x}/{y}", get(map_tile))
         .layer(middleware::from_fn_with_state(Arc::clone(&shared), guard))
         .with_state(shared)
 }
@@ -403,6 +410,60 @@ async fn albums(State(app): App) -> Response {
     match list.await {
         Ok(json) => ([(header::CONTENT_TYPE, "application/json")], json).into_response(),
         Err(e) => failed(e),
+    }
+}
+
+async fn geo(State(app): App) -> Response {
+    let reader = Arc::clone(&app.core.reader);
+    let list = blocking(move || {
+        let pts = reader.lock().unwrap().list_geo_points(None)?;
+        let slim: Vec<_> = pts
+            .iter()
+            .map(|p| {
+                let kind: u8 = match p.media_type.as_str() {
+                    "video" => 1,
+                    "audio" => 2,
+                    _ => 0,
+                };
+                serde_json::json!([
+                    p.id,
+                    p.file_name,
+                    kind,
+                    p.taken_at,
+                    p.gps_lat,
+                    p.gps_lon,
+                    p.location_name,
+                    p.width,
+                    p.height,
+                    if p.is_favorite { 1 } else { 0 }
+                ])
+            })
+            .collect();
+        Ok(serde_json::to_string(&slim)?)
+    });
+    match list.await {
+        Ok(json) => ([(header::CONTENT_TYPE, "application/json")], json).into_response(),
+        Err(e) => failed(e),
+    }
+}
+
+async fn map_tile(
+    State(app): App,
+    Path((provider, z, x, y)): Path<(String, u8, u32, u32)>,
+) -> Response {
+    match app.core.map_tile_provider(&provider, z, x, y).await {
+        Ok((bytes, mime)) => {
+            let headers = [
+                (header::CONTENT_TYPE, mime),
+                (header::CACHE_CONTROL, "private, max-age=604800, immutable"),
+            ];
+            (headers, bytes).into_response()
+        }
+        Err(CoreError::BadRequest(msg)) => failed(msg),
+        Err(e) => {
+            tracing::debug!("phone access map tile: {e}");
+            StatusCode::BAD_GATEWAY.into_response()
+        }
     }
 }
 

@@ -75,7 +75,7 @@ import {
   syncAppIdentity,
   syncClosePolicy,
 } from "./lib/platform";
-import { useActivityStore, useUi } from "./lib/store";
+import { bumpThumbEpoch, useActivityStore, useUi } from "./lib/store";
 import { initUpdater } from "./lib/updater";
 
 /** Run at most once per `ms`, always once more after the last call. */
@@ -368,6 +368,9 @@ export function App() {
     const ui = useUi.getState();
     if (ui.activeView === "pets" && (ui.activePetId || ui.activeSpecies)) void refreshMedia();
   }, 2000);
+  const onThumbWarmTick = useThrottled(() => {
+    bumpThumbEpoch();
+  }, 3500);
   const onJobUpdated = useThrottled(() => {
     void api.listJobs(200).then((list) => {
       for (const job of justOver(jobsRef.current, list)) {
@@ -447,6 +450,8 @@ export function App() {
         useActivityStore.setState({
           thumbs: ev.done ? null : { processed: ev.processed, total: ev.total },
         });
+        if (ev.done) bumpThumbEpoch();
+        else onThumbWarmTick();
       } else if (ev.type === "face_scan_progress") {
         useActivityStore.setState({
           faceScan: {
@@ -477,7 +482,10 @@ export function App() {
         useActivityStore.setState({
           modelDownload: { active: pct < 100, model: ev.model, percent: pct },
         });
-        if (pct >= 100) refreshStatus();
+        if (pct >= 100) {
+          refreshStatus();
+          if (ev.model === "ffmpeg") bumpThumbEpoch();
+        }
       }
     }).then((fn) => {
       if (alive) unlisten = fn;
@@ -487,7 +495,7 @@ export function App() {
       alive = false;
       unlisten?.();
     };
-  }, [onLibraryChanged, onFacesUpdated, onPetsUpdated, onJobUpdated, refreshGeo, refreshStatus]);
+  }, [onLibraryChanged, onFacesUpdated, onPetsUpdated, onThumbWarmTick, onJobUpdated, refreshGeo, refreshStatus]);
 
   // Quick Add Local Folder (Reference mode — one click!)
   const handleQuickAddLocalFolder = async () => {
@@ -801,6 +809,8 @@ export function App() {
       onUnassignPersonMedia={stableActions.unassignPersonMedia}
       onReassignPersonMedia={stableActions.reassignPersonMedia}
       onFindSimilar={stableActions.findSimilar}
+      ffmpegMissing={status !== null && !status.tools.ffmpeg_path}
+      onFfmpegInstalled={refreshStatus}
     />
   );
 
@@ -943,6 +953,7 @@ export function App() {
           onRate={(ids, rating) => void handleRate(ids, rating)}
           onDelete={(ids) => void handleBatchAction("delete", ids)}
           onRefresh={refreshAll}
+          onFfmpegInstalled={refreshStatus}
         />
 
         {slideshow && items.length > 0 && <Slideshow items={items} />}

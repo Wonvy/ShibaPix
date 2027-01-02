@@ -72,9 +72,9 @@ import { isTauri, openExternal } from "../lib/platform";
 import { revealMediaWithFeedback } from "../lib/reveal";
 import { beginPointerFileDrag } from "../lib/useNativeDrag";
 import { useUi } from "../lib/store";
-import { AudioTile } from "./AudioCard";
 import { MapTimeFilterControl } from "./MapTimeFilter";
 import { MapTrailExportModal } from "./MapTrailExportModal";
+import { SmartThumb } from "./MediaThumb";
 import { RollingDateClock, TrailSummaryOverlay } from "./RollingDateClock";
 import { toast } from "./Toast";
 import { Badge, Button, ContextItem, ContextMenu, cx, IconButton, isPageShortcut, Menu, MenuItem, MenuSeparator } from "./ui";
@@ -1210,10 +1210,14 @@ export function MapView({
 
       const count = cluster.items.length;
       const isActive = activeId === cluster.id;
+      const pinFallbackSvg =
+        cluster.cover.media_type === "video"
+          ? `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 3v18"/><path d="M17 3v18"/><path d="M3 7.5h4"/><path d="M3 12h18"/><path d="M3 16.5h4"/><path d="M17 7.5h4"/><path d="M17 16.5h4"/></svg>`
+          : `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>`;
       const inner =
         cluster.cover.media_type === "audio"
           ? `<div style="display:flex;align-items:center;justify-content:center;width:100%;height:100%;background:var(--accent-soft);color:var(--accent)"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 10v3"/><path d="M6 6v11"/><path d="M10 3v18"/><path d="M14 8v7"/><path d="M18 5v13"/><path d="M22 10v3"/></svg></div>`
-          : `<img src="${thumbUrl(cluster.cover.id, "sm")}" alt="" loading="lazy" decoding="async" />`;
+          : `<div style="position:relative;width:100%;height:100%;display:flex;align-items:center;justify-content:center;background:var(--panel);color:var(--fg-3)">${pinFallbackSvg}<img src="${thumbUrl(cluster.cover.id, "sm")}" alt="" loading="lazy" decoding="async" onerror="this.style.display='none'" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover" /></div>`;
       const html = `
         <div class="shiba-map-pin ${isActive ? "is-active" : ""}" data-map-media-id="${cluster.cover.id}">
           <div class="shiba-map-pin-frame">
@@ -1690,15 +1694,14 @@ export function MapView({
                 framedStage?.compact ? "size-10" : "size-12",
               )}
             >
-              {activeStop.cover.media_type === "audio" ? (
-                <AudioTile id={activeStop.cover.id} fileName={activeStop.cover.file_name} compact />
-              ) : (
-                <img
-                  src={thumbUrl(activeStop.cover.id, "sm")}
-                  alt={activeStop.cover.file_name}
-                  className="size-full object-cover transition-opacity group-hover:opacity-90"
-                />
-              )}
+              <SmartThumb
+                id={activeStop.cover.id}
+                mediaType={activeStop.cover.media_type}
+                fileName={activeStop.cover.file_name}
+                size="sm"
+                micro
+                imgClassName="transition-opacity group-hover:opacity-90"
+              />
               {activeStop.items.length > 1 && (
                 <span className="tabular absolute bottom-0.5 right-0.5 rounded bg-black/72 px-1 py-px text-[9.5px] font-semibold leading-tight text-white">
                   {activeStop.items.length}
@@ -2335,18 +2338,15 @@ export function MapView({
                       }}
                       className="group relative h-[74px] w-[96px] shrink-0 overflow-hidden rounded-lg bg-surface"
                     >
-                      {pt.media_type === "audio" ? (
-                        <AudioTile id={pt.id} fileName={pt.file_name} compact />
-                      ) : (
-                        <img
-                          src={thumbUrl(pt.id, "sm")}
-                          alt={pt.file_name}
-                          loading="lazy"
-                          decoding="async"
-                          draggable={false}
-                          className="size-full object-cover transition-opacity group-hover:opacity-90"
-                        />
-                      )}
+                      <SmartThumb
+                        id={pt.id}
+                        mediaType={pt.media_type}
+                        fileName={pt.file_name}
+                        size="sm"
+                        dense
+                        loading="lazy"
+                        imgClassName="transition-opacity group-hover:opacity-90"
+                      />
                       {pt.media_type === "video" && (
                         <span className="absolute right-1 top-1 flex size-4 items-center justify-center rounded-full bg-black/65 text-white">
                           <Play size={8} fill="currentColor" />

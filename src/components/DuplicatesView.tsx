@@ -1,12 +1,13 @@
 import { AudioLines, Check, ChevronLeft, ChevronRight, CopyCheck, FolderOpen, Maximize2, ScanSearch, Sparkles, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type DuplicateGroup, mediaUrl, thumbUrl } from "../lib/api";
+import { api, type DuplicateGroup, mediaUrl } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { formatDuration, formatSize } from "../lib/platform";
 import { revealMediaWithFeedback } from "../lib/reveal";
 import { beginPointerFileDrag } from "../lib/useNativeDrag";
 import { useUi } from "../lib/store";
-import { AudioTile } from "./AudioCard";
+import { SmartThumb } from "./MediaThumb";
+import { SmartVideoPlayer } from "./SmartVideoPlayer";
 import { toast } from "./Toast";
 import { Badge, Button, ContextItem, ContextMenu, ContextSeparator, cx, EmptyState, IconButton, isPageShortcut, Modal, PageHeader, Select } from "./ui";
 
@@ -247,16 +248,13 @@ export function DuplicatesView({ onRefreshLibrary }: DuplicatesViewProps) {
                       )}
                     >
                       <div className="relative aspect-[4/3] bg-hover">
-                        {item.media_type === "audio" ? (
-                          <AudioTile id={item.id} fileName={item.file_name} format={item.format} />
-                        ) : (
-                          <img
-                            src={thumbUrl(item.id, "sm")}
-                            alt={item.file_name}
-                            draggable={false}
-                            className="size-full object-cover"
-                          />
-                        )}
+                        <SmartThumb
+                          id={item.id}
+                          mediaType={item.media_type}
+                          fileName={item.file_name}
+                          format={item.format}
+                          size="sm"
+                        />
                         {idx === 0 && (
                           <span className="absolute left-2 top-2 rounded bg-black/55 px-1.5 py-0.5 text-[10.5px] font-medium text-white">
                             {t("dup.bestBadge")}
@@ -333,7 +331,14 @@ export function DuplicatesView({ onRefreshLibrary }: DuplicatesViewProps) {
               )}
               <div className="mx-9 flex w-full justify-center">
                 {preview.media_type === "video" ? (
-                  <video src={mediaUrl(preview.id)} controls className="max-h-[68vh] max-w-full rounded-lg" />
+                  <SmartVideoPlayer
+                    id={preview.id}
+                    fileName={preview.file_name}
+                    format={preview.format}
+                    durationMs={preview.duration_ms}
+                    autoPlay={false}
+                    videoClassName="max-h-[68vh] max-w-full rounded-lg bg-black"
+                  />
                 ) : preview.media_type === "audio" ? (
                   <div className="flex w-full max-w-md flex-col items-center gap-4 rounded-xl bg-hover p-6 text-center">
                     <div className="flex size-14 items-center justify-center rounded-2xl bg-accent-soft text-accent">

@@ -47,8 +47,13 @@ export function Slideshow({ items }: { items: GridItem[] }) {
   const [previous, setPrevious] = useState<GridItem | null>(null);
   const [playing, setPlaying] = useState(true);
   const [hud, setHud] = useState(true);
+  const [videoConverted, setVideoConverted] = useState(false);
   const audioRef = useRef<HTMLAudioElement>(null);
   const item = order[pos % Math.max(1, order.length)];
+
+  useEffect(() => {
+    setVideoConverted(false);
+  }, [item?.id]);
 
   const go = useCallback(
     (step: number) => {
@@ -153,11 +158,32 @@ export function Slideshow({ items }: { items: GridItem[] }) {
       <div key={item.id} className="slide-in absolute inset-0 bg-black">
         {item.media_type === "video" ? (
           <video
-            src={mediaUrl(item.id)}
+            key={`${item.id}-${videoConverted ? "c" : "r"}`}
+            src={mediaUrl(item.id, videoConverted)}
             autoPlay
             controls={visible}
+            onLoadedMetadata={(e) => {
+              const v = e.currentTarget;
+              if ((v.videoWidth === 0 || v.videoHeight === 0) && !videoConverted) {
+                v.pause();
+                setVideoConverted(true);
+              }
+            }}
+            onLoadedData={(e) => {
+              const v = e.currentTarget;
+              if ((v.videoWidth === 0 || v.videoHeight === 0) && !videoConverted) {
+                v.pause();
+                setVideoConverted(true);
+              }
+            }}
             onEnded={() => playing && (order.length > 1 ? go(1) : setPlaying(false))}
-            onError={() => playing && order.length > 1 && setTimeout(() => go(1), 1500)}
+            onError={() => {
+              if (!videoConverted) {
+                setVideoConverted(true);
+                return;
+              }
+              if (playing && order.length > 1) setTimeout(() => go(1), 1500);
+            }}
             className="size-full object-contain"
           />
         ) : item.media_type === "audio" ? (
@@ -171,11 +197,18 @@ export function Slideshow({ items }: { items: GridItem[] }) {
           </div>
         ) : (
           <>
-            <img src={thumbUrl(item.id)} alt="" className="absolute inset-0 size-full object-contain" />
+            <img
+              src={thumbUrl(item.id)}
+              alt=""
+              onError={(e) => {
+                e.currentTarget.style.display = "none";
+              }}
+              className="absolute inset-0 size-full object-contain"
+            />
             <img
               src={mediaUrl(item.id)}
               crossOrigin="anonymous"
-              alt={item.file_name}
+              alt=""
               className="absolute inset-0 size-full object-contain"
             />
           </>

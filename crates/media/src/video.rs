@@ -18,14 +18,40 @@ pub fn sample_frames(path: &Path, custom_ffmpeg: Option<&str>, max_dim: u32) -> 
     frames(path, custom_ffmpeg, max_dim, 1_000, &spread)
 }
 
-/// The picture at exactly this time.
+/// The picture at exactly this time. Avoids spawning `ffprobe` since the timestamp is known.
 pub fn frame_at(path: &Path, custom_ffmpeg: Option<&str>, max_dim: u32, at_ms: i64) -> Result<DynamicImage> {
-    let found = frames(path, custom_ffmpeg, max_dim, 0, &|_| vec![at_ms])
-        .and_then(|list| list.into_iter().next().ok_or_else(unreadable));
-    match found {
-        // Shorter than that.
-        Err(_) if at_ms > 0 => frame_at(path, custom_ffmpeg, max_dim, 0),
-        other => other.map(|(_, img)| img),
+    std::fs::File::open(path)?;
+    if let Some(bin) = resolve_binary(custom_ffmpeg, "ffmpeg") {
+        if let Some(img) = ffmpeg_frame(&bin, path, at_ms, max_dim) {
+            return Ok(img);
+        }
+        if at_ms > 0 {
+            if let Some(img) = ffmpeg_frame(&bin, path, 0, max_dim) {
+                return Ok(img);
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(list) = windows_media::frames(path, max_dim, 0, &|_| vec![at_ms]) {
+            if let Some((_, img)) = list.into_iter().next() {
+                return Ok(img);
+            }
+        }
+        if at_ms > 0 {
+            if let Ok(list) = windows_media::frames(path, max_dim, 0, &|_| vec![0]) {
+                if let Some((_, img)) = list.into_iter().next() {
+                    return Ok(img);
+                }
+            }
+        }
+    }
+    if resolve_binary(custom_ffmpeg, "ffmpeg").is_none() {
+        Err(MediaError::FfmpegMissing(
+            "FFmpeg is needed to decode H.265/HEVC or non-native videos".into(),
+        ))
+    } else {
+        Err(unreadable())
     }
 }
 
@@ -74,6 +100,62 @@ pub fn system_audio_facts(path: &Path) -> Option<AudioFacts> {
         let _ = path;
         None
     }
+}
+
+/// Transcode a video (including 8-bit/10-bit HDR H.265/HEVC, Dolby Vision, MKV, AVI, MTS)
+/// into a universally WebView-playable 8-bit H.264 + AAC `.mp4` with `+faststart` atomically.
+pub fn make_playable_video(src: &Path, out: &Path, custom_ffmpeg: Option<&str>) -> Result<()> {
+    let ffmpeg = resolve_binary(custom_ffmpeg, "ffmpeg")
+        .ok_or_else(|| MediaError::FfmpegMissing("FFmpeg not found".into()))?;
+    if let Some(parent) = out.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let part = out.with_extension(format!("{}.part.mp4", uuid::Uuid::new_v4().simple()));
+    let result = crate::tool_command(ffmpeg)
+        .args(["-y", "-v", "error", "-i"])
+        .arg(src)
+        .args([
+            "-map", "0:v:0",
+            "-map", "0:a:0?",
+            "-dn", "-sn",
+            "-vf", "scale='min(1920,iw)':'min(1920,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p",
+            "-c:v", "libx264",
+            "-pix_fmt", "yuv420p",
+            "-profile:v", "high",
+            "-level:v", "4.1",
+            "-preset", "veryfast",
+            "-crf", "23",
+            "-colorspace", "bt709",
+            "-color_primaries", "bt709",
+            "-color_trc", "bt709",
+            "-c:a", "aac",
+            "-b:a", "160k",
+            "-movflags", "+faststart",
+        ])
+        .arg(&part)
+        .stdin(std::process::Stdio::null())
+        .output()?;
+    if !result.status.success() {
+        let _ = std::fs::remove_file(&part);
+        let stderr = String::from_utf8_lossy(&result.stderr).trim().to_string();
+        return Err(MediaError::Process(if stderr.is_empty() {
+            "FFmpeg failed to transcode video for playback".into()
+        } else {
+            stderr
+        }));
+    }
+    let len = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+    if len == 0 {
+        let _ = std::fs::remove_file(&part);
+        return Err(MediaError::Process("Transcoded video is empty".into()));
+    }
+    if let Err(e) = std::fs::rename(&part, out) {
+        let _ = std::fs::remove_file(&part);
+        if !out.metadata().is_ok_and(|m| m.len() > 0) {
+            return Err(MediaError::Io(e));
+        }
+    }
+    Ok(())
 }
 
 /// Transcode an audio file into a browser-playable AAC `.m4a` file atomically.
@@ -141,12 +223,20 @@ fn frames(
 }
 
 fn ffmpeg_frame(bin: &Path, path: &Path, at_ms: i64, max_dim: u32) -> Option<DynamicImage> {
-    let out = crate::tool_command(bin)
-        .args(["-v", "error", "-ss", &format!("{:.3}", at_ms as f64 / 1000.0), "-i"])
+    let vf = format!(
+        "scale='min({max_dim},iw)':'min({max_dim},ih)':force_original_aspect_ratio=decrease,format=yuvj420p"
+    );
+    let mut cmd = crate::tool_command(bin);
+    cmd.args(["-v", "error"]);
+    if at_ms > 0 {
+        cmd.args(["-ss", &format!("{:.3}", at_ms as f64 / 1000.0)]);
+    }
+    let out = cmd
+        .arg("-i")
         .arg(path)
-        .args(["-frames:v", "1", "-vf"])
-        .arg(format!("scale='min({max_dim},iw)':'min({max_dim},ih)':force_original_aspect_ratio=decrease"))
-        .args(["-q:v", "3", "-f", "image2pipe", "-c:v", "mjpeg", "-"])
+        .args(["-map", "0:v:0", "-frames:v", "1", "-vf"])
+        .arg(&vf)
+        .args(["-strict", "-1", "-q:v", "3", "-f", "image2pipe", "-c:v", "mjpeg", "-"])
         .stdin(std::process::Stdio::null())
         .output()
         .ok()?;

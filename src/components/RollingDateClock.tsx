@@ -1,6 +1,5 @@
 import { Film, RotateCcw, Sparkles, X } from "lucide-react";
 import { useEffect, useState } from "react";
-import { thumbUrl } from "../lib/api";
 import { shortCityName } from "../lib/format";
 import {
   easeOutCubic,
@@ -262,24 +261,28 @@ export function TrailSummaryOverlay({
     },
   ];
 
+  const topCities = summary.topCities.slice(0, 5);
+  const maxCityCount = Math.max(1, topCities[0]?.count ?? 1);
+  const totalItemsSafe = Math.max(1, summary.totalItems);
+
   return (
     <div
       className={cx(
-        "absolute inset-0 z-[430] flex items-center justify-center bg-black/45 backdrop-blur-[3px] transition-opacity",
-        compact ? "p-3" : "p-5",
+        "absolute inset-0 z-[430] flex items-center justify-center bg-black/50 backdrop-blur-[3px] transition-opacity",
+        compact ? "p-3" : "p-4 sm:p-6",
       )}
       onClick={onClose}
     >
       <div
         className={cx(
-          "map-surface anim-pop relative max-h-full w-full overflow-y-auto rounded-2xl shadow-pop",
-          compact ? "max-w-[340px]" : "max-w-[680px]",
+          "map-surface anim-pop relative flex h-full w-full flex-col overflow-hidden rounded-2xl shadow-pop",
+          compact ? "max-h-[94%] max-w-[94%]" : "max-h-[680px] max-w-[920px]",
         )}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top subtle accent shimmer */}
         <div
-          className="h-[3px] w-full"
+          className="h-[3px] w-full shrink-0"
           style={{
             background: "linear-gradient(90deg, transparent 0%, var(--accent) 50%, transparent 100%)",
           }}
@@ -289,108 +292,160 @@ export function TrailSummaryOverlay({
           type="button"
           aria-label={t("common.close")}
           onClick={onClose}
-          className="absolute right-3 top-3 inline-flex size-7 items-center justify-center rounded-lg text-fg-3 transition-colors hover:bg-hover hover:text-fg"
+          className="absolute right-3 top-3 z-10 inline-flex size-7 items-center justify-center rounded-lg text-fg-3 transition-colors hover:bg-hover hover:text-fg"
         >
           <X size={15} />
         </button>
 
-        <div className={cx("text-center", compact ? "px-4 py-4" : "px-6 py-6 sm:px-8")}>
-          <div className="inline-flex items-center gap-1.5 rounded-full bg-accent-soft px-3 py-1 text-[11px] font-semibold tracking-wide text-accent">
-            <Sparkles size={12} />
-            <span>{t("map.summaryEyebrow")}</span>
-          </div>
-
-          <h2
-            className={cx(
-              "font-bold tracking-tight text-fg",
-              compact ? "mt-2 text-[17px]" : "mt-2.5 text-[22px] sm:text-[26px]",
-            )}
-          >
-            {yearRange} · {t("map.summaryTitle")}
-          </h2>
-
-          <p className={cx("tabular mt-1 text-fg-2", compact ? "text-[11px]" : "text-[12.5px]")}>
-            {startStr} — {endStr} · {t("map.summarySpanDays", { days: summary.spanDays })}
-          </p>
-
-          {/* 4 Hero Stat Cards */}
-          <div
-            className={cx(
-              "grid gap-2",
-              compact ? "mt-3.5 grid-cols-2" : "mt-5 grid-cols-2 gap-2.5 sm:grid-cols-4",
-            )}
-          >
-            {statItems.map((item) => (
-              <div
-                key={item.label}
-                className={cx(
-                  "rounded-xl border border-line bg-hover/55",
-                  compact ? "px-2.5 py-2.5" : "px-3 py-3.5",
-                )}
-              >
-                <div className={cx("font-medium text-fg-2", compact ? "text-[10.5px]" : "text-[11px]")}>
-                  {item.label}
-                </div>
-                <div
-                  className={cx(
-                    "tabular mt-1 truncate font-bold leading-tight",
-                    compact ? "text-[18px]" : "mt-1.5 text-[22px]",
-                    item.accent ? "text-accent" : "text-fg",
-                  )}
-                >
-                  {item.value}
-                </div>
-                <div className={cx("mt-0.5 truncate text-fg-3", compact ? "text-[10px]" : "mt-1 text-[10.5px]")}>
-                  {item.sub}
-                </div>
-              </div>
-            ))}
-          </div>
-
-          {/* Top Visited Cities Pills */}
-          {summary.topCities.length > 0 && (
-            <div className={cx("flex flex-wrap items-center justify-center gap-1.5", compact ? "mt-3" : "mt-4")}>
-              {summary.topCities.slice(0, compact ? 4 : 5).map((c) => (
-                <span
-                  key={c.label}
-                  className={cx(
-                    "tabular inline-flex items-center gap-1 rounded-full border border-line bg-hover/50 text-fg-2",
-                    compact ? "px-2 py-0.5 text-[10.5px]" : "gap-1.5 px-2.5 py-1 text-[11.5px]",
-                  )}
-                >
-                  <span className="font-medium text-fg">{c.label}</span>
-                  <span className="text-fg-3">{c.count}</span>
-                </span>
-              ))}
-            </div>
+        <div
+          className={cx(
+            "flex min-h-0 flex-1 flex-col justify-between overflow-y-auto",
+            compact ? "gap-3 px-4 py-4" : "gap-4 px-6 py-5 sm:px-8 sm:py-6",
           )}
+        >
+          {/* Header */}
+          <div className="shrink-0 text-center">
+            <div className="inline-flex items-center gap-1.5 rounded-full bg-accent-soft px-3 py-1 text-[11px] font-semibold tracking-wide text-accent">
+              <Sparkles size={12} />
+              <span>{t("map.summaryEyebrow")}</span>
+            </div>
 
-          {/* Highlight Memory Filmstrip */}
-          {summary.highlightMediaIds.length > 0 && (
-            <div
+            <h2
               className={cx(
-                "grid gap-1.5",
-                compact ? "mt-3 grid-cols-4" : "mt-4 grid-cols-4 gap-2 sm:grid-cols-5",
+                "font-extrabold tracking-tight text-fg",
+                compact ? "mt-2 text-[19px] leading-tight" : "mt-2.5 text-[26px] sm:text-[32px] leading-tight",
               )}
             >
-              {summary.highlightMediaIds.slice(0, compact ? 4 : 5).map((id) => (
+              {yearRange} · {t("map.summaryTitle")}
+            </h2>
+
+            <p className={cx("tabular mt-1 text-fg-2", compact ? "text-[11.5px]" : "text-[13px]")}>
+              {startStr} — {endStr} · {t("map.summarySpanDays", { days: summary.spanDays })}
+            </p>
+          </div>
+
+          {/* Full-bleed Data Body: 2x2 Hero KPI Grid + Top Visited Cities Bar Chart */}
+          <div
+            className={cx(
+              "grid min-h-0 flex-1 gap-3",
+              compact || topCities.length === 0
+                ? "grid-cols-1"
+                : "grid-cols-1 md:grid-cols-[1.15fr_1fr]",
+            )}
+          >
+            {/* 4 Hero Stat Cards */}
+            <div
+              className={cx(
+                "grid gap-2.5",
+                !compact && topCities.length === 0
+                  ? "grid-cols-2 sm:grid-cols-4"
+                  : "grid-cols-2 grid-rows-2",
+              )}
+            >
+              {statItems.map((item) => (
                 <div
-                  key={id}
-                  className="aspect-[4/3] overflow-hidden rounded-lg border border-line bg-surface"
+                  key={item.label}
+                  className={cx(
+                    "flex flex-col items-center justify-center rounded-xl border text-center",
+                    item.accent
+                      ? "border-accent/35 bg-accent-soft/45"
+                      : "border-line bg-hover/55",
+                    compact ? "px-3 py-3" : "px-4 py-4",
+                  )}
                 >
-                  <img
-                    src={thumbUrl(id, "sm")}
-                    alt=""
-                    loading="eager"
-                    className="size-full object-cover"
-                  />
+                  <div className={cx("font-medium text-fg-2", compact ? "text-[11px]" : "text-[12.5px]")}>
+                    {item.label}
+                  </div>
+                  <div
+                    className={cx(
+                      "tabular mt-1.5 max-w-full truncate font-extrabold leading-none tracking-tight",
+                      compact ? "text-[22px]" : "text-[30px] sm:text-[36px]",
+                      item.accent ? "text-accent" : "text-fg",
+                    )}
+                  >
+                    {item.value}
+                  </div>
+                  <div className={cx("mt-1.5 max-w-full truncate text-fg-3", compact ? "text-[10.5px]" : "text-[12px]")}>
+                    {item.sub}
+                  </div>
                 </div>
               ))}
             </div>
-          )}
 
-          {/* Interactive Actions */}
-          <div className={cx("flex flex-wrap items-center justify-center gap-2", compact ? "mt-3.5" : "mt-5")}>
+            {/* Ranked Top Cities Bar Chart */}
+            {topCities.length > 0 && (
+              <div
+                className={cx(
+                  "flex flex-col justify-between rounded-xl border border-line bg-hover/45",
+                  compact ? "gap-2 px-3.5 py-3" : "gap-3 px-4 py-4 sm:px-5",
+                )}
+              >
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className={cx("font-semibold text-fg", compact ? "text-[12px]" : "text-[13.5px]")}>
+                    {t("map.summaryTopCities")}
+                  </span>
+                  <span className={cx("tabular text-fg-3", compact ? "text-[10.5px]" : "text-[11.5px]")}>
+                    {lang === "zh"
+                      ? `共 ${targetCities.toLocaleString()} 个地点 · 占比`
+                      : `${targetCities.toLocaleString()} places · share`}
+                  </span>
+                </div>
+                <div className="flex flex-1 flex-col justify-around gap-2">
+                  {topCities.map((c, idx) => {
+                    const animCount = Math.max(1, Math.round(c.count * countProgress));
+                    const pct = Math.max(1, Math.round((c.count / totalItemsSafe) * 100));
+                    const barPct = Math.max(4, (c.count / maxCityCount) * 100 * countProgress);
+                    return (
+                      <div key={c.label} className="space-y-1">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <div className="flex min-w-0 items-baseline gap-2">
+                            <span
+                              className={cx(
+                                "tabular shrink-0 font-bold",
+                                compact ? "text-[11px]" : "text-[12px]",
+                                idx === 0 ? "text-accent" : "text-fg-3",
+                              )}
+                            >
+                              {String(idx + 1).padStart(2, "0")}
+                            </span>
+                            <span
+                              className={cx(
+                                "truncate font-semibold text-fg",
+                                compact ? "text-[12.5px]" : "text-[14px]",
+                              )}
+                            >
+                              {c.label}
+                            </span>
+                          </div>
+                          <span
+                            className={cx(
+                              "tabular shrink-0 font-medium",
+                              compact ? "text-[11px]" : "text-[12.5px]",
+                              idx === 0 ? "text-fg" : "text-fg-2",
+                            )}
+                          >
+                            {animCount.toLocaleString()} · {pct}%
+                          </span>
+                        </div>
+                        <div className={cx("w-full overflow-hidden rounded-full bg-active/80", compact ? "h-1.5" : "h-2")}>
+                          <div
+                            className="h-full rounded-full bg-accent transition-[width] duration-75"
+                            style={{
+                              width: `${barPct.toFixed(1)}%`,
+                              opacity: idx === 0 ? 1 : Math.max(0.45, 0.85 - idx * 0.1),
+                            }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Interactive Actions Footer */}
+          <div className="flex shrink-0 flex-wrap items-center justify-center gap-2 border-t border-line/60 pt-3">
             <Button variant="secondary" size="sm" onClick={onReplay}>
               <RotateCcw size={13} /> {t("map.trailReplay")}
             </Button>

@@ -87,6 +87,7 @@ export function PeopleView({
   const [selectMode, setSelectMode] = useState(false);
   const [downloadingPreset, setDownloadingPreset] = useState<FaceModelPresetId | null>(null);
   const [stopping, setStopping] = useState(false);
+  const [modelsExpanded, setModelsExpanded] = useState(false);
   const [rescanConfirmOpen, setRescanConfirmOpen] = useState(false);
   const [switchedPresetName, setSwitchedPresetName] = useState<string | null>(null);
   const [reclustering, setReclustering] = useState(false);
@@ -783,161 +784,180 @@ export function PeopleView({
         )}
       </PageHeader>
 
-      {/* Offline ONNX Model Banner */}
-      <div className="mb-5 rounded-xl bg-panel p-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[13px] font-medium text-fg">
-                {modelStatus?.ready ? t("people.modelsReady") : t("people.modelsMissing")}
-              </span>
-              <Badge
-                tone={
-                  modelStatus?.landmarks_ready
-                    ? "success"
-                    : "warning"
-                }
-              >
-                {modelStatus?.detector_ready
-                  ? `${modelStatus.detector_label ?? "SCRFD 5-pt"} ${formatSize(modelStatus.detector_bytes)}`
-                  : `${modelStatus?.detector_label ?? "SCRFD"} —`}
-              </Badge>
-              <Badge tone={modelStatus?.embedder_ready ? "success" : "warning"}>
-                {modelStatus?.embedder_label ?? "MobileFaceNet"}{" "}
-                {modelStatus?.embedder_ready ? formatSize(modelStatus.embedder_bytes) : "—"}
-              </Badge>
+      {/* Offline ONNX Model Banner: collapses into a slim status bar once models are installed */}
+      {(() => {
+        const modelsFullyReady = Boolean(modelStatus?.landmarks_ready && modelStatus?.embedder_ready);
+        const showFullModels = !modelsFullyReady || modelsExpanded || modelDownload.active;
+        return (
+          <div className={cx("mb-5 rounded-xl bg-panel", showFullModels ? "p-4" : "px-3.5 py-2.5")}>
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[13px] font-medium text-fg">
+                    {modelsFullyReady
+                      ? presetName(modelStatus?.active_preset ?? "buffalo_s")
+                      : modelStatus?.ready
+                        ? t("people.modelsReady")
+                        : t("people.modelsMissing")}
+                  </span>
+                  <Badge tone={modelStatus?.landmarks_ready ? "success" : "warning"}>
+                    {modelStatus?.detector_ready
+                      ? `${modelStatus.detector_label ?? "SCRFD 5-pt"} ${formatSize(modelStatus.detector_bytes)}`
+                      : `${modelStatus?.detector_label ?? "SCRFD"} —`}
+                  </Badge>
+                  <Badge tone={modelStatus?.embedder_ready ? "success" : "warning"}>
+                    {modelStatus?.embedder_label ?? "MobileFaceNet"}{" "}
+                    {modelStatus?.embedder_ready ? formatSize(modelStatus.embedder_bytes) : "—"}
+                  </Badge>
+                </div>
+                {showFullModels && (
+                  <p className="text-[12px] text-fg-3">
+                    {modelStatus?.detector_ready && !modelStatus?.landmarks_ready
+                      ? t("people.modelsLegacyHint")
+                      : t("people.presetHint")}
+                  </p>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {!modelsFullyReady && (
+                  <Button
+                    variant="primary"
+                    busy={downloadingPreset !== null || modelDownload.active}
+                    onClick={() => void handleDownloadModels()}
+                  >
+                    <Download size={14} />
+                    {modelDownload.active
+                      ? t("people.downloading", { model: modelDownload.model, percent: modelDownload.percent })
+                      : modelStatus?.detector_ready && !modelStatus?.landmarks_ready
+                        ? t("people.upgradeModels")
+                        : t("people.downloadModels")}
+                  </Button>
+                )}
+                {showFullModels && (
+                  <>
+                    <Button variant="secondary" size="sm" onClick={() => void handleImportModel("detector")}>
+                      <Upload size={13} /> {t("people.importDetector")}
+                    </Button>
+                    <Button variant="secondary" size="sm" onClick={() => void handleImportModel("embedder")}>
+                      <Upload size={13} /> {t("people.importEmbedder")}
+                    </Button>
+                  </>
+                )}
+                {modelsFullyReady && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setModelsExpanded((v) => !v)}
+                  >
+                    {showFullModels ? t("people.hideModels") : t("people.manageModels")}
+                  </Button>
+                )}
+              </div>
             </div>
-            <p className="text-[12px] text-fg-3">
-              {modelStatus?.detector_ready && !modelStatus?.landmarks_ready
-                ? t("people.modelsLegacyHint")
-                : t("people.presetHint")}
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {(!modelStatus?.landmarks_ready || !modelStatus?.embedder_ready) && (
-              <Button
-                variant="primary"
-                busy={downloadingPreset !== null || modelDownload.active}
-                onClick={() => void handleDownloadModels()}
-              >
-                <Download size={14} />
-                {modelDownload.active
-                  ? t("people.downloading", { model: modelDownload.model, percent: modelDownload.percent })
-                  : modelStatus?.detector_ready && !modelStatus?.landmarks_ready
-                    ? t("people.upgradeModels")
-                    : t("people.downloadModels")}
-              </Button>
-            )}
-            <Button variant="secondary" size="sm" onClick={() => void handleImportModel("detector")}>
-              <Upload size={13} /> {t("people.importDetector")}
-            </Button>
-            <Button variant="secondary" size="sm" onClick={() => void handleImportModel("embedder")}>
-              <Upload size={13} /> {t("people.importEmbedder")}
-            </Button>
-          </div>
-        </div>
 
-        {/* 3-Tier Offline Model Preset Selector */}
-        {modelStatus?.presets && modelStatus.presets.length > 0 && (
-          <div className="mt-3.5 grid grid-cols-1 gap-2 sm:grid-cols-3">
-            {modelStatus.presets.map((preset) => {
-              const isActive = (modelStatus.active_preset ?? "buffalo_s") === preset.id;
-              const isBusy = downloadingPreset === preset.id;
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  disabled={downloadingPreset !== null || (isActive && preset.ready)}
-                  onClick={() => void handleSelectOrDownloadPreset(preset.id, preset.ready)}
-                  className={cx(
-                    "flex flex-col items-start gap-1 rounded-lg border px-3 py-2 text-left transition",
-                    isActive
-                      ? "border-accent/60 bg-accent-soft/50"
-                      : "border-line bg-surface/60 hover:border-line-strong hover:bg-hover",
-                    downloadingPreset !== null && !isBusy && "opacity-60",
-                  )}
-                >
-                  <div className="flex w-full items-center justify-between gap-1.5">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[12.5px] font-semibold text-fg">
-                        {presetName(preset.id)}
-                      </span>
-                      {preset.id === "buffalo_l" && (
-                        <Badge tone="accent">{t("people.presetRecommended")}</Badge>
-                      )}
-                    </div>
-                    <span
+            {/* 3-Tier Offline Model Preset Selector */}
+            {showFullModels && modelStatus?.presets && modelStatus.presets.length > 0 && (
+              <div className="mt-3.5 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                {modelStatus.presets.map((preset) => {
+                  const isActive = (modelStatus.active_preset ?? "buffalo_s") === preset.id;
+                  const isBusy = downloadingPreset === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      disabled={downloadingPreset !== null || (isActive && preset.ready)}
+                      onClick={() => void handleSelectOrDownloadPreset(preset.id, preset.ready)}
                       className={cx(
-                        "tabular text-[11px] font-medium",
-                        isActive && preset.ready
-                          ? "text-accent"
-                          : preset.ready
-                            ? "text-success"
-                            : "text-fg-3",
+                        "flex flex-col items-start gap-1 rounded-lg border px-3 py-2 text-left transition",
+                        isActive
+                          ? "border-accent/60 bg-accent-soft/50"
+                          : "border-line bg-surface/60 hover:border-line-strong hover:bg-hover",
+                        downloadingPreset !== null && !isBusy && "opacity-60",
                       )}
                     >
-                      {isBusy && modelDownload.active
-                        ? `${modelDownload.percent}%`
-                        : isBusy
-                          ? "…"
-                          : isActive && preset.ready
-                            ? t("people.presetActive")
-                            : preset.ready
-                              ? t("people.presetInstalled")
-                              : t("people.presetDownload", { mb: preset.approx_mb })}
-                    </span>
-                  </div>
-                  <span className="line-clamp-1 text-[11px] text-fg-3">
-                    {presetDesc(preset.id)}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        )}
-
-        {modelDownload.active && (
-          <div className="mt-3 space-y-1">
-            <div className="flex justify-between text-[11.5px] text-fg-2">
-              <span>
-                {t("people.downloading", { model: modelDownload.model, percent: modelDownload.percent })}
-              </span>
-              <span className="tabular">{modelDownload.percent}%</span>
-            </div>
-            <div className="h-1 overflow-hidden rounded-full bg-active">
-              <div
-                className="h-full bg-accent transition-all"
-                style={{ width: `${Math.min(100, modelDownload.percent)}%` }}
-              />
-            </div>
-          </div>
-        )}
-
-        {faceScan.active && (
-          <div className="mt-4 space-y-1.5">
-            <div className="flex justify-between text-[12px] text-fg-2">
-              <span>
-                {t("people.scanning", {
-                  processed: faceScan.processed,
-                  total: faceScan.total,
-                  found: faceScan.facesFound,
+                      <div className="flex w-full items-center justify-between gap-1.5">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[12.5px] font-semibold text-fg">
+                            {presetName(preset.id)}
+                          </span>
+                          {preset.id === "buffalo_l" && (
+                            <Badge tone="accent">{t("people.presetRecommended")}</Badge>
+                          )}
+                        </div>
+                        <span
+                          className={cx(
+                            "tabular text-[11px] font-medium",
+                            isActive && preset.ready
+                              ? "text-accent"
+                              : preset.ready
+                                ? "text-success"
+                                : "text-fg-3",
+                          )}
+                        >
+                          {isBusy && modelDownload.active
+                            ? `${modelDownload.percent}%`
+                            : isBusy
+                              ? "…"
+                              : isActive && preset.ready
+                                ? t("people.presetActive")
+                                : preset.ready
+                                  ? t("people.presetInstalled")
+                                  : t("people.presetDownload", { mb: preset.approx_mb })}
+                        </span>
+                      </div>
+                      <span className="line-clamp-1 text-[11px] text-fg-3">
+                        {presetDesc(preset.id)}
+                      </span>
+                    </button>
+                  );
                 })}
-              </span>
-              <span className="tabular">
-                {faceScan.total > 0 ? Math.round((faceScan.processed / faceScan.total) * 100) : 0}%
-              </span>
-            </div>
-            <div className="h-1 overflow-hidden rounded-full bg-active">
-              <div
-                className="h-full bg-accent transition-all"
-                style={{
-                  width: `${faceScan.total > 0 ? Math.round((faceScan.processed / faceScan.total) * 100) : 0}%`,
-                }}
-              />
-            </div>
+              </div>
+            )}
+
+            {modelDownload.active && (
+              <div className="mt-3 space-y-1">
+                <div className="flex justify-between text-[11.5px] text-fg-2">
+                  <span>
+                    {t("people.downloading", { model: modelDownload.model, percent: modelDownload.percent })}
+                  </span>
+                  <span className="tabular">{modelDownload.percent}%</span>
+                </div>
+                <div className="h-1 overflow-hidden rounded-full bg-active">
+                  <div
+                    className="h-full bg-accent transition-all"
+                    style={{ width: `${Math.min(100, modelDownload.percent)}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {faceScan.active && (
+              <div className="mt-3.5 space-y-1.5">
+                <div className="flex justify-between text-[12px] text-fg-2">
+                  <span>
+                    {t("people.scanning", {
+                      processed: faceScan.processed,
+                      total: faceScan.total,
+                      found: faceScan.facesFound,
+                    })}
+                  </span>
+                  <span className="tabular">
+                    {faceScan.total > 0 ? Math.round((faceScan.processed / faceScan.total) * 100) : 0}%
+                  </span>
+                </div>
+                <div className="h-1 overflow-hidden rounded-full bg-active">
+                  <div
+                    className="h-full bg-accent transition-all"
+                    style={{
+                      width: `${faceScan.total > 0 ? Math.round((faceScan.processed / faceScan.total) * 100) : 0}%`,
+                    }}
+                  />
+                </div>
+              </div>
+            )}
           </div>
-        )}
-      </div>
+        );
+      })()}
 
       {/* Category Switcher (Active People vs Excluded Category) + Cluster Strictness */}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">

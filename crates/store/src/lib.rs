@@ -737,23 +737,69 @@ impl Store {
         Ok(count)
     }
 
-    pub fn prune_missing_in_storage(&self, storage_id: &str, seen_rel_paths: &std::collections::HashSet<String>) -> Result<usize> {
+    pub fn prune_missing_in_storage(&self, storage_id: &str, seen_rel_paths: &std::collections::HashSet<String>) -> Result<Vec<String>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, rel_path FROM media_items WHERE storage_id = ?1 AND deleted = 0",
         )?;
         let existing: Vec<(String, String)> = stmt
             .query_map(params![storage_id], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut removed = 0;
+        let mut removed = Vec::new();
         let tx = self.conn.unchecked_transaction()?;
         for (id, rel) in existing {
             if !seen_rel_paths.contains(&rel) {
                 tx.execute("UPDATE media_items SET deleted = 1 WHERE id = ?1", params![id])?;
-                removed += 1;
+                removed.push(id);
             }
         }
         tx.commit()?;
         Ok(removed)
+    }
+
+    /// Mark a single externally deleted file (or every file inside an externally deleted subfolder)
+    /// as `deleted = 1` without rescanning the entire storage. Returns the pruned media IDs.
+    pub fn prune_path_in_storage(&self, storage_id: &str, rel_path: &str) -> Result<Vec<String>> {
+        let trimmed = rel_path.trim_matches('/');
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let escaped = trimmed
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        let dir_prefix = format!("{escaped}/%");
+        let sql = if cfg!(windows) {
+            "SELECT id FROM media_items
+             WHERE storage_id = ?1 AND deleted = 0
+               AND (LOWER(rel_path) = LOWER(?2) OR LOWER(rel_path) LIKE LOWER(?3) ESCAPE '\\')"
+        } else {
+            "SELECT id FROM media_items
+             WHERE storage_id = ?1 AND deleted = 0
+               AND (rel_path = ?2 OR rel_path LIKE ?3 ESCAPE '\\')"
+        };
+        let ids: Vec<String> = {
+            let mut stmt = self.conn.prepare(sql)?;
+            stmt.query_map(params![storage_id, trimmed, dir_prefix], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        if ids.is_empty() {
+            return Ok(ids);
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        for id in &ids {
+            tx.execute("UPDATE media_items SET deleted = 1 WHERE id = ?1", params![id])?;
+        }
+        tx.commit()?;
+        Ok(ids)
+    }
+
+    /// Soft-delete a single missing item discovered on access (e.g. deleted outside the app).
+    pub fn mark_media_missing(&self, id: &str) -> Result<bool> {
+        let n = self.conn.execute(
+            "UPDATE media_items SET deleted = 1 WHERE id = ?1 AND deleted = 0",
+            params![id],
+        )?;
+        Ok(n > 0)
     }
 
     /// Newest photos and videos of a storage nobody has looked at for faces, after the given ones.

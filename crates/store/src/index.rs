@@ -163,6 +163,15 @@ impl Store {
                  PRAGMA user_version = 1;",
             )?;
         }
+        // Since version 2, FFmpeg thumbnail extraction converts 10-bit HDR / Dolby Vision H.265
+        // frames to `yuvj420p` and skips unnecessary `ffprobe` spawns: retry previously failed videos once.
+        if self.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? < 2 {
+            self.conn.execute_batch(
+                "UPDATE media_items SET thumb_attempts = 0
+                 WHERE media_type = 'video' AND thumb_ready = 0 AND thumb_attempts > 0 AND deleted = 0;
+                 PRAGMA user_version = 2;",
+            )?;
+        }
         self.conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_media_category ON media_items(deleted, category);
              CREATE INDEX IF NOT EXISTS idx_media_live_of ON media_items(live_of) WHERE live_of IS NOT NULL;
@@ -439,6 +448,15 @@ impl Store {
     pub fn reset_thumbs(&self) -> Result<()> {
         self.conn.execute("UPDATE media_items SET thumb_ready = 0, thumb_attempts = 0", [])?;
         Ok(())
+    }
+
+    /// Clear previous thumbnail failure counts (e.g. right after installing FFmpeg so H.265/HEIC
+    /// items that previously exceeded `MAX_THUMB_ATTEMPTS` get generated automatically).
+    pub fn reset_failed_thumbs(&self) -> Result<usize> {
+        Ok(self.conn.execute(
+            "UPDATE media_items SET thumb_attempts = 0 WHERE thumb_ready = 0 AND thumb_attempts > 0 AND deleted = 0",
+            [],
+        )?)
     }
 
     pub fn set_sha256(&self, hashes: &[(String, String)]) -> Result<()> {
@@ -829,6 +847,34 @@ mod tests {
         assert!(s.list_thumb_work(&sid, 10).unwrap().is_empty());
         assert_eq!(s.count_unthumbed().unwrap(), 0);
         s.reset_thumbs().unwrap();
+        assert_eq!(s.count_unthumbed().unwrap(), 1);
+    }
+
+    #[test]
+    fn failed_video_thumbs_reset_for_ffmpeg_retry_without_touching_ready_items() {
+        let (s, sid) = store();
+        let vid = FoundFile { media_type: "video", format: "mp4", mime_type: "video/mp4", ..found(2, 10) };
+        s.index_files(&sid, &[found(1, 10), vid], 1).unwrap();
+        // Image succeeds; H.265 video fails MAX_THUMB_ATTEMPTS times before FFmpeg is installed.
+        s.apply_thumbs(&[ThumbUpdate { id: "id1-10".into(), ok: true, ..Default::default() }]).unwrap();
+        for _ in 0..MAX_THUMB_ATTEMPTS {
+            s.apply_thumbs(&[ThumbUpdate { id: "id2-10".into(), ok: false, ..Default::default() }]).unwrap();
+        }
+        assert_eq!(s.count_unthumbed().unwrap(), 0);
+
+        // Installing FFmpeg calls reset_failed_thumbs: only failed items re-enter the warm queue.
+        let reset = s.reset_failed_thumbs().unwrap();
+        assert_eq!(reset, 1);
+        assert_eq!(s.count_unthumbed().unwrap(), 1);
+        assert!(s.get_media("id1-10").unwrap().thumb_ready, "already-ready thumbnails stay ready");
+
+        // Upgrading from user_version = 1 also retries previously failed video thumbnails once.
+        for _ in 0..MAX_THUMB_ATTEMPTS {
+            s.apply_thumbs(&[ThumbUpdate { id: "id2-10".into(), ok: false, ..Default::default() }]).unwrap();
+        }
+        assert_eq!(s.count_unthumbed().unwrap(), 0);
+        s.conn.execute_batch("PRAGMA user_version = 1").unwrap();
+        s.migrate_index_columns().unwrap();
         assert_eq!(s.count_unthumbed().unwrap(), 1);
     }
 

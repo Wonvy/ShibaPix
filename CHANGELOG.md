@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.6.11 - 2027-01-03
+
+### English
+- **Mobile Footprint Map & Animated Trail in Phone Access (LAN)**: added `/api/geo`, `/map/{provider}/{z}/{x}/{y}`, and `/lan_map.js` behind the existing LAN session cookie guard and desktop cached map tiles; tap **Footprints** on your phone to browse clustered photo pins with GCJ-02/WGS-84 auto-projection, switch Dark / Light / Satellite layers, filter by year or month, and play smooth curved footprint animations with overlapping route thickening/deepening, rolling year+date clock, Overview / Dynamic Follow camera, `0.5×–64×` speed slider, and a full-frame data summary card.
+- **Full H.265 / HEVC video support (10-bit HDR thumbnails & automatic playback transcoding)**: fixed FFmpeg 10-bit HDR / Dolby Vision H.265 thumbnail extraction (`format=yuvj420p` + `-strict -1`, skipping redundant `ffprobe`), added cached 8-bit H.264/AAC fallback playback for H.265/MKV/AVI/MTS videos (`SmartVideoPlayer` detects both decode errors and Chromium/WebView2 silent `videoWidth === 0` black screens), added one-click built-in FFmpeg download in Lightbox and Videos view, and automatically reset & warm previously failed video thumbnails after installing FFmpeg or upgrading (`PRAGMA user_version = 2`).
+- **Polished theme-aware placeholder tiles everywhere**: replaced browser default broken-image icons and clipped `alt` filenames with refined `MediaPlaceholder` / `SmartThumb` cards across Timeline, Memories, Lightbox filmstrip, Duplicates, Trash, Map pins/strips, Albums, Studio, Vlog, and mobile LAN view, with zero-overhead live auto-recovery as thumbnails finish warming.
+- **Automatic sync for externally deleted files**: added a fast targeted removal queue in the local folder watcher, scoped empty-folder safety strictly to NAS mounts so local folders empty cleanly, added startup reconciliation for previously scanned local folders, and auto-pruned missing ghost entries on access.
+- **Full-frame data-rich Trail Summary & calmer AI Model UI**: redesigned the Map Trail ending summary (live overlay and exported MP4) to fill the frame with larger KPI cards and a ranked Top-5 city bar chart without bottom photos; refined **Settings → Faces & AI** and the People view banner so installed ONNX/CLIP models display a clean green status badge and subtle Re-download action instead of loud primary buttons.
+
+### 中文
+- **手机局域网访问支持地图与足迹动画**：新增受原有会话鉴权保护的 `/api/geo`、本地缓存瓦片代理 `/map/{provider}/{z}/{x}/{y}` 与零依赖移动端足迹引擎 `/lan_map.js`；手机顶部新增 **「📍 足迹」** 入口，支持单指拖拽、双指捏合缩放、暗夜/浅色/卫星切换、按年份与月份筛选、聚合照片大头针与底部照片条，以及完整足迹路线动画（重复路线加粗+加深、固定滚动年份日期时钟、全局总览/动态跟随镜头、`0.5×–64×` 调速滑块与全屏数据化片尾汇总）。
+- **全面支持 H.265 / HEVC 格式视频（含 10-bit HDR 缩略图与自动兼容播放）**：修复 FFmpeg 抽取 iPhone 10-bit HDR / 杜比视界 H.265 缩略图失败问题（补充 `format=yuvj420p` 与 `-strict -1` 并去除多余 `ffprobe` 调用）；新增智能视频播放器 `SmartVideoPlayer`，自动识别解码报错与 WebView2 黑屏有声（`videoWidth === 0`）并转码缓存为标准 H.264 MP4，支持在预览窗和视频页顶部一键下载内置 FFmpeg，安装或升级后自动重置并后台补齐此前失败的视频缩略图。
+- **全应用缺图占位视觉升级**：用主题自适应的磨砂胶片/相片占位卡片（`MediaThumb` / `MediaPlaceholder`）全面替换浏览器默认破损裂图与截断文件名，覆盖时间线、那年今日、大图胶片条、重复检测、回收站、地图大头针与照片条、相册、拼图、Vlog 及手机访问页，并在后台补图完成后自动无感切换为真实封面。
+- **外部资源管理器删除文件自动同步**：优化本地目录监听器的快速定向删除同步，放开本地文件夹清空同步（保留 NAS 断连保护），启动时自动核对本地已扫描目录差异，并在访问缺失文件时自动清理幽灵记录。
+- **足迹片尾全屏数据化排版与 AI 模型管理界面优化**：足迹片尾（实时预览与导出视频）移除底部照片条，大幅扩充 4 项核心指标卡与 Top 5 城市横向占比条形图；优化「设置 → 人脸与离线 AI」及人物页横幅布局，已安装模型自动收起醒目下载主按钮并展示绿色已安装状态与轻量化「重新下载」入口。
+
+## 0.6.10 - 2027-01-02
+
+### English
+- **Single-pass first-scan caching**: pre-computes duplicate `head_hash`, small-file `sha256`, perceptual `dhash`, cached EXIF JSON, and Live Photo clip checks during the initial scan so later duplicate scans and info lookups read straight from SQLite without re-reading the disk.
+- **Map time-range filter & auto-fit overview camera**: added year/month/range filtering in Map View, defaulted Trail playback to an auto-fit full overview of all stops, and renamed camera follow to **Dynamic Follow** (`动态跟随`).
+
+### 中文
+- **首次扫描单趟完成去重/EXIF/实况缓存**：首次扫描与生成缩略图时同步缓存重复文件指纹（`head_hash`、`sha256`、`dhash`）、EXIF 信息与实况检测标记，后续重复检测与查看信息直接读取索引数据库，避免重复全盘读取硬盘。
+- **地图时间范围筛选与默认全局自适应视角**：地图支持按年份/月份筛选足迹范围；轨迹动画默认自动适配完整展示所有去过的地点，并将跟随模式命名为 **「动态跟随」**。
+
 ## 0.6.9 - 2027-01-02
 
 ### English

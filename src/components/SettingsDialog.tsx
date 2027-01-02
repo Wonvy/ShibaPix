@@ -43,7 +43,7 @@ import { exportFile, importFile, LangFileError, type LangPack, packCodeOf, packP
 import { useLangPacks } from "../lib/langPacks";
 import { formatSize, isTauri, pickDirectory, pickFile, revealInDir, saveTextFile, setQuitting } from "../lib/platform";
 import { extractLocalizedChangelog } from "../lib/releaseNotes";
-import { type CloseBehavior, type LangPref, type SettingsTab, type ThemePref, useActivityStore, useUi } from "../lib/store";
+import { bumpThumbEpoch, type CloseBehavior, type LangPref, type SettingsTab, type ThemePref, useActivityStore, useUi } from "../lib/store";
 import { checkForUpdate, useUpdater } from "../lib/updater";
 import { AiSettings } from "./AiSettings";
 import { BackupSettings } from "./BackupSettings";
@@ -213,6 +213,7 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
   const saveFfmpeg = async (val: string) => {
     setFfmpegPath(val);
     await api.setSetting("ffmpeg_path", val.trim());
+    bumpThumbEpoch();
     onRefreshStatus();
     toast(t("common.done"));
   };
@@ -473,8 +474,9 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
                         setFfmpegDownloading(true);
                         try {
                           await api.downloadFfmpeg();
+                          bumpThumbEpoch();
                           onRefreshStatus();
-                          toast(t("settings.ffmpegDownloaded"));
+                          toast(t("video.ffmpegBannerDone"));
                         } catch (err) {
                           toast(String(err), "error");
                         } finally {
@@ -514,260 +516,361 @@ export function SettingsDialog({ status, onRefreshStatus }: SettingsDialogProps)
             </div>
           )}
 
-          {tab === "faces" && (
-            <div className="space-y-2">
-              <SettingRow label={t("recognise.auto")} hint={t("recognise.autoHint")}>
-                <Switch
-                  label={t("recognise.auto")}
-                  checked={autoRecognise}
-                  onChange={(on) => {
-                    setAutoRecognise(on);
-                    void api.setSetting("auto_recognise", on).catch((err) => toast(String(err), "error"));
-                  }}
-                />
-              </SettingRow>
-              <SettingRow label={t("people.presetLabel")} hint={t("people.presetHint")}>
-                <Segmented<FaceModelPresetId>
-                  value={status?.face_models.active_preset ?? "buffalo_s"}
-                  onChange={async (preset) => {
-                    const info = status?.face_models.presets?.find((p) => p.id === preset);
-                    setFacePresetBusy(preset);
-                    try {
-                      if (info?.ready) {
-                        await api.selectFacePreset(preset);
-                      } else {
-                        await api.downloadFaceModels(preset);
-                      }
-                      onRefreshStatus();
-                      toast(t("people.modelsReady"));
-                    } catch (err) {
-                      toast(String(err), "error");
-                    } finally {
-                      setFacePresetBusy(null);
-                      useActivityStore.setState({ modelDownload: { active: false, model: "", percent: 0 } });
-                    }
-                  }}
-                  options={[
-                    { value: "buffalo_s", label: t("people.preset.buffalo_s.name") },
-                    { value: "buffalo_l", label: t("people.preset.buffalo_l.name") },
-                    { value: "antelopev2", label: t("people.preset.antelopev2.name") },
-                  ]}
-                />
-              </SettingRow>
-              <SettingRow label={t("people.clusterModeLabel")} hint={t("people.clusterModeHint")}>
-                <Segmented<FaceClusterMode>
-                  value={faceClusterMode}
-                  onChange={(mode) => {
-                    setFaceClusterMode(mode);
-                    void api
-                      .setSetting("face_cluster_mode", mode)
-                      .then(() => toast(t("common.done")))
-                      .catch((err) => toast(String(err), "error"));
-                  }}
-                  options={[
-                    { value: "loose", label: t("people.clusterLoose") },
-                    { value: "balanced", label: t("people.clusterBalanced") },
-                    { value: "strict", label: t("people.clusterStrict") },
-                  ]}
-                />
-              </SettingRow>
-              <SettingRow
-                label={status?.face_models.detector_label ?? "SCRFD-500M 5-pt"}
-                hint={status?.face_models.models_dir}
-              >
-                <Badge
-                  tone={
-                    status?.face_models.landmarks_ready
-                      ? "success"
-                      : "warning"
-                  }
-                >
-                  {status?.face_models.landmarks_ready
-                    ? formatSize(status.face_models.detector_bytes)
-                    : status?.face_models.detector_ready
-                      ? `UltraFace (Legacy) ${formatSize(status.face_models.detector_bytes)}`
-                      : "Not installed"}
-                </Badge>
-              </SettingRow>
-              <SettingRow label={status?.face_models.embedder_label ?? "MobileFaceNet"}>
-                <Badge tone={status?.face_models.embedder_ready ? "success" : "warning"}>
-                  {status?.face_models.embedder_ready
-                    ? formatSize(status.face_models.embedder_bytes)
-                    : "Not installed"}
-                </Badge>
-              </SettingRow>
-              <div className="flex flex-wrap gap-2 pt-3">
-                <Button
-                  variant="primary"
-                  busy={facePresetBusy !== null || modelDownload?.active}
-                  onClick={async () => {
-                    const active = status?.face_models.active_preset ?? "buffalo_s";
-                    setFacePresetBusy(active);
-                    try {
-                      await api.downloadFaceModels(active);
-                      onRefreshStatus();
-                      toast(t("people.modelsReady"));
-                    } catch (err) {
-                      toast(String(err), "error");
-                    } finally {
-                      setFacePresetBusy(null);
-                      useActivityStore.setState({ modelDownload: { active: false, model: "", percent: 0 } });
-                    }
-                  }}
-                >
-                  <Download size={14} />{" "}
-                  {modelDownload?.active
-                    ? t("people.downloading", {
-                        model: modelDownload.model,
-                        percent: modelDownload.percent,
-                      })
-                    : status?.face_models.detector_ready && !status?.face_models.landmarks_ready
-                      ? t("people.upgradeModels")
-                      : t("people.downloadModels")}
-                </Button>
-                {status?.face_models.models_dir && (
-                  <Button onClick={() => void revealInDir(status.face_models.models_dir)}>
-                    <FolderOpen size={14} /> {t("settings.openDir")}
-                  </Button>
-                )}
-              </div>
+          {tab === "faces" && (() => {
+            const fm = status?.face_models;
+            const faceFullyReady = Boolean(fm?.landmarks_ready && fm?.embedder_ready);
+            const faceNeedsUpgrade = Boolean(fm?.detector_ready && !fm?.landmarks_ready);
+            const faceTotalBytes = (fm?.detector_bytes ?? 0) + (fm?.embedder_bytes ?? 0);
+            const faceDownloading = facePresetBusy !== null || (modelDownload?.active && !semanticBusy && !ffmpegDownloading);
 
-              {/* Offline Semantic Image Search (Chinese-CLIP ONNX) */}
-              <div className="mt-5 border-t border-line pt-4">
-                <div className="mb-1 flex items-center gap-1.5 text-[13px] font-semibold text-fg">
-                  <Sparkles size={14} className="text-accent" />
-                  <span>{t("semantic.title")}</span>
-                </div>
-                <p className="mb-3 text-[12px] leading-relaxed text-fg-3">{t("semantic.hint")}</p>
-                <SettingRow
-                  label="Chinese-CLIP Vision (ViT-B/16)"
-                  hint={semanticStatus?.models.models_dir}
-                >
-                  <Badge tone={semanticStatus?.models.visual_ready ? "success" : "warning"}>
-                    {semanticStatus?.models.visual_ready
-                      ? formatSize(semanticStatus.models.visual_bytes)
-                      : t("semantic.notInstalled")}
-                  </Badge>
-                </SettingRow>
-                <SettingRow label="Chinese-CLIP Text + Vocab">
-                  <Badge
-                    tone={
-                      semanticStatus?.models.text_ready && semanticStatus?.models.vocab_ready
-                        ? "success"
-                        : "warning"
-                    }
-                  >
-                    {semanticStatus?.models.text_ready && semanticStatus?.models.vocab_ready
-                      ? formatSize(semanticStatus.models.text_bytes)
-                      : t("semantic.notInstalled")}
-                  </Badge>
-                </SettingRow>
-                {semanticStatus && (
-                  <SettingRow
-                    label={t("semantic.indexProgress")}
-                    hint={t("semantic.indexStats", {
-                      indexed: semanticStatus.indexed,
-                      waiting: semanticStatus.waiting,
-                    })}
-                  >
-                    {semanticStatus.scanning ? (
-                      <Button
-                        size="sm"
-                        onClick={async () => {
-                          await api.stopSemanticScan();
-                          void loadSemantic();
-                        }}
-                      >
-                        <Square size={12} /> {t("semantic.stopIndex")}
-                      </Button>
-                    ) : (
-                      <Button
-                        size="sm"
-                        disabled={!semanticStatus.models.visual_ready || semanticStatus.waiting === 0}
-                        onClick={async () => {
-                          try {
-                            await api.scanSemantic(false);
-                            toast(t("semantic.indexStarted"));
-                            void loadSemantic();
-                          } catch (err) {
-                            toast(String(err), "error");
-                          }
-                        }}
-                      >
-                        <RefreshCw size={12} /> {t("semantic.startIndex")}
-                      </Button>
-                    )}
-                  </SettingRow>
-                )}
-                <div className="flex flex-wrap gap-2 pt-3">
-                  <Button
-                    variant="primary"
-                    busy={semanticBusy}
-                    onClick={async () => {
-                      setSemanticBusy(true);
-                      try {
-                        await api.downloadSemanticModels();
-                        await loadSemantic();
-                        onRefreshStatus();
-                        toast(t("semantic.modelsReady"));
-                      } catch (err) {
-                        toast(String(err), "error");
-                      } finally {
-                        setSemanticBusy(false);
-                      }
+            const sm = semanticStatus?.models;
+            const semanticReady = Boolean(sm?.visual_ready && sm?.text_ready && sm?.vocab_ready);
+            const semanticTotalBytes = (sm?.visual_bytes ?? 0) + (sm?.text_bytes ?? 0);
+
+            const triggerFaceDownload = async () => {
+              const active = fm?.active_preset ?? "buffalo_s";
+              setFacePresetBusy(active);
+              try {
+                await api.downloadFaceModels(active);
+                onRefreshStatus();
+                toast(t("people.modelsReady"));
+              } catch (err) {
+                toast(String(err), "error");
+              } finally {
+                setFacePresetBusy(null);
+                useActivityStore.setState({ modelDownload: { active: false, model: "", percent: 0 } });
+              }
+            };
+
+            const triggerSemanticDownload = async () => {
+              setSemanticBusy(true);
+              try {
+                await api.downloadSemanticModels();
+                await loadSemantic();
+                onRefreshStatus();
+                toast(t("semantic.modelsReady"));
+              } catch (err) {
+                toast(String(err), "error");
+              } finally {
+                setSemanticBusy(false);
+              }
+            };
+
+            return (
+              <div className="space-y-4">
+                {/* Global Auto Background Recognition Toggle */}
+                <div className="flex items-center justify-between gap-4 rounded-xl border border-line bg-panel/60 px-4 py-3">
+                  <div className="min-w-0">
+                    <div className="text-[13px] font-medium text-fg">{t("recognise.auto")}</div>
+                    <div className="mt-0.5 text-[11.5px] leading-relaxed text-fg-3">
+                      {t("recognise.autoHint")}
+                    </div>
+                  </div>
+                  <Switch
+                    label={t("recognise.auto")}
+                    checked={autoRecognise}
+                    onChange={(on) => {
+                      setAutoRecognise(on);
+                      void api.setSetting("auto_recognise", on).catch((err) => toast(String(err), "error"));
                     }}
-                  >
-                    <Download size={14} />
-                    {semanticBusy && modelDownload?.active
-                      ? t("people.downloading", {
-                          model: modelDownload.model,
-                          percent: modelDownload.percent,
-                        })
-                      : t("semantic.downloadModels")}
-                  </Button>
-                  <Menu
-                    align="start"
-                    trigger={
-                      <Button>
-                        <Upload size={14} /> {t("semantic.importModel")}
-                      </Button>
-                    }
-                  >
-                    {(
-                      [
-                        ["visual", "visual.onnx"],
-                        ["text", "text.onnx"],
-                        ["vocab", "vocab.txt"],
-                      ] as const
-                    ).map(([kind, label]) => (
-                      <MenuItem
-                        key={kind}
-                        onSelect={async () => {
-                          const p = await pickFile();
-                          if (!p) return;
+                  />
+                </div>
+
+                {/* Card 1: Offline Face Recognition ONNX Models */}
+                <section className="rounded-xl border border-line bg-panel/60 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <ScanFace size={15} className="text-accent" />
+                      <h3 className="text-[13px] font-semibold text-fg">
+                        {t("settings.faceModelsTitle")}
+                      </h3>
+                    </div>
+                    <Badge tone={faceFullyReady ? "success" : "warning"}>
+                      {faceFullyReady ? (
+                        <span className="inline-flex items-center gap-1">
+                          <Check size={11} />
+                          {t("settings.modelInstalled")}
+                          {faceTotalBytes > 0 ? ` · ${formatSize(faceTotalBytes)}` : ""}
+                        </span>
+                      ) : faceNeedsUpgrade ? (
+                        t("people.upgradeModels")
+                      ) : (
+                        t("semantic.notInstalled")
+                      )}
+                    </Badge>
+                  </div>
+
+                  <div className="mt-3 divide-y divide-line/60">
+                    <div className="flex flex-wrap items-center justify-between gap-3 py-2.5">
+                      <div className="min-w-0">
+                        <div className="text-[12.5px] font-medium text-fg">{t("people.presetLabel")}</div>
+                        <div className="mt-0.5 text-[11.5px] text-fg-3">{t("people.presetHint")}</div>
+                      </div>
+                      <Segmented<FaceModelPresetId>
+                        value={fm?.active_preset ?? "buffalo_s"}
+                        onChange={async (preset) => {
+                          const info = fm?.presets?.find((p) => p.id === preset);
+                          setFacePresetBusy(preset);
                           try {
-                            await api.importSemanticModel(kind, p);
-                            await loadSemantic();
+                            if (info?.ready) {
+                              await api.selectFacePreset(preset);
+                            } else {
+                              await api.downloadFaceModels(preset);
+                            }
                             onRefreshStatus();
-                            toast(t("common.done"));
+                            toast(t("people.modelsReady"));
                           } catch (err) {
                             toast(String(err), "error");
+                          } finally {
+                            setFacePresetBusy(null);
+                            useActivityStore.setState({ modelDownload: { active: false, model: "", percent: 0 } });
                           }
                         }}
+                        options={[
+                          { value: "buffalo_s", label: t("people.preset.buffalo_s.name") },
+                          { value: "buffalo_l", label: t("people.preset.buffalo_l.name") },
+                          { value: "antelopev2", label: t("people.preset.antelopev2.name") },
+                        ]}
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-3 py-2.5">
+                      <div className="min-w-0">
+                        <div className="text-[12.5px] font-medium text-fg">{t("people.clusterModeLabel")}</div>
+                        <div className="mt-0.5 text-[11.5px] text-fg-3">{t("people.clusterModeHint")}</div>
+                      </div>
+                      <Segmented<FaceClusterMode>
+                        value={faceClusterMode}
+                        onChange={(mode) => {
+                          setFaceClusterMode(mode);
+                          void api
+                            .setSetting("face_cluster_mode", mode)
+                            .then(() => toast(t("common.done")))
+                            .catch((err) => toast(String(err), "error"));
+                        }}
+                        options={[
+                          { value: "loose", label: t("people.clusterLoose") },
+                          { value: "balanced", label: t("people.clusterBalanced") },
+                          { value: "strict", label: t("people.clusterStrict") },
+                        ]}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Compact Model Component Status Pills */}
+                  <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <div className="flex items-center justify-between gap-2 rounded-lg bg-surface/75 px-3 py-2 text-[12px]">
+                      <span className="truncate text-fg-2">
+                        {fm?.detector_label ?? "SCRFD-500M 5-pt"}
+                      </span>
+                      <Badge tone={fm?.landmarks_ready ? "success" : "warning"}>
+                        {fm?.landmarks_ready
+                          ? formatSize(fm.detector_bytes)
+                          : fm?.detector_ready
+                            ? `UltraFace ${formatSize(fm.detector_bytes)}`
+                            : t("semantic.notInstalled")}
+                      </Badge>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 rounded-lg bg-surface/75 px-3 py-2 text-[12px]">
+                      <span className="truncate text-fg-2">
+                        {fm?.embedder_label ?? "MobileFaceNet"}
+                      </span>
+                      <Badge tone={fm?.embedder_ready ? "success" : "warning"}>
+                        {fm?.embedder_ready
+                          ? formatSize(fm.embedder_bytes)
+                          : t("semantic.notInstalled")}
+                      </Badge>
+                    </div>
+                  </div>
+
+                  {/* Footer Actions: Primary CTA only when missing/upgradeable; calm secondary controls when installed */}
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-line/60 pt-3">
+                    <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-fg-4" title={fm?.models_dir}>
+                      {fm?.models_dir ?? ""}
+                    </span>
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                      {fm?.models_dir && (
+                        <Button
+                          size="sm"
+                          variant={faceFullyReady ? "secondary" : "ghost"}
+                          onClick={() => void revealInDir(fm.models_dir)}
+                        >
+                          <FolderOpen size={13} /> {t("settings.openDir")}
+                        </Button>
+                      )}
+                      <Button
+                        size="sm"
+                        variant={faceFullyReady ? "ghost" : "primary"}
+                        busy={faceDownloading}
+                        onClick={() => void triggerFaceDownload()}
                       >
-                        {label}
-                      </MenuItem>
-                    ))}
-                  </Menu>
-                  {semanticStatus?.models.models_dir && (
-                    <Button onClick={() => void revealInDir(semanticStatus.models.models_dir)}>
-                      <FolderOpen size={14} /> {t("settings.openDir")}
-                    </Button>
+                        {faceFullyReady ? <RefreshCw size={13} /> : <Download size={13} />}
+                        {faceDownloading && modelDownload?.active
+                          ? t("people.downloading", {
+                              model: modelDownload.model,
+                              percent: modelDownload.percent,
+                            })
+                          : faceFullyReady
+                            ? t("settings.redownloadModel")
+                            : faceNeedsUpgrade
+                              ? t("people.upgradeModels")
+                              : t("people.downloadModels")}
+                      </Button>
+                    </div>
+                  </div>
+                </section>
+
+                {/* Card 2: Offline Semantic Image Search (Chinese-CLIP ONNX) */}
+                <section className="rounded-xl border border-line bg-panel/60 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Sparkles size={15} className="text-accent" />
+                      <h3 className="text-[13px] font-semibold text-fg">{t("semantic.title")}</h3>
+                    </div>
+                    <Badge tone={semanticReady ? "success" : "warning"}>
+                      {semanticReady ? (
+                        <span className="inline-flex items-center gap-1">
+                          <Check size={11} />
+                          {t("settings.modelInstalled")}
+                          {semanticTotalBytes > 0 ? ` · ${formatSize(semanticTotalBytes)}` : ""}
+                        </span>
+                      ) : (
+                        t("semantic.notInstalled")
+                      )}
+                    </Badge>
+                  </div>
+                  <p className="mt-1.5 text-[11.5px] leading-relaxed text-fg-3">{t("semantic.hint")}</p>
+
+                  <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <div className="flex items-center justify-between gap-2 rounded-lg bg-surface/75 px-3 py-2 text-[12px]">
+                      <span className="truncate text-fg-2">Chinese-CLIP Vision (ViT-B/16)</span>
+                      <Badge tone={sm?.visual_ready ? "success" : "warning"}>
+                        {sm?.visual_ready ? formatSize(sm.visual_bytes) : t("semantic.notInstalled")}
+                      </Badge>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 rounded-lg bg-surface/75 px-3 py-2 text-[12px]">
+                      <span className="truncate text-fg-2">Chinese-CLIP Text + Vocab</span>
+                      <Badge tone={sm?.text_ready && sm?.vocab_ready ? "success" : "warning"}>
+                        {sm?.text_ready && sm?.vocab_ready
+                          ? formatSize(sm.text_bytes)
+                          : t("semantic.notInstalled")}
+                      </Badge>
+                    </div>
+                  </div>
+
+                  {semanticStatus && (
+                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface/55 px-3 py-2">
+                      <div className="min-w-0">
+                        <div className="text-[12px] font-medium text-fg">{t("semantic.indexProgress")}</div>
+                        <div className="tabular text-[11px] text-fg-3">
+                          {t("semantic.indexStats", {
+                            indexed: semanticStatus.indexed,
+                            waiting: semanticStatus.waiting,
+                          })}
+                        </div>
+                      </div>
+                      {semanticStatus.scanning ? (
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          onClick={async () => {
+                            await api.stopSemanticScan();
+                            void loadSemantic();
+                          }}
+                        >
+                          <Square size={12} /> {t("semantic.stopIndex")}
+                        </Button>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant={semanticReady && semanticStatus.waiting > 0 ? "primary" : "secondary"}
+                          disabled={!sm?.visual_ready || semanticStatus.waiting === 0}
+                          onClick={async () => {
+                            try {
+                              await api.scanSemantic(false);
+                              toast(t("semantic.indexStarted"));
+                              void loadSemantic();
+                            } catch (err) {
+                              toast(String(err), "error");
+                            }
+                          }}
+                        >
+                          <RefreshCw size={12} /> {t("semantic.startIndex")}
+                        </Button>
+                      )}
+                    </div>
                   )}
-                </div>
+
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-line/60 pt-3">
+                    <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-fg-4" title={sm?.models_dir}>
+                      {sm?.models_dir ?? ""}
+                    </span>
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                      {sm?.models_dir && (
+                        <Button
+                          size="sm"
+                          variant={semanticReady ? "secondary" : "ghost"}
+                          onClick={() => void revealInDir(sm.models_dir)}
+                        >
+                          <FolderOpen size={13} /> {t("settings.openDir")}
+                        </Button>
+                      )}
+                      <Menu
+                        align="end"
+                        trigger={
+                          <Button size="sm" variant="ghost">
+                            <Upload size={13} /> {t("semantic.importModel")}
+                          </Button>
+                        }
+                      >
+                        {(
+                          [
+                            ["visual", "visual.onnx"],
+                            ["text", "text.onnx"],
+                            ["vocab", "vocab.txt"],
+                          ] as const
+                        ).map(([kind, label]) => (
+                          <MenuItem
+                            key={kind}
+                            onSelect={async () => {
+                              const p = await pickFile();
+                              if (!p) return;
+                              try {
+                                await api.importSemanticModel(kind, p);
+                                await loadSemantic();
+                                onRefreshStatus();
+                                toast(t("common.done"));
+                              } catch (err) {
+                                toast(String(err), "error");
+                              }
+                            }}
+                          >
+                            {label}
+                          </MenuItem>
+                        ))}
+                      </Menu>
+                      <Button
+                        size="sm"
+                        variant={semanticReady ? "ghost" : "primary"}
+                        busy={semanticBusy}
+                        onClick={() => void triggerSemanticDownload()}
+                      >
+                        {semanticReady ? <RefreshCw size={13} /> : <Download size={13} />}
+                        {semanticBusy && modelDownload?.active
+                          ? t("people.downloading", {
+                              model: modelDownload.model,
+                              percent: modelDownload.percent,
+                            })
+                          : semanticReady
+                            ? t("settings.redownloadModel")
+                            : t("semantic.downloadModels")}
+                      </Button>
+                    </div>
+                  </div>
+                </section>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {tab === "ai" && <AiSettings />}
 

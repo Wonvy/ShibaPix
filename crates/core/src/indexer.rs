@@ -232,9 +232,10 @@ impl Core {
         }
         flush(&mut batch)?;
 
-        // Only forget files when their folder was really read. An unreachable folder, or a share that
-        // is mounted but suddenly empty, must not wipe favourites and albums.
-        let suddenly_empty = seen.is_empty() && !known.is_empty();
+        // Only forget files when their folder was really read. An unreachable folder, or a NAS share
+        // that is mounted but suddenly empty, must not wipe favourites and albums. Local folders that
+        // exist and are readable are allowed to become empty when the user deletes all files inside.
+        let suddenly_empty = storage.kind == StorageKind::Nas && seen.is_empty() && !known.is_empty();
         if report.unreadable.iter().any(String::is_empty) || suddenly_empty || !is_online(&root) {
             tracing::warn!(storage = %storage.name, "Storage incomplete, keeping entries of missing files");
             return Ok(changed);
@@ -246,7 +247,14 @@ impl Core {
                 }
             }
         }
-        self.store.lock().unwrap().prune_missing_in_storage(&storage.id, &seen)?;
+        let pruned = self.store.lock().unwrap().prune_missing_in_storage(&storage.id, &seen)?;
+        if !pruned.is_empty() {
+            for id in &pruned {
+                forget_thumbs(&cache_dir, id);
+                self.thumb_cache.forget(id);
+            }
+            changed += pruned.len();
+        }
         Ok(changed)
     }
 
@@ -511,18 +519,32 @@ impl Core {
         if self.backfill_colors()? > 0 {
             self.emit(Event::LibraryChanged);
         }
+        let watch_local = self.watch_local_enabled();
         let storages = self.reader.lock().unwrap().list_storages()?;
         for storage in storages.iter().filter(|s| s.enabled && s.kind != StorageKind::R2) {
             if !is_online(Path::new(&storage.root_path)) {
                 continue;
             }
             let Some(turn) = self.resume_turn(&storage.id) else { continue };
-            let result = self.read_pending_metadata(storage).and_then(|()| {
+            let result = (|| -> Result<()> {
+                // Reconcile previously-scanned local folders on startup so files added or deleted
+                // in Explorer/Finder while ShibaPix was closed sync immediately (fast metadata-only
+                // dir walk). Skip storages that have never completed a scan yet.
+                if watch_local
+                    && storage.kind == StorageKind::Local
+                    && storage.last_scanned_at.is_some()
+                    && !self.must_make_way(&storage.id)
+                {
+                    if self.list_files(storage)? > 0 {
+                        self.emit(Event::LibraryChanged);
+                    }
+                }
+                self.read_pending_metadata(storage)?;
                 if self.store.lock().unwrap().pair_live_photos(&storage.id)? {
                     self.emit(Event::LibraryChanged);
                 }
                 Ok(())
-            });
+            })();
             // Before a waiting scan starts to tell about its own progress.
             self.emit(Event::ScanProgress {
                 storage_id: storage.id.clone(),
@@ -870,6 +892,15 @@ mod tests {
         assert!(clip_a.sha256.is_some() && clip_a.sha256 == clip_b.sha256);
         assert!(clip_u.sha256.is_none(), "unique video should not be full-hashed needlessly");
 
+        // Disable auto-watcher before intentionally deleting source files in this zero-disk-read test
+        // so the watcher does not prune the rows out from under the SQLite cache verification.
+        core.store
+            .lock()
+            .unwrap()
+            .set_setting("watch_local_folders", &serde_json::json!(false))
+            .unwrap();
+        core.refresh_watchers();
+
         // Now REMOVE ALL ORIGINAL FILES from disk to PROVE subsequent operations read ZERO bytes!
         for entry in std::fs::read_dir(photos.path()).unwrap() {
             std::fs::remove_file(entry.unwrap().path()).unwrap();
@@ -894,5 +925,41 @@ mod tests {
             .await
             .unwrap();
         assert!(exif_val.is_object());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn emptying_local_folder_and_opening_missing_file_prune_ghosts() {
+        let (data, photos) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let p1 = photos.path().join("only_one.jpg");
+        std::fs::write(&p1, make_jpeg(160, 120, 3)).unwrap();
+        let (core, storage) = library(data.path(), photos.path());
+        core.store
+            .lock()
+            .unwrap()
+            .set_setting("watch_local_folders", &serde_json::json!(false))
+            .unwrap();
+        core.refresh_watchers();
+        core.scan_storage(&storage.id).await.unwrap();
+        let id = core.reader.lock().unwrap().list_media(&Default::default()).unwrap()[0].id.clone();
+
+        // Delete the sole file in a local folder externally: opening it auto-heals the ghost entry!
+        std::fs::remove_file(&p1).unwrap();
+        assert!(core.resolve_media_file_with(&id, false).is_err());
+        assert!(
+            core.reader.lock().unwrap().list_media(&Default::default()).unwrap().is_empty(),
+            "missing file should be auto-pruned when its local storage is online"
+        );
+
+        // Also verify full scan of an emptied local folder prunes all rows cleanly.
+        let p2 = photos.path().join("second.jpg");
+        std::fs::write(&p2, make_jpeg(160, 120, 9)).unwrap();
+        core.scan_storage(&storage.id).await.unwrap();
+        assert_eq!(core.reader.lock().unwrap().list_media(&Default::default()).unwrap().len(), 1);
+        std::fs::remove_file(&p2).unwrap();
+        core.scan_storage(&storage.id).await.unwrap();
+        assert!(
+            core.reader.lock().unwrap().list_media(&Default::default()).unwrap().is_empty(),
+            "emptied local folder should prune its last file on scan"
+        );
     }
 }

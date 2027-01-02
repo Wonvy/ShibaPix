@@ -20,6 +20,7 @@ import {
 import { useT } from "../lib/i18n";
 import { copyImage, pickDirectory, saveImage, writeImage } from "../lib/platform";
 import { useUi } from "../lib/store";
+import { SmartThumb } from "./MediaThumb";
 import { cameraName, formatShutter } from "./PhotoInfoPanel";
 import { toast } from "./Toast";
 import { Button, cx, Field, Modal, Segmented, Select, Slider, Spinner, Switch, TextInput } from "./ui";
@@ -338,7 +339,13 @@ export function StudioDialog({ items }: { items: GridItem[] }) {
                         onClick={() => setCardIndex(i)}
                         className={cx("size-11 shrink-0 overflow-hidden rounded-md", i === cardIndex ? "ring-2 ring-accent" : "opacity-60 hover:opacity-100")}
                       >
-                        <img src={thumbUrl(m.id)} alt={m.file_name} className="size-full object-cover" />
+                        <SmartThumb
+                          id={m.id}
+                          mediaType={m.media_type}
+                          fileName={m.file_name}
+                          format={m.format}
+                          micro
+                        />
                       </button>
                     ))}
                   </div>

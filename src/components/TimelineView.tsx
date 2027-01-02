@@ -9,7 +9,9 @@ import {
   Clapperboard,
   CircleDot,
   Copy,
+  Download,
   FileText,
+  Film,
   FolderHeart,
   FolderInput,
   FolderMinus,
@@ -36,7 +38,7 @@ import {
   X,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { type Album, api, type GridItem, type Person, thumbUrl } from "../lib/api";
+import { type Album, api, type GridItem, type Person } from "../lib/api";
 import { findColorSwatch, parseColorFilter } from "../lib/colors";
 import { groupMediaByDay } from "../lib/format";
 import {
@@ -56,9 +58,9 @@ import { formatYearMonth, type MonthAnchor } from "../lib/timelineScrubber";
 import { beginPointerFileDrag } from "../lib/useNativeDrag";
 import { ColorSwatchPicker } from "./ColorSwatches";
 import { MarqueeOverlay, useMarqueeSelect } from "./MarqueeOverlay";
+import { SmartThumb } from "./MediaThumb";
 import { toast } from "./Toast";
-import { AudioTile } from "./AudioCard";
-import { clampGridSize, type GridFit, stepGridSize, useUi } from "../lib/store";
+import { bumpThumbEpoch, clampGridSize, type GridFit, stepGridSize, useActivityStore, useUi } from "../lib/store";
 import { TagManager } from "./TagEditor";
 import { TimelineScrubber } from "./TimelineScrubber";
 import { Button, ContextItem, ContextMenu, ContextSeparator, cx, EmptyState, IconButton, isPageShortcut, StarRating } from "./ui";
@@ -81,6 +83,8 @@ interface TimelineViewProps {
   onUnassignPersonMedia?: (ids: string[]) => void;
   onReassignPersonMedia?: (ids: string[]) => void;
   onFindSimilar?: (mediaId: string) => void;
+  ffmpegMissing?: boolean;
+  onFfmpegInstalled?: () => void;
 }
 
 type VirtualRow =
@@ -120,9 +124,13 @@ export const TimelineView = memo(function TimelineView({
   onUnassignPersonMedia,
   onReassignPersonMedia,
   onFindSimilar,
+  ffmpegMissing = false,
+  onFfmpegInstalled,
 }: TimelineViewProps) {
   const t = useT();
   const lang = useLang();
+  const activeView = useUi((s) => s.activeView);
+  const mediaTypeFilter = useUi((s) => s.mediaTypeFilter);
   const gridMode = useUi((s) => s.gridMode);
   const gridFit = useUi((s) => s.gridFit);
   const gridAspect = useUi((s) => s.gridAspect);
@@ -181,6 +189,7 @@ export const TimelineView = memo(function TimelineView({
   const lastClickedRef = useRef<string | null>(null);
   const [menuItem, setMenuItem] = useState<GridItem | null>(null);
   const [reclassifying, setReclassifying] = useState(false);
+  const [ffmpegBannerDismissed, setFfmpegBannerDismissed] = useState(false);
   const [zoomHud, setZoomHud] = useState<number | null>(null);
   const zoomHudTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const zoomAnchorRef = useRef<{ ratio: number; pointerY: number } | null>(null);
@@ -901,9 +910,23 @@ export const TimelineView = memo(function TimelineView({
     );
   }
 
+  const showVideoFfmpegBanner =
+    ffmpegMissing &&
+    !ffmpegBannerDismissed &&
+    (activeView === "videos" || mediaTypeFilter === "video");
+
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {filterBar}
+      {showVideoFfmpegBanner && (
+        <VideoFfmpegBanner
+          onDismiss={() => setFfmpegBannerDismissed(true)}
+          onInstalled={() => {
+            bumpThumbEpoch();
+            onFfmpegInstalled?.();
+          }}
+        />
+      )}
       {!filtered && quickSelect && (
         <div className="flex shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 px-6 pb-2 text-[12.5px]">
           <span className="font-medium text-fg">{t("timeline.quickSelect")}</span>
@@ -1429,10 +1452,13 @@ function Memories({ memories }: { memories: Memory[] }) {
             }}
             className="group relative h-[116px] w-[164px] shrink-0 overflow-hidden rounded-xl bg-surface text-left"
           >
-            <img
-              src={thumbUrl(m.items[0]!.id)}
-              alt=""
-              className="size-full object-cover transition-transform duration-300 group-hover:scale-105"
+            <SmartThumb
+              id={m.items[0]!.id}
+              mediaType={m.items[0]!.media_type}
+              fileName={m.items[0]!.file_name}
+              format={m.items[0]!.format}
+              dense
+              imgClassName="transition-transform duration-300 group-hover:scale-105"
             />
             <span className="absolute inset-0 bg-gradient-to-t from-black/60 via-black/5 to-transparent" />
             <span className="absolute inset-x-3 bottom-2.5 flex items-baseline justify-between text-white">
@@ -1448,7 +1474,7 @@ function Memories({ memories }: { memories: Memory[] }) {
   );
 }
 
-/** Small thumbnail at once; for large tiles the sharper one on top, kept once it is there. */
+/** Small thumbnail at once; for large tiles the sharper one on top, with sleek theme-aware fallback tiles. */
 function Thumb({
   item,
   sharp,
@@ -1462,32 +1488,66 @@ function Thumb({
   dense: boolean;
   micro: boolean;
 }) {
-  const [wantSharp, setWantSharp] = useState(sharp);
-  const [sharpLoaded, setSharpLoaded] = useState(false);
-  if (item.media_type === "audio") {
-    return <AudioTile id={item.id} fileName={item.file_name} format={item.format} compact={dense} micro={micro} />;
-  }
-  if (sharp && !wantSharp) setWantSharp(true);
-  const fitClass = fit === "contain" ? "object-contain" : "object-cover";
   return (
-    <>
-      <img
-        src={thumbUrl(item.id)}
-        alt={item.file_name}
-        decoding="async"
-        draggable={false}
-        className={cx("size-full", fitClass, sharpLoaded && "opacity-0")}
-      />
-      {wantSharp && (
-        <img
-          src={thumbUrl(item.id, "md")}
-          alt=""
-          decoding="async"
-          draggable={false}
-          onLoad={() => setSharpLoaded(true)}
-          className={cx("absolute inset-0 size-full", fitClass)}
-        />
-      )}
-    </>
+    <SmartThumb
+      id={item.id}
+      mediaType={item.media_type}
+      fileName={item.file_name}
+      format={item.format}
+      sharp={sharp}
+      fit={fit}
+      dense={dense}
+      micro={micro}
+    />
+  );
+}
+
+/** Slim dismissible FFmpeg helper shown in the Videos view when FFmpeg is not yet installed. */
+function VideoFfmpegBanner({
+  onDismiss,
+  onInstalled,
+}: {
+  onDismiss: () => void;
+  onInstalled: () => void;
+}) {
+  const t = useT();
+  const [busy, setBusy] = useState(false);
+  const modelDownload = useActivityStore((s) => s.modelDownload);
+  const percent = modelDownload.active && modelDownload.model === "ffmpeg" ? modelDownload.percent : 0;
+
+  const install = async () => {
+    setBusy(true);
+    try {
+      await api.downloadFfmpeg();
+      toast(t("video.ffmpegBannerDone"));
+      onInstalled();
+    } catch (err) {
+      toast(String(err), "error");
+    } finally {
+      setBusy(false);
+      useActivityStore.setState({ modelDownload: { active: false, model: "", percent: 0 } });
+    }
+  };
+
+  return (
+    <div className="mx-6 mb-2 flex shrink-0 flex-wrap items-center gap-2.5 rounded-xl border border-line bg-panel/90 px-3.5 py-2 text-[12px]">
+      <div className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
+        <Film size={14} strokeWidth={1.9} />
+      </div>
+      <span className="min-w-0 flex-1 text-fg-2">{t("video.ffmpegBanner")}</span>
+      <Button size="sm" variant="primary" busy={busy} onClick={() => void install()}>
+        {!busy && <Download size={13} />}
+        {busy ? t("settings.ffmpegDownloading", { percent }) : t("settings.ffmpegDownload")}
+      </Button>
+      <button
+        type="button"
+        disabled={busy}
+        aria-label={t("common.close")}
+        onClick={onDismiss}
+        className="flex size-6 items-center justify-center rounded-md text-fg-3 transition hover:bg-hover hover:text-fg disabled:opacity-40"
+      >
+        <X size={13} />
+      </button>
+    </div>
   );
 }

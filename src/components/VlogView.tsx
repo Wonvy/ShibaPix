@@ -53,6 +53,7 @@ import {
 import { useLang, useT } from "../lib/i18n";
 import { formatDuration, pickFile, revealInDir } from "../lib/platform";
 import { useUi } from "../lib/store";
+import { SmartThumb } from "./MediaThumb";
 import {
   type ActiveShotFrame,
   activeShotsAt,
@@ -681,7 +682,15 @@ function AddMediaModal({
                     isSelected ? "ring-2 ring-accent" : "hover:opacity-90",
                   )}
                 >
-                  <img src={thumbUrl(item.id, "sm")} alt={item.file_name} loading="lazy" className="size-full object-cover" />
+                  <SmartThumb
+                    id={item.id}
+                    mediaType={item.media_type}
+                    fileName={item.file_name}
+                    format={item.format}
+                    size="sm"
+                    dense
+                    loading="lazy"
+                  />
                   <span
                     className={cx(
                       "absolute left-1.5 top-1.5 flex size-5 items-center justify-center rounded-full border text-[11px] font-semibold transition",
@@ -1820,12 +1829,13 @@ function VlogEditor({ id, jobs }: { id: string; jobs: Job[] }) {
                       setOver(null);
                     }}
                   >
-                    <img
-                      src={thumbUrl(s.media_id, "sm")}
-                      alt=""
+                    <SmartThumb
+                      id={s.media_id}
+                      mediaType={m?.video ? "video" : "image"}
+                      size="sm"
+                      micro
+                      dark
                       loading="lazy"
-                      draggable={false}
-                      className="size-full object-cover"
                     />
                     <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/35" />
 

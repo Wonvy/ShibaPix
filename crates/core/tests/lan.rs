@@ -37,7 +37,7 @@ async fn phones_need_the_key_and_can_only_look_and_mark() {
     let get = |path: &str| http.get(format!("{base}{path}")).header("cookie", &cookie);
 
     // Without the key, with a wrong one, or with the key anywhere but on the start page: nothing.
-    for path in ["/", "/?k=wrong", "/api/library", "/api/albums"] {
+    for path in ["/", "/?k=wrong", "/api/library", "/api/albums", "/api/geo", "/lan_map.js", "/map/amap_dark/1/0/0"] {
         assert_eq!(http.get(format!("{base}{path}")).send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
     }
     let on_api = http.get(format!("{base}/api/library?k={key}")).send().await.unwrap();
@@ -87,6 +87,42 @@ async fn phones_need_the_key_and_can_only_look_and_mark() {
     assert_eq!((marked.is_favorite, marked.rating), (true, 4));
     assert_eq!(mark("id=nope&rating=1", "x-shibapix").await.unwrap().status(), StatusCode::NOT_FOUND);
     assert_ne!(get(&format!("/live/{id}")).send().await.unwrap().status(), StatusCode::OK, "has no clip");
+
+    // Footprint map script, geotagged points API, and cached map tile proxy.
+    let map_js = get("/lan_map.js").send().await.unwrap();
+    assert_eq!(map_js.status(), StatusCode::OK);
+    assert!(map_js.text().await.unwrap().contains("createShibaLanMap"));
+
+    let empty_geo: Vec<serde_json::Value> =
+        serde_json::from_str(&get("/api/geo").send().await.unwrap().text().await.unwrap()).unwrap();
+    assert!(empty_geo.is_empty(), "photo has no GPS yet");
+
+    {
+        let store = core.store.lock().unwrap();
+        store.set_media_gps(&[id.clone()], Some(31.2397), Some(121.4908)).unwrap();
+        store
+            .apply_locations(&[(id.clone(), "中国 · 上海市 | Shanghai, China".into())])
+            .unwrap();
+    }
+    let geo_rows: Vec<Vec<serde_json::Value>> =
+        serde_json::from_str(&get("/api/geo").send().await.unwrap().text().await.unwrap()).unwrap();
+    assert_eq!(geo_rows.len(), 1);
+    assert_eq!(geo_rows[0][0].as_str().unwrap(), id);
+    assert!((geo_rows[0][4].as_f64().unwrap() - 31.2397).abs() < 1e-4);
+    assert!((geo_rows[0][5].as_f64().unwrap() - 121.4908).abs() < 1e-4);
+    assert_eq!(geo_rows[0][9].as_i64().unwrap(), 1, "favorite flag preserved");
+
+    // Seed a cached tile on disk and verify `/map/{provider}/{z}/{x}/{y}` serves it safely offline.
+    let cached_tile = core.cache_dir().join("map/amap_dark/1/0/0.png");
+    std::fs::create_dir_all(cached_tile.parent().unwrap()).unwrap();
+    let fake_png = b"\x89PNG\r\n\x1a\nlan-test-tile";
+    std::fs::write(&cached_tile, fake_png).unwrap();
+    let tile_resp = get("/map/amap_dark/1/0/0").send().await.unwrap();
+    assert_eq!(tile_resp.status(), StatusCode::OK);
+    assert_eq!(tile_resp.headers()["content-type"], "image/png");
+    assert_eq!(tile_resp.bytes().await.unwrap().as_ref(), fake_png);
+    assert_eq!(get("/map/unknown_provider/1/0/0").send().await.unwrap().status(), StatusCode::NOT_FOUND);
+    assert_eq!(get("/map/amap_dark/25/0/0").send().await.unwrap().status(), StatusCode::NOT_FOUND);
 
     // Stopping cuts off devices at once, and the old code never works again.
     core.lan_stop();

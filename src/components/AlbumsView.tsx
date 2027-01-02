@@ -1,8 +1,9 @@
 import { ArrowLeft, FolderHeart, Pencil, Plus, Sparkles, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { findAlbumByName, isDuplicateAlbumError } from "../lib/albums";
 import { type Album, api, thumbUrl } from "../lib/api";
 import { useT } from "../lib/i18n";
+import { useActivityStore } from "../lib/store";
 import { toast } from "./Toast";
 import { Button, EmptyState, Field, IconButton, Modal, PageHeader, TextInput } from "./ui";
 
@@ -28,6 +29,11 @@ export function AlbumsView({
   const [name, setName] = useState("");
   const [desc, setDesc] = useState("");
   const [brokenCovers, setBrokenCovers] = useState<Record<string, true>>({});
+  const thumbEpoch = useActivityStore((s) => s.thumbEpoch);
+
+  useEffect(() => {
+    setBrokenCovers({});
+  }, [thumbEpoch]);
 
   const activeAlbum = albums.find((a) => a.id === activeAlbumId);
 
@@ -133,8 +139,8 @@ export function AlbumsView({
               <div className="relative aspect-[4/3] overflow-hidden rounded-xl bg-hover">
                 {album.cover_media_id && !brokenCovers[album.cover_media_id] ? (
                   <img
-                    src={thumbUrl(album.cover_media_id, "md")}
-                    alt={album.name}
+                    src={thumbUrl(album.cover_media_id, "md", thumbEpoch)}
+                    alt=""
                     onError={() =>
                       album.cover_media_id &&
                       setBrokenCovers((prev) => ({ ...prev, [album.cover_media_id!]: true }))

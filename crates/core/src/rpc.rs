@@ -39,6 +39,10 @@ impl Core {
             }
             "tools.download_ffmpeg" => {
                 let tools = self.download_ffmpeg().await?;
+                let _ = self.store.lock().unwrap().reset_failed_thumbs();
+                self.unplayable.lock().unwrap().clear();
+                self.start_thumbnail_warmup();
+                self.emit(Event::LibraryChanged);
                 Ok(serde_json::to_value(tools)?)
             }
 
@@ -1338,6 +1342,10 @@ impl Core {
                     self.auto_recognise_changed(value != json!(false));
                 } else if key == "watch_local_folders" {
                     self.refresh_watchers();
+                } else if key == "ffmpeg_path" {
+                    let _ = self.store.lock().unwrap().reset_failed_thumbs();
+                    self.unplayable.lock().unwrap().clear();
+                    self.start_thumbnail_warmup();
                 }
                 Ok(json!({ "ok": true }))
             }
